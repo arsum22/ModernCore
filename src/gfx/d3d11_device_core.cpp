@@ -72,6 +72,49 @@ void ProxyD3D11Device9::RestoreDisplayModeIfNeeded()
 	m_displayModeChanged = false;
 }
 
+// Client area always equals the backbuffer so SA-MP / CEF mouse coordinates stay 1:1. If the frame does
+// not fit into the work area, the window stays frameless but is no longer minimized on focus loss.
+// Runs from kMsgDeferUserWindow: SA-MP (DXUT) applies its own window style and saved placement right
+// after Reset returns, which leaves a zero-size client area, so placing the window inside Reset is too early.
+void ProxyD3D11Device9::PlaceUserWindow()
+{
+	if (!m_userWindowed || !m_hwnd || !IsWindow(m_hwnd) || IsIconic(m_hwnd))
+		return;
+	const UINT clientW = m_userWinW;
+	const UINT clientH = m_userWinH;
+	RECT cr{};
+	if ((GetWindowLongA(m_hwnd, GWL_STYLE) & WS_THICKFRAME) == 0 && GetClientRect(m_hwnd, &cr) &&
+	    static_cast<UINT>(cr.right) == clientW && static_cast<UINT>(cr.bottom) == clientH && m_userWindowPlaced)
+		return; // already ours: keep the position the user dragged it to
+	MONITORINFO mi{ sizeof(mi) };
+	if (!GetMonitorInfoA(MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+		return;
+	LONG style         = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE | WS_CLIPSIBLINGS;
+	const LONG exStyle = GetWindowLongA(m_hwnd, GWL_EXSTYLE) & ~WS_EX_TOPMOST;
+	RECT wr{ 0, 0, static_cast<LONG>(clientW), static_cast<LONG>(clientH) };
+	AdjustWindowRectEx(&wr, static_cast<DWORD>(style), FALSE, static_cast<DWORD>(exStyle));
+	int ww = wr.right - wr.left;
+	int wh = wr.bottom - wr.top;
+	const int workW = mi.rcWork.right - mi.rcWork.left;
+	const int workH = mi.rcWork.bottom - mi.rcWork.top;
+	const bool framed = ww <= workW && wh <= workH;
+	int wx = mi.rcWork.left + (workW - ww) / 2;
+	int wy = mi.rcWork.top + (workH - wh) / 2;
+	if (!framed) {
+		style = static_cast<LONG>(WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE | WS_CLIPSIBLINGS);
+		ww = static_cast<int>(clientW);
+		wh = static_cast<int>(clientH);
+		wx = mi.rcMonitor.left;
+		wy = mi.rcMonitor.top;
+	}
+	SetWindowLongA(m_hwnd, GWL_STYLE, style);
+	SetWindowLongA(m_hwnd, GWL_EXSTYLE, exStyle);
+	SetWindowPos(m_hwnd, HWND_NOTOPMOST, wx, wy, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+	m_userWindowPlaced = true;
+	ClipCursor(nullptr);
+	LogInfo("DisplayMode: windowed %ux%u (%s)", clientW, clientH, framed ? "framed" : "frameless, frame does not fit");
+}
+
 void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 {
 	if (!m_hwnd || !IsWindow(m_hwnd))
@@ -93,7 +136,23 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 	const bool extWindowed = (pp.Windowed != FALSE) ||
 	                         (GetCommandLineA() && strstr(GetCommandLineA(), "-old_window") != nullptr);
 	const bool borderless = (!extWindowed) || g_cfg.borderless;
+	const bool wasFullscreen = m_fullscreenEmulated;
 	m_fullscreenEmulated  = (!extWindowed) && !g_cfg.borderless;
+	// Only a runtime fullscreen -> windowed Reset (SA-MP Alt+Enter) gets a framed window. Windows that
+	// were windowed from the start (Arizona -window, -old_window, plugins) keep their own style.
+	const bool enterWindowed = wasFullscreen && extWindowed && !g_cfg.borderless;
+	if (!extWindowed || enterWindowed) m_userWindowPlaced = false;
+	if (!extWindowed)       m_userWindowed = false;
+	else if (enterWindowed) m_userWindowed = true;
+	m_presenter.SetUserWindowed(m_userWindowed);
+	if (m_userWindowed) {
+		// Ignore the tiny backbuffer DXUT may request while the window is collapsed.
+		if (enterWindowed || (baseW >= 320u && baseH >= 240u)) {
+			m_userWinW = baseW;
+			m_userWinH = baseH;
+		}
+		PostMessageA(m_hwnd, kMsgDeferUserWindow, 0, 0);
+	}
 
 	// If game requested a non-native fullscreen resolution (e.g. 1280x720 on a 1920x1080 monitor),
 	// switch monitor mode cleanly with CDS_FULLSCREEN so GetClientRect, RsGlobal, SA-MP dialogs,
@@ -145,7 +204,7 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 		RECT curCr{};
 		const bool hasValidClient = GetClientRect(m_hwnd, &curCr) &&
 		                            (curCr.right - curCr.left) >= 64 && (curCr.bottom - curCr.top) >= 64;
-		if (!hasValidClient) {
+		if (!hasValidClient && !m_userWindowed) {
 			style &= ~WS_POPUP;
 			style |= WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
 			exStyle &= ~WS_EX_TOPMOST;

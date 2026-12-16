@@ -413,6 +413,10 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		g_mainDevice->OnWindowRestored();
 		return 0;
 	}
+	if (msg == kMsgDeferUserWindow && g_mainDevice) {
+		g_mainDevice->PlaceUserWindow();
+		return 0;
+	}
 	if (msg == kMsgDeferMinimize && g_mainDevice) {
 		const LONG curSt = GetWindowLongA(hwnd, GWL_STYLE);
 		const bool fsWin = g_mainDevice->IsFullscreenEmulated() || g_mainDevice->IsExclusiveFullscreenActive();
