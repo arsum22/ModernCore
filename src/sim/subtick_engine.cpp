@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "subtick_engine.h"
+#include "subtick_policy.h"
 #include "subtick_scroll.h"
 #include "decoupled_loop.h"
 #include "world_priority_budget.h"
@@ -131,7 +132,7 @@ int             g_inHookedIdle = 0, g_inGpEventGuard = 0, g_bypassedIdleFrames =
 volatile LONG g_subtickActive = 0, g_subtickExiting = 0, g_subtickDownsample = 0, g_subtickClampDuck = 0, g_inSimOnlyTick = 0;
 uint32_t g_lastActiveMode = 0, g_lastTargetSimHz = 0, g_lastRenderSubmitHz = 0;
 int64_t g_nextSimQpc = 0, g_nextRenderQpc = 0, g_lastTickQpc = 0, g_lastTimerUpdateQpc = 0, g_subtickPaceSleepQpc = 0;
-int64_t g_lastVehSyncQpc = 0, g_lastFullIdleDurQpc = 0, g_emaSubDurQpc = 0, g_streamGraceUntilQpc = 0, g_lastPedPosQpc = 0;
+int64_t g_lastVehSyncQpc = 0, g_lastFullIdleDurQpc = 0, g_emaSubDurQpc = 0, g_streamGraceUntilQpc = 0, g_lastPedPosQpc = 0, g_lastAudioServiceQpc = 0;
 bool g_cpuBoundPed = false, g_slowIdleLatch = false, g_hasLastPedPos = false;
 float g_lastPedPos[3] = {}; int32_t g_lastCurrArea = -1;
 uint8_t g_slowIdleStreak = 0u, g_fastIdleStreak = 0u, g_heavySubProbe = 0u;
@@ -203,7 +204,7 @@ void ResetTimerCarry() { g_timerFracMs = g_timerNonClipFracMs = g_timerPauseFrac
 
 void ResetClocks()
 {
-	g_nextSimQpc = g_nextRenderQpc = g_lastTickQpc = g_lastFullIdleDurQpc = g_emaSubDurQpc = 0;
+	g_nextSimQpc = g_nextRenderQpc = g_lastTickQpc = g_lastFullIdleDurQpc = g_emaSubDurQpc = g_lastAudioServiceQpc = 0;
 	g_simTicksSinceRender = 0; g_heavySubProbe = 0u;
 	ResetTimerCarry(); ResetDuckLatch();
 	g_duckCdLastQpc = 0; g_fxAccumDt = 0.0f; g_lastSyncedSnap.valid = false; SubtickScrollReset(); SubtickGpEventReset();
@@ -671,7 +672,11 @@ void RunSimOnlyIdle()
 		// Call stock CGame::Process during renderless subticks so 0x53E981 detours (MoonLoader, SAMPFUNCS,
 		// Amazing/Arizona UI & plugin-sdk gameProcessEvent) run once per Present() in origIdle() with zero duplicate draw queues.
 		CallForeignSafe(kGameProcessFn, nullptr);
-		CallForeignSafe(kAudioEngineServiceFn, reinterpret_cast<void *>(kAudioEngineObj));
+		const int64_t nowAudio = QpcNow();
+		if (ShouldRunSubtickAudioService(nowAudio, g_lastAudioServiceQpc, g_qpcFreq)) {
+			g_lastAudioServiceQpc = nowAudio;
+			CallForeignSafe(kAudioEngineServiceFn, reinterpret_cast<void *>(kAudioEngineObj));
+		}
 	} __finally {
 		InterlockedExchange(&g_inSimOnlyTick, 0); SubtickScrollEndSubtick(changedCycleDis);
 		if (savedPurge && *purgeFlag == 0) *purgeFlag = savedPurge;
@@ -761,7 +766,7 @@ void __cdecl HookedIdle(void *param)
 		g_slowIdleStreak = 0u; if (g_fastIdleStreak < 255u && ++g_fastIdleStreak >= 15u) g_slowIdleLatch = false;
 	}
 	const bool streamGrace = CheckTeleportOrAreaStreamGrace(now0);
-	const bool canSubDown  = !streamGrace && CanRunSubtickNow(false);
+	const bool canSubDown  = wantDown && !streamGrace && CanRunSubtickNow(false);
 	const bool canSubPed   = !streamGrace && CanRunSubtickNow(true);
 	if (!canSubPed) { g_slowIdleLatch = false; g_slowIdleStreak = 0u; g_cpuBoundPed = false; }
 	const bool forcedLowTick = (effPedHz > 0u) && (simHz > 0u) && (simHz < effPedHz);
@@ -805,36 +810,25 @@ void __cdecl HookedIdle(void *param)
 	if (g_nextSimQpc == 0 || g_nextRenderQpc == 0) { g_nextSimQpc = now0; g_nextRenderQpc = now0; g_simTicksSinceRender = 0; }
 	const int64_t lastTimerQpc = (g_lastTimerUpdateQpc > g_lastTickQpc) ? g_lastTimerUpdateQpc : g_lastTickQpc;
 	const int maxSubticks = (std::min)(64, (std::max)(2, static_cast<int>(targetSimHz / renderSubmitHz) + 2));
-	int64_t nextSimAt = g_nextSimQpc;
-	if (lastTimerQpc > 0 && nextSimAt < lastTimerQpc + minSafeTicks) nextSimAt = lastTimerQpc + minSafeTicks;
-	if (nextSimAt < now0) nextSimAt = now0;
-	const bool dueForRender = (nextSimAt + gridInterval / 2LL >= g_nextRenderQpc) || (g_simTicksSinceRender >= maxSubticks);
+	const SubtickStepDecision step = DecideSubtickStep(
+		now0, g_nextSimQpc, g_nextRenderQpc, lastTimerQpc, minSafeTicks,
+		gridInterval, renderInterval, g_emaSubDurQpc, renderHeadroom, g_simTicksSinceRender, maxSubticks);
+	const bool dueForRender = step.dueForRender;
 
-	if (nextSimAt > now0) PacerWaitUntil(nextSimAt);
+	if (step.waitTargetQpc > now0) PacerWaitUntil(step.waitTargetQpc);
 	if (dueForRender) {
 		const int64_t tStart = QpcNow();
 		g_simTicksSinceRender = 0;
 		g_lastTickQpc = tStart;
+		g_lastAudioServiceQpc = tStart;
 		origIdle(param); SubtickScrollObserveSlot(false);
 		const int64_t tEnd = QpcNow();
 		g_lastFullIdleDurQpc = tEnd - tStart;
 		g_lastSyncedSnap = CapturePlayerSyncSnapshot();
-		const bool heavySubTick = (targetSimHz <= effBaseHz) && (g_emaSubDurQpc >= (simInterval * 7LL) / 10LL) && ((++g_heavySubProbe & 31u) != 0u);
-		if (!heavySubTick && modePedTick && g_lastFullIdleDurQpc > renderInterval &&
-		    (targetSimHz > renderSubmitHz || g_lastFullIdleDurQpc >= (renderInterval * 3LL) / 2LL)) {
-			const int64_t cpuCapWin = (g_qpcFreq * ((targetSimHz > 100u) ? 12LL : 22LL)) / 1000LL;
-			int64_t wantWin = (g_lastFullIdleDurQpc < renderInterval * 2LL)
-				? (std::min)(renderInterval / 2LL, (std::max)(simInterval + minSafeTicks + renderHeadroom, g_emaSubDurQpc + renderHeadroom))
-				: ((renderInterval >= cpuCapWin) ? renderInterval
-					: (std::min)(cpuCapWin, (std::max)(renderInterval, simInterval * 3LL + minSafeTicks + renderHeadroom)));
-			g_nextRenderQpc = tEnd + wantWin;
-			g_nextSimQpc    = tEnd + minSafeTicks;
-		} else if (heavySubTick) {
-			g_nextRenderQpc = tEnd; g_nextSimQpc = tEnd + minSafeTicks;
-		} else {
-			g_nextRenderQpc = (tStart - g_nextRenderQpc > renderInterval) ? (tStart + renderInterval) : (g_nextRenderQpc + renderInterval);
-			g_nextSimQpc    = (tStart - g_nextSimQpc > gridInterval / 2LL) ? (tStart + gridInterval) : (g_nextSimQpc + gridInterval);
-		}
+		AdvanceSubtickAfterFullIdle(modePedTick, targetSimHz, effBaseHz, renderSubmitHz, g_qpcFreq,
+		                            tStart, tEnd, g_lastFullIdleDurQpc, simInterval, renderInterval, gridInterval,
+		                            minSafeTicks, renderHeadroom, g_emaSubDurQpc, g_heavySubProbe,
+		                            g_nextRenderQpc, g_nextSimQpc);
 		--g_inHookedIdle;
 		return;
 	}
@@ -851,7 +845,7 @@ void __cdecl HookedIdle(void *param)
 		mc::retained::PublishLocalLivePose((subPer > 0) ? subPer : gridInterval, true, rawSubPub, false, cam.LastSubSnapped());
 	}
 	const int64_t subDur = QpcNow() - simStart;
-	g_emaSubDurQpc = (g_emaSubDurQpc > 0) ? ((g_emaSubDurQpc * 3LL + subDur) / 4LL) : subDur;
+	g_emaSubDurQpc = UpdateSubtickEmaDur(g_emaSubDurQpc, subDur, renderInterval, g_qpcFreq);
 	const PlayerSyncSnapshot curSnap = CapturePlayerSyncSnapshot();
 	const bool needsSync = NeedsLocalSync(g_lastSyncedSnap, curSnap);
 	bool inVeh = false;

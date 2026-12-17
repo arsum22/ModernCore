@@ -525,7 +525,8 @@ void __cdecl hkCTimerUpdate()
 		DecoupledLoop::Instance().PaceBeforeTimerUpdate();
 	mc::input::Camera1000Hz::Instance().NotifySimTickStarted();
 	g_origTimerUpdate();
-	SyncExternalFpsCounters();
+	if (!IsInSimOnlyTick())
+		SyncExternalFpsCounters();
 }
 
 } // namespace

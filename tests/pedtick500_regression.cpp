@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+// Regression test for Issue #26: Audio stuttering, visual stutter, and FPS drops at PedTick=500.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <algorithm>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+
+#include "sim/subtick_policy.h"
+
+namespace {
+
+int g_fails = 0;
+
+void Check(bool cond, const char *fmt, ...)
+{
+	if (!cond) {
+		++g_fails;
+		va_list ap;
+		va_start(ap, fmt);
+		fprintf(stderr, "[FAIL] ");
+		vfprintf(stderr, fmt, ap);
+		fprintf(stderr, "\n");
+		va_end(ap);
+	}
+}
+
+struct SimRunResult {
+	int      fullFrames      = 0;
+	int      subTicks        = 0;
+	int      audioCalls      = 0;
+	double   avgSimHz        = 0.0;
+	double   avgPedHz        = 0.0;
+	double   maxSimDtMs      = 0.0;
+	double   kernelSleepMs   = 0.0;
+	double   busySpinMs      = 0.0;
+};
+
+// Deterministic 1-second simulation of HookedIdle() pacing with real QPC=10MHz units
+// and the exact PacerWaitUntil() fineWake (minSleep=1000us, spinGuard=600us) invariant.
+SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t origIdleUs, int64_t subTickBaseUs,
+                                 int64_t audioCostUs, bool fineWake = true, int64_t durationUs = 1000000LL)
+{
+	constexpr int64_t kQpcFreq         = 10000000LL; // 10 ticks per us
+	constexpr int64_t kMinSafeUs       = 1015LL;
+	constexpr int64_t kRenderHeadroomUs = 350LL;
+	const int64_t minSafeTicks   = (kQpcFreq * kMinSafeUs) / 1000000LL;
+	const int64_t renderHeadroom = (kQpcFreq * kRenderHeadroomUs) / 1000000LL;
+	const int64_t renderInterval = kQpcFreq / static_cast<int64_t>(simHz);
+	const int64_t simInterval    = (std::max)(minSafeTicks, kQpcFreq / static_cast<int64_t>(pedTickHz));
+	const int64_t gridInterval   = (std::min)(simInterval, renderInterval);
+	const int     maxSubticks    = (std::min)(64, (std::max)(2, static_cast<int>(pedTickHz / simHz) + 2));
+	const int64_t spinGuard      = (kQpcFreq * (fineWake ? 600LL : 1400LL)) / 1000000LL;
+	const int64_t minSleep       = (kQpcFreq * (fineWake ? 1000LL : 2000LL)) / 1000000LL;
+	const int64_t endQpc         = (kQpcFreq * durationUs) / 1000000LL;
+
+	int64_t nowQpc          = 0;
+	int64_t nextSimQpc      = 0;
+	int64_t nextRenderQpc   = 0;
+	int64_t lastTimerQpc    = 0;
+	int64_t lastFullStart   = -1;
+	int64_t lastFullDurQpc  = 0;
+	int64_t emaSubDurQpc    = 0;
+	int64_t lastAudioQpc    = 0;
+	int64_t kernelSleepQpc  = 0;
+	int64_t busySpinQpc     = 0;
+	int     simTicksSinceR  = 0;
+	uint8_t heavySubProbe   = 0u;
+	SimRunResult res{};
+
+	while (nowQpc < endQpc) {
+		if (nextSimQpc == 0 && nextRenderQpc == 0 && res.fullFrames == 0) {
+			nextSimQpc = nowQpc;
+			nextRenderQpc = nowQpc;
+		}
+		const auto step = mc::sim::DecideSubtickStep(
+			nowQpc, nextSimQpc, nextRenderQpc, lastTimerQpc, minSafeTicks,
+			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks);
+
+		if (step.waitTargetQpc > nowQpc) {
+			const int64_t rem = step.waitTargetQpc - nowQpc;
+			if (rem > minSleep) {
+				kernelSleepQpc += (rem - spinGuard);
+				busySpinQpc    += spinGuard;
+			} else {
+				busySpinQpc += rem;
+			}
+			nowQpc = step.waitTargetQpc;
+		}
+
+		if (step.dueForRender) {
+			const int64_t tStart = nowQpc;
+			if (lastFullStart >= 0) {
+				const double dtMs = static_cast<double>(tStart - lastFullStart) * 1000.0 / static_cast<double>(kQpcFreq);
+				if (dtMs > res.maxSimDtMs) res.maxSimDtMs = dtMs;
+			}
+			lastFullStart = tStart;
+			lastTimerQpc  = tStart;
+			lastAudioQpc  = tStart; // origIdle() always runs CAudioEngine::Service()
+			++res.audioCalls;
+			simTicksSinceR = 0;
+
+			nowQpc += (kQpcFreq * origIdleUs) / 1000000LL;
+			const int64_t tEnd = nowQpc;
+			lastFullDurQpc = tEnd - tStart;
+			++res.fullFrames;
+
+			mc::sim::AdvanceSubtickAfterFullIdle(
+				true, pedTickHz, simHz, simHz, kQpcFreq,
+				tStart, tEnd, lastFullDurQpc, simInterval, renderInterval, gridInterval,
+				minSafeTicks, renderHeadroom, emaSubDurQpc, heavySubProbe,
+				nextRenderQpc, nextSimQpc);
+		} else {
+			const int64_t simStart = nowQpc;
+			lastTimerQpc = simStart;
+			int64_t durUs = subTickBaseUs;
+			if (mc::sim::ShouldRunSubtickAudioService(simStart, lastAudioQpc, kQpcFreq)) {
+				lastAudioQpc = simStart;
+				++res.audioCalls;
+				durUs += audioCostUs;
+			}
+			nowQpc += (kQpcFreq * durUs) / 1000000LL;
+			const int64_t subDur = nowQpc - simStart;
+			emaSubDurQpc = mc::sim::UpdateSubtickEmaDur(emaSubDurQpc, subDur, renderInterval, kQpcFreq);
+			++simTicksSinceR;
+			++res.subTicks;
+			nextSimQpc = (simStart - nextSimQpc > gridInterval / 2LL) ? (simStart + gridInterval) : (nextSimQpc + gridInterval);
+		}
+	}
+
+	const double sec = static_cast<double>(durationUs) / 1000000.0;
+	res.avgSimHz      = static_cast<double>(res.fullFrames) / sec;
+	res.avgPedHz      = static_cast<double>(res.fullFrames + res.subTicks) / sec;
+	res.kernelSleepMs = static_cast<double>(kernelSleepQpc) * 1000.0 / static_cast<double>(kQpcFreq);
+	res.busySpinMs    = static_cast<double>(busySpinQpc) * 1000.0 / static_cast<double>(kQpcFreq);
+	return res;
+}
+
+void TestPedTick500AudioStorm()
+{
+	// Fast PC at SimHz=100, PedTick=500: CAudioEngine::Service() must stay <= 120 Hz (NOT 500 Hz DirectSound storm!),
+	// while still achieving full ~500 Hz local ped physics and exact 100 Hz world Sim.
+	const SimRunResult r = SimulateSubtickLoop(100u, 500u, 2000LL, 800LL, 450LL, true);
+	Check(r.audioCalls <= 120,
+	      "PedTick=500 audio storm: CAudioEngine::Service called %d times/s (expected <= 120 Hz)", r.audioCalls);
+	Check(r.avgSimHz >= 98.0 && r.avgSimHz <= 102.0,
+	      "PedTick=500 fast PC SimHz drift: got %.1f Hz (expected ~100 Hz)", r.avgSimHz);
+	Check(r.avgPedHz >= 450.0,
+	      "PedTick=500 fast PC must still deliver high ped tickrate: got %.1f Hz", r.avgPedHz);
+}
+
+void TestPedTick500MidRangeRenderBudgetAndSleep()
+{
+	// Mid-range SA-MP server (origIdle=4.0ms, subtick=2.0ms without audio):
+	// Must NOT overrun 10ms render deadline (SimHz stays ~100 Hz, maxSimDt <= 11.5ms) and must yield OS sleep!
+	const SimRunResult r = SimulateSubtickLoop(100u, 500u, 4000LL, 2000LL, 450LL, true);
+	Check(r.audioCalls <= 120,
+	      "PedTick=500 mid-range audio storm: %d calls/s (expected <= 120)", r.audioCalls);
+	Check(r.avgSimHz >= 98.0,
+	      "PedTick=500 mid-range SimHz dropped to %.1f Hz (expected >= 98 Hz)", r.avgSimHz);
+	Check(r.maxSimDtMs <= 11.5,
+	      "PedTick=500 mid-range render deadline overrun: maxSimDt=%.2f ms (expected <= 11.5 ms)", r.maxSimDtMs);
+	Check(r.kernelSleepMs >= 100.0,
+	      "PedTick=500 mid-range SimThread core starvation: kernelSleep=%.1f ms/s (expected >= 100 ms/s)", r.kernelSleepMs);
+	// Mid-range SA-MP server (origIdle=4.0ms, subtick=2.4ms without audio):
+	// Without subReserve guard, 4.0 + 2.4 + 2.4 = 8.8ms leaves 1.2ms > 1.0ms so a 3rd subtick launches and
+	// overruns 10.0ms to 11.2ms every frame (visual stutter & 0ms kernel sleep)!
+	const SimRunResult r2 = SimulateSubtickLoop(100u, 500u, 4000LL, 2400LL, 450LL, true);
+	Check(r2.avgSimHz >= 98.0,
+	      "PedTick=500 overrun case SimHz dropped to %.1f Hz (expected >= 98 Hz)", r2.avgSimHz);
+	Check(r2.maxSimDtMs <= 11.5,
+	      "PedTick=500 overrun case maxSimDt=%.2f ms (expected <= 11.5 ms)", r2.maxSimDtMs);
+	Check(r2.kernelSleepMs >= 50.0,
+	      "PedTick=500 overrun case kernelSleep=%.1f ms/s (expected >= 50 ms/s)", r2.kernelSleepMs);
+}
+
+void TestPedTick500CpuBoundNoCollapse()
+{
+	// #75248 laptop/weak CPU reproduction (origIdle=10.5ms, subtick=5.5ms, SimHz=100, PedTick=500):
+	// Must NOT stack heavy 5.5ms subticks on top of 10.5ms frames and collapse SimHz from 95 -> 56 Hz!
+	const SimRunResult r = SimulateSubtickLoop(100u, 500u, 10500LL, 5500LL, 500LL, true);
+	Check(r.avgSimHz >= 85.0,
+	      "#75248 PedTick=500 CPU-bound collapse: SimHz=%.1f Hz (expected >= 85 Hz, unpatched ~56-62 Hz)", r.avgSimHz);
+	Check(r.audioCalls <= 120,
+	      "#75248 PedTick=500 CPU-bound audio calls=%d (expected <= 120)", r.audioCalls);
+}
+
+void TestPedTick100AndCbugInvariantsPreserved()
+{
+	// Invariant 1: SimHz=20 + PedTick=100 (classic C-bug / low-SimHz mode) MUST keep 100 Hz ped physics + 100 Hz audio.
+	const SimRunResult rLow = SimulateSubtickLoop(20u, 100u, 4000LL, 1500LL, 300LL, true);
+	Check(rLow.avgSimHz >= 19.0 && rLow.avgSimHz <= 21.0,
+	      "SimHz=20 PedTick=100 world SimHz=%.1f (expected ~20 Hz)", rLow.avgSimHz);
+	Check(rLow.avgPedHz >= 95.0,
+	      "SimHz=20 PedTick=100 ped Hz=%.1f (expected >= 95 Hz)", rLow.avgPedHz);
+	Check(rLow.audioCalls >= 90 && rLow.audioCalls <= 115,
+	      "SimHz=20 PedTick=100 audio=%d calls/s (expected 90-115 Hz)", rLow.audioCalls);
+
+	// Invariant 2 (#31220): SimHz=100, PedTick=100 CPU-bound heavy subtick (8ms) still suppressed; lightweight (2ms) still runs!
+	uint8_t probe = 0u;
+	constexpr int64_t kQpcFreq = 10000000LL;
+	const int64_t simInt = kQpcFreq / 100LL;
+	const int64_t renInt = kQpcFreq / 100LL;
+	Check(mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 180000LL, 80000LL, probe),
+	      "#31220 PedTick=100 heavy 8ms subtick must stay suppressed");
+	probe = 0u;
+	Check(!mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 180000LL, 20000LL, probe),
+	      "PedTick=100 lightweight 2ms subtick on 18ms GPU/Scene frame must still run");
+
+	// Invariant 3: Single 400ms OS hitch spike must NOT poison EMA above 25ms.
+	const int64_t emaAfterSpike = mc::sim::UpdateSubtickEmaDur(15000LL, 4000000LL, renInt, kQpcFreq);
+	Check(emaAfterSpike <= 100000LL,
+	      "Single 400ms hitch poisoned subtick EMA to %.2f ms (expected <= 10.0 ms)",
+	      static_cast<double>(emaAfterSpike) / 10000.0);
+}
+
+} // namespace
+
+int main()
+{
+	TestPedTick500AudioStorm();
+	TestPedTick500MidRangeRenderBudgetAndSleep();
+	TestPedTick500CpuBoundNoCollapse();
+	TestPedTick100AndCbugInvariantsPreserved();
+	if (g_fails != 0) {
+		fprintf(stderr, "pedtick500_regression: FAILED (%d errors)\n", g_fails);
+		return 1;
+	}
+	printf("pedtick500_regression: PASS (Issue #26 PedTick=500 audio rate cap, render-budget guard, OS sleep headroom, CPU-bound non-collapse & PedTick=100/C-bug invariants)\n");
+	return 0;
+}

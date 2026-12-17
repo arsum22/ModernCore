@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#pragma once
+
+#include <algorithm>
+#include <stdint.h>
+
+namespace mc::sim {
+
+// GTA:SA CAudioEngine::Service() (0x507750) updates all DirectSound/WASAPI buffers & mixer locks.
+// Rate-limit renderless subtick audio servicing to ~100 Hz (9.0 ms floor so 100 Hz ticks with tiny
+// QPC jitter still service every tick, while 500-1000 Hz PedTick never hammers DirectSound at 5-10x).
+constexpr int64_t kSubtickAudioMinIntervalUs = 9000LL;
+
+inline bool ShouldRunSubtickAudioService(int64_t nowQpc, int64_t lastAudioQpc, int64_t qpcFreq)
+{
+	if (qpcFreq <= 0 || lastAudioQpc <= 0)
+		return true;
+	const int64_t minInterval = (qpcFreq * kSubtickAudioMinIntervalUs) / 1000000LL;
+	return (nowQpc - lastAudioQpc) >= minInterval;
+}
+
+// Clamp single-tick OS/AV spikes before feeding the subtick duration EMA so one hitch
+// never poisons subtick scheduling for dozens of frames.
+inline int64_t UpdateSubtickEmaDur(int64_t prevEmaQpc, int64_t rawSubDurQpc, int64_t renderIntervalQpc, int64_t qpcFreq)
+{
+	if (rawSubDurQpc < 0)
+		rawSubDurQpc = 0;
+	const int64_t minCap    = (qpcFreq > 0) ? ((qpcFreq * 20LL) / 1000LL) : renderIntervalQpc;
+	const int64_t maxSample = (std::max)(renderIntervalQpc, minCap);
+	const int64_t clamped   = (std::min)(rawSubDurQpc, maxSample);
+	return (prevEmaQpc > 0) ? ((prevEmaQpc * 3LL + clamped) / 4LL) : clamped;
+}
+
+struct SubtickStepDecision {
+	bool    dueForRender  = false;
+	int64_t waitTargetQpc = 0;
+};
+
+// Decides whether the next tick should be a full origIdle() render frame or a renderless subtick,
+// reserving emaSubDurQpc + renderHeadroom so high-PedTick (e.g. 500 Hz) subticks never overrun
+// nextRenderQpc and waiting cleanly until nextRenderQpc (enabling OS kernel sleep instead of busy-spin).
+inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc, int64_t nextRenderQpc,
+                                             int64_t lastTimerQpc, int64_t minSafeTicks,
+                                             int64_t gridInterval, int64_t renderInterval,
+                                             int64_t emaSubDurQpc, int64_t renderHeadroom,
+                                             int simTicksSinceRender, int maxSubticks)
+{
+	int64_t nextSimAt = nextSimQpc;
+	if (lastTimerQpc > 0 && nextSimAt < lastTimerQpc + minSafeTicks)
+		nextSimAt = lastTimerQpc + minSafeTicks;
+	if (nextSimAt < nowQpc)
+		nextSimAt = nowQpc;
+
+	int64_t subReserve = gridInterval / 2LL;
+	if (emaSubDurQpc > 0) {
+		const int64_t durGuard = (std::min)(emaSubDurQpc + renderHeadroom, renderInterval);
+		if (durGuard > subReserve)
+			subReserve = durGuard;
+	}
+
+	SubtickStepDecision d{};
+	d.dueForRender  = (nextSimAt + subReserve >= nextRenderQpc) || (simTicksSinceRender >= maxSubticks);
+	d.waitTargetQpc = nextSimAt;
+	if (d.dueForRender && nextRenderQpc > d.waitTargetQpc)
+		d.waitTargetQpc = nextRenderQpc;
+	return d;
+}
+
+// True when renderless subticks are too expensive relative to the frame budget to stack on top
+// of an already CPU-bound full origIdle() frame (prevents SimHz/FPS collapse at both PedTick=100
+// [#31220] and PedTick=500 [#75248] while keeping 1-in-32 probing for automatic recovery).
+inline bool IsSubtickTooHeavyForCpuBound(uint32_t targetSimHz, uint32_t effBaseHz,
+                                         int64_t simInterval, int64_t renderInterval,
+                                         int64_t lastFullIdleDurQpc, int64_t emaSubDurQpc,
+                                         uint8_t &heavySubProbe)
+{
+	if (emaSubDurQpc <= 0)
+		return false;
+	bool heavy = false;
+	if (targetSimHz <= effBaseHz) {
+		heavy = (emaSubDurQpc >= (simInterval * 7LL) / 10LL);
+	} else if (lastFullIdleDurQpc > renderInterval) {
+		const int64_t renderCap = (renderInterval * 4LL) / 10LL;
+		const int64_t idleCap   = (lastFullIdleDurQpc * 55LL) / 100LL;
+		heavy = (emaSubDurQpc >= renderCap) || (emaSubDurQpc >= idleCap);
+	}
+	return heavy && ((++heavySubProbe & 31u) != 0u);
+}
+
+// Advances (nextRenderQpc, nextSimQpc) after a full origIdle() frame completes.
+inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, uint32_t effBaseHz,
+                                        uint32_t renderSubmitHz, int64_t qpcFreq,
+                                        int64_t tStart, int64_t tEnd, int64_t lastFullIdleDurQpc,
+                                        int64_t simInterval, int64_t renderInterval, int64_t gridInterval,
+                                        int64_t minSafeTicks, int64_t renderHeadroom, int64_t emaSubDurQpc,
+                                        uint8_t &heavySubProbe, int64_t &nextRenderQpc, int64_t &nextSimQpc)
+{
+	const bool heavySubTick = IsSubtickTooHeavyForCpuBound(
+		targetSimHz, effBaseHz, simInterval, renderInterval, lastFullIdleDurQpc, emaSubDurQpc, heavySubProbe);
+	if (!heavySubTick && modePedTick && lastFullIdleDurQpc > renderInterval &&
+	    (targetSimHz > renderSubmitHz || lastFullIdleDurQpc >= (renderInterval * 3LL) / 2LL)) {
+		const int64_t cpuCapWin = (qpcFreq * ((targetSimHz > 100u) ? 12LL : 22LL)) / 1000LL;
+		const int64_t wantWin = (lastFullIdleDurQpc < renderInterval * 2LL)
+			? (std::min)(renderInterval / 2LL, (std::max)(simInterval + minSafeTicks + renderHeadroom, emaSubDurQpc + renderHeadroom))
+			: ((renderInterval >= cpuCapWin) ? renderInterval
+				: (std::min)(cpuCapWin, (std::max)(renderInterval, simInterval * 3LL + minSafeTicks + renderHeadroom)));
+		nextRenderQpc = tEnd + wantWin;
+		nextSimQpc    = tEnd + minSafeTicks;
+	} else if (heavySubTick) {
+		nextRenderQpc = tEnd;
+		nextSimQpc    = tEnd + minSafeTicks;
+	} else {
+		nextRenderQpc = (tStart - nextRenderQpc > renderInterval) ? (tStart + renderInterval) : (nextRenderQpc + renderInterval);
+		nextSimQpc    = (tStart - nextSimQpc > gridInterval / 2LL) ? (tStart + gridInterval) : (nextSimQpc + gridInterval);
+	}
+}
+
+} // namespace mc::sim
