@@ -493,6 +493,8 @@ VsOut VsRetainedSkinned(SkinnedVsIn inp)
 		// RenderWare skin vertex shader (d3d9vertexshader.c:741): add r11, prelit, ambient; mad oD0, sun, ndotl, r11.
 		float3 prelitAdd = (d.flags & 32u) ? vCol.rgb : float3(0.0f, 0.0f, 0.0f);
 		float3 lit = d.worldRow0.rgb + d.worldRow1.rgb * ndotl + prelitAdd;
+		uint xc = (uint)d.worldRow0.w; // nearby point lights (RW extra directionals), packed by PedSkinBatch
+		if (xc != 0u) { uint xp = (uint)d.worldRow1.w; float3 xd = normalize(float3(float((xp >> 11u) & 2047u) * (2.0f / 2047.0f) - 1.0f, float(xp & 2047u) * (2.0f / 2047.0f) - 1.0f, d.worldRow2.w) + float3(0, 0, 1e-6f)); lit += float3(float((xc >> 14u) & 127u), float((xc >> 7u) & 127u), float(xc & 127u)) * (2.0f / 127.0f) * max(dot(nW, -xd), 0.0f); }
 		o.color = float4(saturate(mCol.rgb * lit), vCol.a * mCol.a);
 	} else {
 		o.color = float4(saturate(vCol.rgb * mCol.rgb), vCol.a * mCol.a);

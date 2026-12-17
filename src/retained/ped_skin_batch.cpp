@@ -599,6 +599,35 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		}
 	}
 
+	// Point lights near the ped: GTA adds them as up to 6 extra directional RpLights (CPointLights::
+	// GenerateLightsAffectingObject -> AddAnExtraDirectionalLight) and vanilla RW lights the skin with them.
+	// Folded into one light weighted by strength (exact for a single lamp); the part that cancels out goes to ambient.
+	float exCol[3] = { 0.0f, 0.0f, 0.0f }, exAmb[3] = { 0.0f, 0.0f, 0.0f }, exDir[3] = { 0.0f, 0.0f, -1.0f };
+	{
+		const rw::RpLight *const *pEx = reinterpret_cast<const rw::RpLight *const *>(gta::kLightExtraDirs);
+		float sum[3] = { 0.0f, 0.0f, 0.0f }, col[3] = { 0.0f, 0.0f, 0.0f }, wSum = 0.0f;
+		for (int i = 0; i < 6; ++i) {
+			const rw::RpLight *l = pEx[i];
+			if (!l || reinterpret_cast<uintptr_t>(l) < 0x10000u || !(l->object.object.flags & rw::kRpLightAtomicsFlag) ||
+			    !l->object.object.parent) continue;
+			auto *fr = static_cast<rw::RwFrame *>(l->object.object.parent);
+			const rw::RwMatrix *lm = ((fr->object.privateFlags & 0x03u) == 0u) ? &fr->ltm : fnGetLtm(fr);
+			const float w = (std::max)((std::max)(l->color.r, l->color.g), l->color.b);
+			if (!lm || !(w > 0.0f)) continue;
+			sum[0] += w * lm->at.x; sum[1] += w * lm->at.y; sum[2] += w * lm->at.z; wSum += w;
+			col[0] += l->color.r; col[1] += l->color.g; col[2] += l->color.b;
+		}
+		if (wSum > 0.0f) {
+			const float len = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+			const float k = (len > 1e-4f) ? (std::min)(len / wSum, 1.0f) : 0.0f;
+			for (int c = 0; c < 3; ++c) {
+				if (len > 1e-4f) exDir[c] = sum[c] / len;
+				exCol[c] = col[c] * k;
+				exAmb[c] = col[c] * (1.0f - k) * 0.5f;
+			}
+		}
+	}
+
 	for (uint16_t m = 0; m < atomic->geometry->mesh->numMeshes; ++m) {
 		const auto &cs = cg->submeshes[m];
 		if (cs.indexCount == 0) continue;
@@ -628,9 +657,22 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		sd.prevBoneOffset = boneOffset;
 		sd.matColor   = static_cast<uint32_t>(mCol.r) | (static_cast<uint32_t>(mCol.g) << 8u) |
 		                (static_cast<uint32_t>(mCol.b) << 16u) | (static_cast<uint32_t>(mCol.a) << 24u);
-		sd.ambientRgb[0]  = ambRgb[0] * ambS;
-		sd.ambientRgb[1]  = ambRgb[1] * ambS;
-		sd.ambientRgb[2]  = ambRgb[2] * ambS;
+		sd.ambientRgb[0]  = ambRgb[0] * ambS + exAmb[0] * diffS;
+		sd.ambientRgb[1]  = ambRgb[1] * ambS + exAmb[1] * diffS;
+		sd.ambientRgb[2]  = ambRgb[2] * ambS + exAmb[2] * diffS;
+		{
+			auto q = [](float v, float range, uint32_t maxQ) {
+				const float t = (std::min)((std::max)(v / range, 0.0f), 1.0f);
+				return static_cast<uint32_t>(t * static_cast<float>(maxQ) + 0.5f);
+			};
+			const uint32_t pc = (q(exCol[0] * diffS, 2.0f, 127u) << 14u) | (q(exCol[1] * diffS, 2.0f, 127u) << 7u) |
+			                    q(exCol[2] * diffS, 2.0f, 127u);
+			if (pc != 0u) {
+				sd.extraLight[0] = static_cast<float>(pc);
+				sd.extraLight[1] = static_cast<float>((q(exDir[0] + 1.0f, 2.0f, 2047u) << 11u) | q(exDir[1] + 1.0f, 2.0f, 2047u));
+				sd.extraLight[2] = exDir[2];
+			}
+		}
 		sd.sunColorRgb[0] = sunRgb[0] * diffS;
 		sd.sunColorRgb[1] = sunRgb[1] * diffS;
 		sd.sunColorRgb[2] = sunRgb[2] * diffS;
