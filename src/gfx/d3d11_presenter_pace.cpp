@@ -853,8 +853,13 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		}
 	}
 	if (!m_swapChain) return;
-	const bool userWin = m_userWindowed.load(std::memory_order_acquire);
-	const bool wantRaw = !forceExit && g_cfg.exclusiveFullscreen && !g_cfg.borderless && focused && !userWin;
+	const bool userWin      = m_userWindowed.load(std::memory_order_acquire);
+	const bool cfgFse       = g_cfg.exclusiveFullscreen && !g_cfg.borderless;
+	const bool cfgToggledOn = cfgFse && !m_lastCfgFse;
+	m_lastCfgFse            = cfgFse;
+	if (cfgToggledOn)
+		m_fseRetryAfterMs = 0ull;
+	const bool wantRaw = !forceExit && cfgFse && focused && !userWin;
 	const bool curFs0  = m_isExclusiveFs.load(std::memory_order_acquire);
 	const bool due     = m_fseSyncDue.load(std::memory_order_acquire);
 	const uint64_t nowMs = GetTickCount64();
@@ -892,10 +897,27 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	}
 	if (!forceCheck && !due && want == curFs0)
 		return;
-	if (want && !curFs0 && !forceCheck && nowMs < m_fseRetryAfterMs)
+	if (ShouldThrottleFseEnter(want, curFs0, forceCheck, cfgToggledOn, nowMs, m_fseRetryAfterMs))
 		return;
 	m_fseLastCheckMs = nowMs;
 	m_fseSyncDue.store(false, std::memory_order_release);
+
+	// Repair Amazing Online stripped GWL_STYLE (0x14000000 without WS_POPUP/WS_MINIMIZEBOX) before FSE entry.
+	if (want && !curFs0 && !userWin && !IsIconic(m_hwnd)) {
+		const uint32_t curSt = static_cast<uint32_t>(GetWindowLongA(m_hwnd, GWL_STYLE));
+		const uint32_t fixSt = SanitizeBorderlessWindowStyle(curSt, false, false);
+		if (fixSt != curSt) {
+			SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+			HMONITOR hMonPre = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+			MONITORINFO miPre{ sizeof(miPre) };
+			if (hMonPre && GetMonitorInfoA(hMonPre, &miPre)) {
+				const int monW = static_cast<int>((std::max)(64L, miPre.rcMonitor.right - miPre.rcMonitor.left));
+				const int monH = static_cast<int>((std::max)(64L, miPre.rcMonitor.bottom - miPre.rcMonitor.top));
+				SetWindowPos(m_hwnd, HWND_NOTOPMOST, miPre.rcMonitor.left, miPre.rcMonitor.top, monW, monH,
+				             SWP_FRAMECHANGED | SWP_NOACTIVATE);
+			}
+		}
+	}
 
 	// Never touch IDXGISwapChain from MainThread while RenderThread may be inside Present() (DXGI/RTSS/AMD race).
 	if (!PauseForMainThreadSwapOp()) {
@@ -963,7 +985,10 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				m_isExclusiveFs.store(true, std::memory_order_release); m_noTearFrames.store(0, std::memory_order_release);
 				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, true, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
 				DebugSessionRecordResetEvent(m_swapW, m_swapH, false, true, static_cast<uint32_t>(hrRb), "EnterFSE");
-				LogInfo("D3D11Presenter: True Exclusive Fullscreen ACTIVE (%ux%u@%uHz, native=%d, rb=0x%08X)", m_swapW, m_swapH, m_displayRefreshHz, isNativeRes ? 1 : 0, static_cast<unsigned>(hrRb));
+				LogInfo("D3D11Presenter: True Exclusive Fullscreen ACTIVE (%ux%u@%uHz, native=%d, rb=0x%08X, flags=0x%X, st=0x%08lX, ex=0x%08lX)",
+				        m_swapW, m_swapH, m_displayRefreshHz, isNativeRes ? 1 : 0, static_cast<unsigned>(hrRb), m_swapChainFlags,
+				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_STYLE)),
+				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_EXSTYLE)));
 			} else {
 				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + 1500ull;
 				LogWarn("D3D11Presenter: SetFullscreenState(TRUE) failed (hr=0x%08X) -> staying Borderless", static_cast<unsigned>(hrFs));
@@ -978,7 +1003,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 			m_isExclusiveFs.store(false, std::memory_order_release); m_noTearFrames.store(4, std::memory_order_release);
 			DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, false, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
 			DebugSessionRecordResetEvent(m_swapW, m_swapH, true, false, 0u, "ExitFSE");
-			m_fseRetryAfterMs = forceExit ? 0ull : (nowMs + 500ull); exitedFse = true;
+			m_fseRetryAfterMs = ComputeFseExitCooldownMs(forceExit, cfgFse, nowMs); exitedFse = true;
 			LogInfo("D3D11Presenter: exited True Exclusive Fullscreen -> Borderless Flip (MainThread)");
 		}
 	}
@@ -987,8 +1012,14 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	if (enteredNonNativeFse && fseTargetW >= 64u && fseTargetH >= 64u)
 		SetWindowPos(m_hwnd, HWND_TOPMOST, fseMonX, fseMonY, static_cast<int>(fseTargetW), static_cast<int>(fseTargetH), SWP_NOACTIVATE | SWP_FRAMECHANGED);
 	if (exitedFse && !IsIconic(m_hwnd)) {
+		if (!userWin) {
+			const uint32_t curSt = static_cast<uint32_t>(GetWindowLongA(m_hwnd, GWL_STYLE));
+			const uint32_t fixSt = SanitizeBorderlessWindowStyle(curSt, false, false);
+			if (fixSt != curSt) SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+		}
 		const LONG exSt = GetWindowLongA(m_hwnd, GWL_EXSTYLE); if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
-		if ((exSt & WS_EX_TOPMOST) != 0) SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); if (!focused && (GetWindowLongA(m_hwnd, GWL_STYLE) & WS_CAPTION) == 0) ShowWindow(m_hwnd, SW_MINIMIZE);
+		if ((exSt & WS_EX_TOPMOST) != 0) SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+		if (!focused && (GetWindowLongA(m_hwnd, GWL_STYLE) & WS_CAPTION) == 0) ShowWindow(m_hwnd, SW_MINIMIZE);
 	}
 }
 

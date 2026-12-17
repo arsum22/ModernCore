@@ -329,6 +329,7 @@ private:
 	LUID                      m_crossAdapterDispLuid{};
 	bool                      m_crossAdapterDisplay   = false;
 	bool                      m_lastFseWantRaw        = false;
+	bool                      m_lastCfgFse            = false;
 	bool                      m_fseCrossAdapterLogged = false;
 	uint64_t                  m_lastCursorCheckMs = 0;
 	void            UpdateDynamicMaxFrameLatency(uint32_t cap, float fps);

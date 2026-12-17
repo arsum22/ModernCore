@@ -67,6 +67,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	m_crossAdapterDisplay   = m_exec.IsHybridGpu();
 	m_lastFseMonitor        = m_hwnd ? MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
 	m_lastFseWantRaw        = false;
+	m_lastCfgFse            = g_cfg.exclusiveFullscreen && !g_cfg.borderless;
 	m_fseCrossAdapterLogged = false;
 
 	m_ctx->QueryInterface(IID_PPV_ARGS(&m_ctx1));

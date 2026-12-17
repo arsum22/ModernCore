@@ -197,6 +197,7 @@ public:
 	HWND GameHwnd() const { return m_hwnd; }
 	bool IsFullscreenEmulated() const { return m_fullscreenEmulated; }
 	bool IsExclusiveFullscreenActive() const { return m_presenter.IsExclusiveFullscreen(); }
+	bool IsUserWindowed() const { return m_presenter.IsUserWindowed(); }
 	bool IsInMainSwapOp() const { return m_presenter.IsInMainSwapOp(); }
 	bool IsAppActive() const { return m_presenter.IsAppActive(); }
 	bool ShouldExecuteDeferredMinimize(uint32_t deactSeq, bool fgMatchesHwnd) const {

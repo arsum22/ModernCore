@@ -436,15 +436,12 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 	}
 	if (msg == WM_STYLECHANGING && lParam) {
 		const bool keepDxgiFse = g_mainDevice && (g_mainDevice->IsInMainSwapOp() || g_mainDevice->IsExclusiveFullscreenActive());
-		if (!keepDxgiFse) {
-			auto *ss = reinterpret_cast<STYLESTRUCT *>(lParam);
-			// GTA:SA's osw.cpp overwrites GWL_STYLE to raw WS_POPUP after CreateDevice; keep
-			// WS_MINIMIZEBOX (without WS_SYSMENU, which triggers DefWindowProc Alt+key beep) and drop TOPMOST.
-			if (wParam == static_cast<WPARAM>(GWL_STYLE) && (ss->styleNew & WS_POPUP) != 0)
-				ss->styleNew = (ss->styleNew & ~WS_SYSMENU) | WS_MINIMIZEBOX;
-			else if (wParam == static_cast<WPARAM>(GWL_EXSTYLE))
-				ss->styleNew = (ss->styleNew & ~(WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) | WS_EX_APPWINDOW;
-		}
+		const bool userWin     = g_mainDevice && g_mainDevice->IsUserWindowed();
+		auto *ss = reinterpret_cast<STYLESTRUCT *>(lParam);
+		if (wParam == static_cast<WPARAM>(GWL_STYLE))
+			ss->styleNew = SanitizeBorderlessWindowStyle(static_cast<uint32_t>(ss->styleNew), userWin, keepDxgiFse);
+		else if (wParam == static_cast<WPARAM>(GWL_EXSTYLE))
+			ss->styleNew = SanitizeBorderlessExStyle(static_cast<uint32_t>(ss->styleNew), keepDxgiFse);
 	}
 	if (msg == WM_SIZE && wParam != SIZE_MINIMIZED && g_mainDevice && !g_mainDevice->IsInMainSwapOp()) {
 		const UINT w = LOWORD(lParam);

@@ -55,4 +55,47 @@ struct WindowFocusState {
 	}
 };
 
+// Win32 style bits mirrored as constexpr constants so Layer-1 policy stays header-only without <windows.h>.
+constexpr uint32_t kWinStylePopup       = 0x80000000u; // WS_POPUP
+constexpr uint32_t kWinStyleMinimize    = 0x20000000u; // WS_MINIMIZE
+constexpr uint32_t kWinStyleVisible     = 0x10000000u; // WS_VISIBLE
+constexpr uint32_t kWinStyleCaption     = 0x00C00000u; // WS_CAPTION
+constexpr uint32_t kWinStyleSysMenu     = 0x00080000u; // WS_SYSMENU
+constexpr uint32_t kWinStyleMinimizeBox = 0x00020000u; // WS_MINIMIZEBOX
+constexpr uint32_t kWinExStyleTopMost   = 0x00000008u; // WS_EX_TOPMOST
+constexpr uint32_t kWinExStyleToolWin   = 0x00000080u; // WS_EX_TOOLWINDOW
+constexpr uint32_t kWinExStyleAppWin    = 0x00040000u; // WS_EX_APPWINDOW
+
+// Amazing Online (amazing.exe / aggmain.asi, #76964/#75630/#79512) overwrites GWL_STYLE to
+// 0x14000000 (WS_VISIBLE|WS_CLIPSIBLINGS, stripping WS_POPUP & WS_MINIMIZEBOX); keep canonical
+// WS_POPUP|WS_MINIMIZEBOX on frameless fullscreen/borderless HWNDs while leaving framed windows & DXGI FSE intact.
+inline uint32_t SanitizeBorderlessWindowStyle(uint32_t styleNew, bool isUserWindowed, bool keepDxgiFse)
+{
+	if (keepDxgiFse || isUserWindowed || (styleNew & kWinStyleCaption) != 0u)
+		return styleNew;
+	return (styleNew & ~kWinStyleSysMenu) | kWinStylePopup | kWinStyleMinimizeBox;
+}
+
+inline uint32_t SanitizeBorderlessExStyle(uint32_t exStyleNew, bool keepDxgiFse)
+{
+	if (keepDxgiFse)
+		return exStyleNew;
+	return (exStyleNew & ~(kWinExStyleTopMost | kWinExStyleToolWin)) | kWinExStyleAppWin;
+}
+
+// Explicit user FSE toggles (/mc fse or F12 menu) take effect immediately rather than stalling 500 ms
+// behind focus-loss bounce cooldown (#76964), while focus-loss bounces & failed FSE retries stay throttled.
+inline bool ShouldThrottleFseEnter(bool want, bool curFs, bool forceCheck, bool cfgToggledOn,
+                                   uint64_t nowMs, uint64_t retryAfterMs)
+{
+	if (!want || curFs || forceCheck || cfgToggledOn)
+		return false;
+	return nowMs < retryAfterMs;
+}
+
+inline uint64_t ComputeFseExitCooldownMs(bool forceExit, bool cfgFseStillEnabled, uint64_t nowMs)
+{
+	return (forceExit || !cfgFseStillEnabled) ? 0ull : (nowMs + 500ull);
+}
+
 } // namespace mc::gfx
