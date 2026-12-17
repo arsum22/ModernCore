@@ -153,9 +153,15 @@ Run `/mc debug 30` in-game and drop the report number or `ModernCore.log` in our
 
 ## License
 
-**Copyright (c) 2026 Softik Inquisitor. All Rights Reserved.**
+**Copyright (c) 2026 Softik Inquisitor.** Licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
-This project is **Source-Available (Proprietary)**, not open-source. You may read the code and use official builds for personal gameplay, but copying, modifying, redistributing, or bundling any part of ModernCore into third-party launchers, servers, modpacks, or commercial products without explicit written permission is strictly prohibited. See [LICENSE](./LICENSE) for full terms.
+You are free to use, copy, modify, and share ModernCore and your own builds or forks, as long as you:
+
+- **Attribution:** credit *"ModernCore by Softik Inquisitor"* with a link to this repository and the license, and note what you changed;
+- **NonCommercial:** do not use it for commercial purposes (paid builds, monetized servers or launchers, commercial products);
+- **ShareAlike:** release anything based on ModernCore under the same CC BY-NC-SA 4.0 license.
+
+Commercial licenses for servers, launchers, and studios are available from the author via [Telegram](https://t.me/softik_inquisitor) or [Discord](https://discord.gg/a9tQ66UfpX). See [LICENSE](./LICENSE) for full terms.
 
 ---
 
