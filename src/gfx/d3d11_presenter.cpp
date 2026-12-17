@@ -169,7 +169,7 @@ void D3D11Presenter::Shutdown()
 	}
 	if (m_ctx1)      { m_ctx1->Release();      m_ctx1      = nullptr; }
 	if (m_dxgiDev)   { m_dxgiDev->Release();   m_dxgiDev   = nullptr; }
-	m_curMaxLatency = 0u; m_uploadedGammaGen = 0u;
+	m_curMaxLatency = 0u; m_gammaState.uploadedGen = 0u;
 	if (m_ctx)       { m_ctx->Release();       m_ctx       = nullptr; }
 	if (m_dev)       { m_dev->Release();       m_dev       = nullptr; }
 	if (m_factory)   { m_factory->Release();   m_factory   = nullptr; }
@@ -563,7 +563,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	// When colorSrv == nullptr, Execute() already rendered directly into m_bbRtv (zero 1080p CopyResource!).
 	if (colorSrv) {
 		if (ID3D11ShaderResourceView *resSrv = m_exec.LastResolvedMainSrv()) colorSrv = resSrv;
-		const bool gammaActive = m_gammaActive.load(std::memory_order_acquire);
+		const bool gammaActive = m_gammaState.IsActive();
 		if (gammaActive) SyncGammaLutOnRenderThread();
 		bool copied = false;
 		if (m_bbTex && colorSrv == m_replayColorSrv && m_replayColorTex && m_replayMatchSwap) {
@@ -821,7 +821,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 			srcRes->Release();
 		}
 	}
-	const bool simCanDirectBb = !wi.isMinimized && !lockStepDownsample && !m_gammaActive.load(std::memory_order_acquire) && simMatchSwap && m_bbRtv && m_bbTex;
+	const bool simCanDirectBb = !wi.isMinimized && !lockStepDownsample && !m_gammaState.IsActive() && simMatchSwap && m_bbRtv && m_bbTex;
 	m_lastFrameId  = wi.frameId;
 	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
 	const bool willRefreshSim = canPinReplay && wantInterp && m_liveViewFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&

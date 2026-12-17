@@ -326,8 +326,6 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 	const bool radmirBorderless = extWindowed && (GetModuleHandleA("clientside.dll") != nullptr);
 	m_fullscreenEmulated = (!realWindowed) && !g_cfg.borderless &&
 	                       (!hasBorderlessFlag || g_cfg.exclusiveFullscreen) && !radmirBorderless;
-	if (m_pp.Windowed != FALSE || extWindowed || m_userWindowed)
-		ResetGammaRampToIdentity();
 
 	const bool winFocused = !IsIconic(m_hwnd) && (GetForegroundWindow() == m_hwnd || m_frameId == 0u);
 	if (m_fullscreenEmulated && !g_cfg.exclusiveFullscreen && (baseW != monW || baseH != monH)) {

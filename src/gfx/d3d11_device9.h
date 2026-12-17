@@ -187,7 +187,6 @@ public:
 	void PlaceUserWindow();
 	void OnFullscreenDeactivated();
 	void EnsureTaskbarTab(HWND hwnd, const char *reason, bool logDiag);
-	void ResetGammaRampToIdentity();
 	void FlushRwDirtyStatesIfPending();
 	LPARAM ScaleClientMouseLParam(HWND hwnd, LPARAM lParam) const;
 	void FlushArenaIfNearFull(uint32_t incomingBytes);

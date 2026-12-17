@@ -26,7 +26,7 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
 	m_simThreadId     = GetCurrentThreadId();
 	if (m_parentD3D) m_parentD3D->AddRef();
 	m_createParams = { adapter, devType, hwnd, behaviorFlags };
-	for (uint32_t i = 0u; i < 256u; ++i) m_gamma.red[i] = m_gamma.green[i] = m_gamma.blue[i] = static_cast<WORD>((i << 8u) | i);
+	m_gamma        = MakeIdentityGammaRamp();
 	InitDefaultState();
 }
 
@@ -599,8 +599,7 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 	m_mainColorDirtyThisFrame  = false;
 	m_emittedRetainedThisFrame = false;
 	m_curPassthroughMotionId   = 0u;
-	if (m_pp.Windowed != FALSE || m_extWindowed || m_userWindowed) ResetGammaRampToIdentity();
-	else m_presenter.SetGammaRamp(m_gamma);
+	m_presenter.SetGammaRamp(m_gamma);
 	InitDefaultState();
 
 	if (!m_curCmd)
@@ -933,33 +932,22 @@ void ProxyD3D11Device9::OnWindowResized(UINT w, UINT h)
 		m_presenter.ResizeSwapChain(w, h);
 }
 
-void ProxyD3D11Device9::ResetGammaRampToIdentity()
-{
-	D3DGAMMARAMP id{};
-	for (uint32_t i = 0u; i < 256u; ++i) id.red[i] = id.green[i] = id.blue[i] = static_cast<WORD>((i << 8u) | i);
-	m_presenter.SetGammaRamp(id);
-}
-
 void STDMETHODCALLTYPE ProxyD3D11Device9::SetGammaRamp(UINT, DWORD, CONST D3DGAMMARAMP *p)
 {
 	if (!p) return;
-	// Per D3D9 spec, SetGammaRamp only applies in fullscreen; windowed mode (-window / Alt+Enter) keeps identity.
-	if (m_pp.Windowed != FALSE || m_extWindowed || m_userWindowed) {
-		for (uint32_t i = 0u; i < 256u; ++i) m_gamma.red[i] = m_gamma.green[i] = m_gamma.blue[i] = static_cast<WORD>((i << 8u) | i);
-		m_presenter.SetGammaRamp(m_gamma); return;
-	}
+	// PsBlitGamma shades only this swapchain (never the OS desktop LUT), so honor SetGammaRamp
+	// across fullscreen, borderless (-window / Radmir clientside.dll / crashes.asi), and windowed modes.
 	m_gamma = *p;
 	m_presenter.SetGammaRamp(*p);
 }
 
 void ProxyD3D11Device9::OnWindowDeactivated()
 {
-	ResetGammaRampToIdentity(); m_presenter.NotifyDeactivated();
+	m_presenter.NotifyDeactivated();
 }
 
 void ProxyD3D11Device9::OnFullscreenDeactivated()
 {
-	ResetGammaRampToIdentity();
 	m_presenter.NotifyDeactivated();
 	if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
 	if (m_displayModeChanged) {
@@ -992,7 +980,7 @@ void ProxyD3D11Device9::OnWindowRestored()
 		if (m_presenter.IsHybridGpu() && m_presenter.SwapWidth() >= 64u && m_presenter.SwapHeight() >= 64u)
 			m_presenter.ResizeSwapChain(m_presenter.SwapWidth(), m_presenter.SwapHeight(), true);
 	}
-	if (m_pp.Windowed == FALSE && !m_extWindowed && !m_userWindowed) m_presenter.SetGammaRamp(m_gamma);
+	m_presenter.SetGammaRamp(m_gamma);
 	if (!m_d3dCursorVis.load(std::memory_order_relaxed) && !UiIsMenuOpen() &&
 	    m_hwnd && GetForegroundWindow() == m_hwnd) {
 		::SetCursor(nullptr);

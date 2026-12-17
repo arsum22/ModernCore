@@ -2,6 +2,7 @@
 #pragma once
 
 #include "d3d11_cmd_stream.h"
+#include "d3d11_gamma.h"
 
 #include <atomic>
 #include <d3d11.h>
@@ -94,6 +95,7 @@ public:
 	void            SetCursorPos(int x, int y);
 	void            SetCursorVisible(bool vis);
 	void            SetGammaRamp(const D3DGAMMARAMP &ramp);
+	bool            IsGammaActive() const { return m_gammaState.IsActive(); }
 	void            GetGpuBreakdownMs(float outMs[5]) const { m_exec.GetGpuBreakdownMs(outMs); }
 	void            GetReplayDiagStats(ReplayDiagStats &out);
 	bool            IsVirtualGpu() const { return m_exec.IsVirtualGpu(); }
@@ -243,13 +245,8 @@ private:
 	std::atomic<int>          m_cursorY{ 0 };
 	std::atomic<bool>         m_cursorVis{ false };
 
-	SRWLOCK                   m_gammaLock = SRWLOCK_INIT;
-	D3DGAMMARAMP              m_gammaRamp{};
-	bool                      m_gammaHasRamp = false;
-	std::atomic<bool>         m_gammaActive{ false };
-	std::atomic<uint32_t>     m_gammaGen{ 0u };
+	SwapchainGammaState       m_gammaState{};
 	std::atomic<UINT>         m_gameW{ 0u }, m_gameH{ 0u };
-	uint32_t                  m_uploadedGammaGen = 0u;
 
 	// Decoupled 1000+ Hz RenderThread replay state (owned strictly by [RenderThread])
 	LiveViewFn                m_liveViewFn     = nullptr;

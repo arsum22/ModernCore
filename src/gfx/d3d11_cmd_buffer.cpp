@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "d3d11_gamma.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -833,10 +834,7 @@ void D3D11Executor::UpdateGammaLut(const D3DGAMMARAMP &ramp)
 {
 	if (!m_dev || !m_ctx) return;
 	uint16_t rgba[256 * 4];
-	for (uint32_t i = 0u; i < 256u; ++i) {
-		rgba[i * 4u + 0u] = ramp.red[i]; rgba[i * 4u + 1u] = ramp.green[i];
-		rgba[i * 4u + 2u] = ramp.blue[i]; rgba[i * 4u + 3u] = 65535u;
-	}
+	PackGammaLutRgba16(ramp, rgba);
 	if (!m_gammaLutTex) {
 		D3D11_TEXTURE2D_DESC td{ 256u, 1u, 1u, 1u, DXGI_FORMAT_R16G16B16A16_UNORM, { 1u, 0u }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0u, 0u };
 		D3D11_SUBRESOURCE_DATA init{ rgba, 256u * 8u, 0u };

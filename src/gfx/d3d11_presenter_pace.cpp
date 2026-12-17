@@ -275,7 +275,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 			doRepTs = true;
 		}
 	}
-	const bool tryDirectBb = !m_gammaActive.load(std::memory_order_acquire) && m_replayMatchSwap && m_bbRtv && m_bbTex;
+	const bool tryDirectBb = !m_gammaState.IsActive() && m_replayMatchSwap && m_bbRtv && m_bbTex;
 	if (tryDirectBb && IsVirtualGpu() && m_ctx1)
 		m_ctx1->DiscardView(m_bbRtv);
 	const bool onBb = m_exec.Execute(m_cmdBufs[m_replaySlot], true, &liveView,
@@ -369,9 +369,8 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	outEndQpc = tp1.QuadPart;
 	outPresMs = static_cast<float>(static_cast<double>(tp1.QuadPart - tp0.QuadPart) * m_qpcToMs);
 	if (IsDebugSessionActive()) {
-		const bool gAct = m_gammaActive.load(std::memory_order_relaxed);
-		const uint8_t gMid = gAct ? static_cast<uint8_t>(m_gammaRamp.red[128] >> 8u) : 128u;
-		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct, gMid);
+		const bool gAct = m_gammaState.IsActive();
+		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct, m_gammaState.MidRed8Relaxed());
 	}
 	const bool hasCefPres = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
 	if (hasCefPres && fromReplay && outPresMs >= 4.0f) {
@@ -983,30 +982,14 @@ bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirec
 
 void D3D11Presenter::SetGammaRamp(const D3DGAMMARAMP &ramp)
 {
-	bool isIdent = true;
-	for (uint32_t i = 0u; i < 256u && isIdent; ++i) {
-		const int e = static_cast<int>((i << 8u) | i);
-		if (abs(static_cast<int>(ramp.red[i]) - e) > 128 || abs(static_cast<int>(ramp.green[i]) - e) > 128 || abs(static_cast<int>(ramp.blue[i]) - e) > 128)
-			isIdent = false;
-	}
-	AcquireSRWLockExclusive(&m_gammaLock);
-	if (!m_gammaHasRamp || memcmp(&m_gammaRamp, &ramp, sizeof(ramp)) != 0) {
-		m_gammaRamp = ramp; m_gammaHasRamp = true;
-		m_gammaActive.store(!isIdent, std::memory_order_release);
-		m_gammaGen.fetch_add(1u, std::memory_order_release);
-	}
-	ReleaseSRWLockExclusive(&m_gammaLock);
+	m_gammaState.SetRamp(ramp);
 }
 
 void D3D11Presenter::SyncGammaLutOnRenderThread()
 {
-	const uint32_t gen = m_gammaGen.load(std::memory_order_acquire);
-	if (gen == m_uploadedGammaGen) return;
-	AcquireSRWLockShared(&m_gammaLock);
-	const D3DGAMMARAMP tmp = m_gammaRamp;
-	ReleaseSRWLockShared(&m_gammaLock);
-	m_exec.UpdateGammaLut(tmp);
-	m_uploadedGammaGen = gen;
+	D3DGAMMARAMP tmp{};
+	if (m_gammaState.ConsumePendingUpload(tmp))
+		m_exec.UpdateGammaLut(tmp);
 }
 
 } // namespace mc::gfx
