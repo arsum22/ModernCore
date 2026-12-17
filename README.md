@@ -9,7 +9,7 @@ Built for **GTA:SA 1.0 US & SA-MP** (`ModernCore 1.2`, by Softik Inquisitor)
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
 [![Discord](https://img.shields.io/badge/Discord-Bugs%20%26%20Support-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a9tQ66UfpX)
 
-[![Download Nightly](https://img.shields.io/badge/Nightly%20Build-Download%20Latest%20(Unreleased)-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip)
+[![Download Nightly](https://img.shields.io/badge/Nightly%20Build-Download%20Latest%20(Unreleased)-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://xkumorio.github.io/ModernCore/ModernCore%28tg%20%40softik_inquisitor%29.asi)
 
 <br>
 

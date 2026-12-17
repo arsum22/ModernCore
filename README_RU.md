@@ -9,7 +9,7 @@
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
 [![Discord](https://img.shields.io/badge/Discord-%D0%91%D0%B0%D0%B3%D0%B8%20%D0%B8%20%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%BA%D0%B0-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a9tQ66UfpX)
 
-[![Скачать ранний билд](https://img.shields.io/badge/%D0%A0%D0%B0%D0%BD%D0%BD%D0%B8%D0%B9%20%D0%B1%D0%B8%D0%BB%D0%B4-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B0%D0%BA%D1%82%D1%83%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip)
+[![Скачать ранний билд](https://img.shields.io/badge/%D0%A0%D0%B0%D0%BD%D0%BD%D0%B8%D0%B9%20%D0%B1%D0%B8%D0%BB%D0%B4-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B0%D0%BA%D1%82%D1%83%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://xkumorio.github.io/ModernCore/ModernCore%28tg%20%40softik_inquisitor%29.asi)
 
 <br>
 

@@ -92,3 +92,55 @@ jobs:
           path: dist/ModernCore(tg @softik_inquisitor).asi
           retention-days: 30
           if-no-files-found: error
+
+  publish-nightly:
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download built ASI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ModernCore-dev
+          path: _site
+
+      - name: Generate SHA-256 and redirect page
+        shell: bash
+        run: |
+          ASI_NAME="ModernCore(tg @softik_inquisitor).asi"
+          SHA256="$(sha256sum "_site/$ASI_NAME" | awk '{print $1}')"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          printf "%s  %s\n" "$SHA256" "$ASI_NAME" > _site/SHA256SUMS.txt
+          cat > _site/index.html <<EOF
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta http-equiv="refresh" content="0; url=./ModernCore%28tg%20%40softik_inquisitor%29.asi">
+            <title>ModernCore Nightly ($SHORT_SHA)</title>
+          </head>
+          <body style="font-family:system-ui,sans-serif;background:#0d1117;color:#c9d1d9;padding:32px">
+            <h2>ModernCore Nightly Build ($SHORT_SHA)</h2>
+            <p><a style="color:#58a6ff" href="./ModernCore%28tg%20%40softik_inquisitor%29.asi">Download $ASI_NAME</a></p>
+            <p>SHA-256: <code>$SHA256</code></p>
+          </body>
+          </html>
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
