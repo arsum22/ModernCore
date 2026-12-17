@@ -815,7 +815,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	if (m_inSyncWait || m_inMainSwapOp.load(std::memory_order_acquire)) { m_fseSyncDue.store(true, std::memory_order_release); return; }
 	if (m_needSwapRecreate.exchange(false, std::memory_order_acq_rel)) { if (!RecreateSwapChainMain()) return; forceCheck = true; }
 	if (!m_swapChain) return;
-	const bool focused = IsWindowVisible(m_hwnd) && !IsIconic(m_hwnd) && (GetForegroundWindow() == m_hwnd);
+	const bool focused = m_focusState.IsEffectiveFocused(
+		IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
 	if (const uint8_t vReq = m_vsyncRecoverReq.exchange(0u, std::memory_order_acq_rel);
 	    vReq != 0u && focused && g_cfg.allowTearing && !m_userWindowed.load(std::memory_order_acquire)) {
 		if (vReq >= 2u) {
@@ -875,8 +876,9 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 
 	bool exitedFse = false, enteredNonNativeFse = false;
 	int fseMonX = 0, fseMonY = 0; UINT fseTargetW = 0u, fseTargetH = 0u;
-	if (want != m_isExclusiveFs.load(std::memory_order_relaxed)) {
-		if (want) {
+	const FseSyncAction fseAct = WindowFocusState::DecideFseAction(want, curFs0, curFs != FALSE);
+	if (fseAct != FseSyncAction::kNone) {
+		if (fseAct == FseSyncAction::kEnterFse) {
 			RefreshDisplayHz();
 			HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 			MONITORINFO mi{ sizeof(mi) };
@@ -934,7 +936,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				LogWarn("D3D11Presenter: SetFullscreenState(TRUE) failed (hr=0x%08X) -> staying Borderless", static_cast<unsigned>(hrFs));
 			}
 		} else {
-			m_swapChain->SetFullscreenState(FALSE, nullptr);
+			if (fseAct == FseSyncAction::kExitFse)
+				m_swapChain->SetFullscreenState(FALSE, nullptr);
 			const UINT noModeFlags = m_swapChainFlags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 			if (SUCCEEDED(m_swapChain->ResizeBuffers(SwapBufferCount(), m_swapW, m_swapH, DXGI_FORMAT_B8G8R8A8_UNORM, noModeFlags))) m_swapChainFlags = noModeFlags;
 			else m_swapChain->ResizeBuffers(SwapBufferCount(), m_swapW, m_swapH, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);

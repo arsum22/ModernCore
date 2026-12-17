@@ -736,8 +736,8 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		const uint64_t nowMs = GetTickCount64();
 		if (m_focusInvalidated.exchange(false, std::memory_order_acq_rel) || nowMs - m_lastFocusCheckMs >= 16ull) {
 			m_lastFocusCheckMs = nowMs;
-			m_cachedFocused = m_hwnd && IsWindowVisible(m_hwnd) && !IsIconic(m_hwnd) &&
-			                  (GetForegroundWindow() == m_hwnd);
+			m_cachedFocused = m_hwnd && m_focusState.IsEffectiveFocused(
+				IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
 			m_lastFocused.store(m_cachedFocused, std::memory_order_relaxed);
 		}
 	}
@@ -955,7 +955,8 @@ void D3D11Presenter::ThreadLoop()
 			if (m_focusInvalidated.exchange(false, std::memory_order_acq_rel) || !m_cachedFocused || m_lastPresentQpc == 0 ||
 			    (m_lastPresentQpc - m_lastFocusCheckQpc) >= (m_qpcFreq >> 6)) {
 				m_lastFocusCheckQpc = m_lastPresentQpc;
-				m_cachedFocused = m_hwnd && IsWindowVisible(m_hwnd) && !IsIconic(m_hwnd) && (GetForegroundWindow() == m_hwnd);
+				m_cachedFocused = m_hwnd && m_focusState.IsEffectiveFocused(
+					IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
 				m_lastFocused.store(m_cachedFocused, std::memory_order_relaxed);
 			}
 			if (m_cachedFocused) {

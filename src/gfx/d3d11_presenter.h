@@ -4,6 +4,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d11_gamma.h"
 #include "presenter_pace_policy.h"
+#include "window_focus_policy.h"
 
 #include <atomic>
 #include <d3d11.h>
@@ -73,8 +74,11 @@ public:
 	bool            IsExclusiveFullscreen() const { return m_isExclusiveFs.load(std::memory_order_acquire); }
 	bool            IsInMainSwapOp() const { return m_inMainSwapOp.load(std::memory_order_acquire); }
 	void            Drain();
-	void            NotifyDeactivated() { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); }
+	uint32_t        NotifyActivated()   { const uint32_t seq = m_focusState.OnActivateApp(true); m_focusInvalidated.store(true, std::memory_order_release); return seq; }
+	uint32_t        NotifyDeactivated() { const uint32_t seq = m_focusState.OnActivateApp(false); m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); return seq; }
 	void            NotifyRestored()    { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }
+	const WindowFocusState &FocusState() const { return m_focusState; }
+	bool            IsAppActive() const { return m_focusState.IsAppActive(); }
 	bool            HasTearingSwapChain() const { return m_swapChainHasTearing; }
 	bool            ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
 	                                 uint8_t *dst, uint32_t dstPitch, bool preserveReplay = false, bool resolveMain = false);
@@ -183,6 +187,7 @@ private:
 	UINT                    m_msaaResolveH        = 0;
 	std::atomic<int>        m_noTearFrames{3};      // [Atomic: Main->Render]
 	std::atomic<bool>       m_focusInvalidated{false}; // [Atomic: Main->Render] immediate Alt+Tab invalidation
+	WindowFocusState        m_focusState{};
 	std::atomic<bool>       m_deviceRemoved{false}; // [Atomic: Render->Main]
 	std::atomic<uint64_t>   m_heartbeatMs{0};       // [Atomic: Render->Main]
 	std::atomic<bool>       m_inPresent{false};     // [Atomic: Render->Main]

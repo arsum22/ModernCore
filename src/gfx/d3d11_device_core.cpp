@@ -346,7 +346,7 @@ BOOL STDMETHODCALLTYPE ProxyD3D11Device9::ShowCursor(BOOL bShow)
 	m_cursorVis = bShow;
 	m_d3dCursorVis.store(bShow != FALSE, std::memory_order_release);
 	m_presenter.SetCursorVisible(bShow != FALSE);
-	if (!bShow && !UiIsMenuOpen() && m_hwnd && GetForegroundWindow() == m_hwnd)
+	if (!bShow && !UiIsMenuOpen() && m_hwnd && m_presenter.IsAppActive() && GetForegroundWindow() == m_hwnd)
 		::SetCursor(nullptr);
 	return prev;
 }
@@ -941,14 +941,20 @@ void STDMETHODCALLTYPE ProxyD3D11Device9::SetGammaRamp(UINT, DWORD, CONST D3DGAM
 	m_presenter.SetGammaRamp(*p);
 }
 
-void ProxyD3D11Device9::OnWindowDeactivated()
+uint32_t ProxyD3D11Device9::OnWindowActivated()
 {
-	m_presenter.NotifyDeactivated();
+	return m_presenter.NotifyActivated();
+}
+
+uint32_t ProxyD3D11Device9::OnWindowDeactivated()
+{
+	return m_presenter.NotifyDeactivated();
 }
 
 void ProxyD3D11Device9::OnFullscreenDeactivated()
 {
-	m_presenter.NotifyDeactivated();
+	if (m_presenter.IsAppActive())
+		m_presenter.NotifyDeactivated();
 	if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
 	if (m_displayModeChanged) {
 		const char *dev = m_dispDevice[0] ? m_dispDevice : nullptr;
@@ -956,8 +962,10 @@ void ProxyD3D11Device9::OnFullscreenDeactivated()
 	}
 }
 
-void ProxyD3D11Device9::OnWindowRestored()
+void ProxyD3D11Device9::OnWindowRestored(uint32_t actSeq)
 {
+	if (!m_presenter.FocusState().ShouldExecuteDeferredRestore(actSeq))
+		return;
 	if (g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_presenter.IsUserWindowed()) {
 		if (m_hwnd && IsWindow(m_hwnd) && IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
 		m_presenter.NotifyRestored(); m_presenter.SyncExclusiveFullscreenMain(true);
@@ -983,7 +991,7 @@ void ProxyD3D11Device9::OnWindowRestored()
 	}
 	m_presenter.SetGammaRamp(m_gamma);
 	if (!m_d3dCursorVis.load(std::memory_order_relaxed) && !UiIsMenuOpen() &&
-	    m_hwnd && GetForegroundWindow() == m_hwnd) {
+	    m_hwnd && m_presenter.IsAppActive() && GetForegroundWindow() == m_hwnd) {
 		::SetCursor(nullptr);
 	}
 }

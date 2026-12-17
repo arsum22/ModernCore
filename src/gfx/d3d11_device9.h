@@ -182,8 +182,9 @@ public:
 	bool ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, const uint64_t *pMainCmdWriteFrame, std::vector<uint8_t> &outCpu);
 
 	void OnWindowResized(UINT w, UINT h);
-	void OnWindowDeactivated();
-	void OnWindowRestored();
+	uint32_t OnWindowActivated();
+	uint32_t OnWindowDeactivated();
+	void OnWindowRestored(uint32_t actSeq = 0u);
 	void PlaceUserWindow();
 	void OnFullscreenDeactivated();
 	void EnsureTaskbarTab(HWND hwnd, const char *reason, bool logDiag);
@@ -197,6 +198,10 @@ public:
 	bool IsFullscreenEmulated() const { return m_fullscreenEmulated; }
 	bool IsExclusiveFullscreenActive() const { return m_presenter.IsExclusiveFullscreen(); }
 	bool IsInMainSwapOp() const { return m_presenter.IsInMainSwapOp(); }
+	bool IsAppActive() const { return m_presenter.IsAppActive(); }
+	bool ShouldExecuteDeferredMinimize(uint32_t deactSeq, bool fgMatchesHwnd) const {
+		return m_presenter.FocusState().ShouldExecuteDeferredMinimize(deactSeq, fgMatchesHwnd);
+	}
 	bool IsD3DCursorVisible() const { return m_d3dCursorVis.load(std::memory_order_acquire); }
 
 	// Bottom-of-chain d3d9.dll detour dispatch (SAMPFUNCS / MoonLoader / mimgui overlays).

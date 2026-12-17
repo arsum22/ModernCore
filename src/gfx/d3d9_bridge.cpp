@@ -419,17 +419,18 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		g_mainDevice->OnWindowResized(static_cast<UINT>(wParam), static_cast<UINT>(lParam));
 		return 0;
 	}
-	if (msg == kMsgDeferRestore && g_mainDevice) { g_mainDevice->OnWindowRestored(); return 0; }
+	if (msg == kMsgDeferRestore && g_mainDevice) { g_mainDevice->OnWindowRestored(static_cast<uint32_t>(wParam)); return 0; }
 	if (msg == kMsgDeferUserWindow && g_mainDevice) { g_mainDevice->PlaceUserWindow(); return 0; }
 	if (msg == kMsgDeferMinimize && g_mainDevice) {
-		const LONG curSt = GetWindowLongA(hwnd, GWL_STYLE);
 		const bool fsWin = g_mainDevice->IsFullscreenEmulated() || g_mainDevice->IsExclusiveFullscreenActive();
-		if (fsWin && g_mainDevice->CurrentFrameId() > 0 && GetForegroundWindow() != hwnd) {
+		if (fsWin && g_mainDevice->CurrentFrameId() > 0 &&
+		    g_mainDevice->ShouldExecuteDeferredMinimize(static_cast<uint32_t>(wParam), GetForegroundWindow() == hwnd)) {
 			ClipCursor(nullptr);
 			const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 			g_mainDevice->OnFullscreenDeactivated();
-			if ((curSt & WS_CAPTION) == 0 && !IsIconic(hwnd)) { ShowWindow(hwnd, SW_MINIMIZE); g_mainDevice->EnsureTaskbarTab(hwnd, "DeferMin", true); }
+			if ((GetWindowLongA(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			if ((GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd)) { ShowWindow(hwnd, SW_MINIMIZE); g_mainDevice->EnsureTaskbarTab(hwnd, "DeferMin", true); }
 		}
 		return 0;
 	}
@@ -452,16 +453,18 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		else                      PostMessageA(hwnd, kMsgDeferUserWindow, 0, 0);
 	} else if (msg == WM_ACTIVATEAPP && (!g_mainDevice || !g_mainDevice->IsInMainSwapOp())) {
 		if (wParam) {
+			const uint32_t actSeq = g_mainDevice ? g_mainDevice->OnWindowActivated() : 0u;
 			RecordLifecycle(LifecycleEvent::AltTabIn);
-			PostMessageA(hwnd, kMsgDeferRestore, 0, 0);
+			PostMessageA(hwnd, kMsgDeferRestore, static_cast<WPARAM>(actSeq), 0);
 		} else {
 			ClipCursor(nullptr);
-			if (g_mainDevice) { g_mainDevice->OnWindowDeactivated(); if (g_mainDevice->CurrentFrameId() > 0) g_mainDevice->EnsureTaskbarTab(hwnd, "Deact", true); }
+			uint32_t deactSeq = 0u;
+			if (g_mainDevice) { deactSeq = g_mainDevice->OnWindowDeactivated(); if (g_mainDevice->CurrentFrameId() > 0) g_mainDevice->EnsureTaskbarTab(hwnd, "Deact", true); }
 			RecordLifecycle(LifecycleEvent::AltTabOut);
 			const bool fsWin = g_mainDevice && (g_mainDevice->IsFullscreenEmulated() || g_mainDevice->IsExclusiveFullscreenActive());
 			if (fsWin && g_mainDevice->CurrentFrameId() > 0 &&
 			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd))
-				PostMessageA(hwnd, kMsgDeferMinimize, 0, 0);
+				PostMessageA(hwnd, kMsgDeferMinimize, static_cast<WPARAM>(deactSeq), 0);
 		}
 	}
 
@@ -474,7 +477,7 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 	if (msg == WM_ERASEBKGND && g_mainDevice && g_mainDevice->CurrentFrameId() > 0)
 		return 1;
 
-	if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT && GetForegroundWindow() == hwnd) {
+	if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT && (!g_mainDevice || g_mainDevice->IsAppActive()) && GetForegroundWindow() == hwnd) {
 		if (UiIsMenuOpen()) {
 			SetCursor(LoadCursorA(nullptr, IDC_ARROW));
 			return TRUE;
