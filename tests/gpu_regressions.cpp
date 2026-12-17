@@ -144,11 +144,13 @@ bool InitRetainedTestShaders(ID3D11Device *dev, mc::gfx::RetainedShaders &rsh)
 	                        ExtractHlsl(f, "kRetainedHlslPart1B") + "\n" +
 	                        ExtractHlsl(f, "kRetainedHlslPart2");
 	if (all.size() < 1000u) return false;
-	std::vector<uint8_t> vsDxbc, psDxbc, psMsDxbc;
+	std::vector<uint8_t> vsDxbc, vsSkinDxbc, psDxbc, psMsDxbc;
 	if (!mc::gfx::CompileHlsl(all.data(), all.size(), "VsRetainedRigid", "vs_5_0", vsDxbc)) return false;
+	if (!mc::gfx::CompileHlsl(all.data(), all.size(), "VsRetainedSkinned", "vs_5_0", vsSkinDxbc)) return false;
 	if (!mc::gfx::CompileHlsl(all.data(), all.size(), "PsRetainedSingle", "ps_5_0", psDxbc)) return false;
 	if (!mc::gfx::CompileHlsl(all.data(), all.size(), "PsRetainedSingleMsaa", "ps_5_0", psMsDxbc)) return false;
 	if (FAILED(dev->CreateVertexShader(vsDxbc.data(), vsDxbc.size(), nullptr, &rsh.vsRigid))) return false;
+	if (FAILED(dev->CreateVertexShader(vsSkinDxbc.data(), vsSkinDxbc.size(), nullptr, &rsh.vsSkinned))) return false;
 	if (FAILED(dev->CreatePixelShader(psDxbc.data(), psDxbc.size(), nullptr, &rsh.psSingle))) return false;
 	if (FAILED(dev->CreatePixelShader(psMsDxbc.data(), psMsDxbc.size(), nullptr, &rsh.psSingleMsaa))) return false;
 	const D3D11_INPUT_ELEMENT_DESC il[] = {
@@ -159,7 +161,18 @@ bool InitRetainedTestShaders(ID3D11Device *dev, mc::gfx::RetainedShaders &rsh)
 		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA,   0 },
 		{ "TEXCOORD", 2, DXGI_FORMAT_R32_UINT,        1,  0, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
 	};
-	return SUCCEEDED(dev->CreateInputLayout(il, 6, vsDxbc.data(), vsDxbc.size(), &rsh.ilRigid));
+	const D3D11_INPUT_ELEMENT_DESC ilSk[] = {
+		{ "POSITION",     0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+		{ "NORMAL",       0, DXGI_FORMAT_R32_UINT,        0, 12, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+		{ "COLOR",        0, DXGI_FORMAT_R32_UINT,        0, 16, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+		{ "COLOR",        1, DXGI_FORMAT_R32_UINT,        0, 20, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+		{ "TEXCOORD",     0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+		{ "BLENDWEIGHT",  0, DXGI_FORMAT_R32_UINT,        0, 32, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+		{ "BLENDINDICES", 0, DXGI_FORMAT_R32_UINT,        0, 36, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+		{ "TEXCOORD",     2, DXGI_FORMAT_R32_UINT,        1,  0, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+	};
+	return SUCCEEDED(dev->CreateInputLayout(il, 6, vsDxbc.data(), vsDxbc.size(), &rsh.ilRigid)) &&
+	       SUCCEEDED(dev->CreateInputLayout(ilSk, 8, vsSkinDxbc.data(), vsSkinDxbc.size(), &rsh.ilSkinned));
 }
 
 void TestSuiteA_SelectFastFfpPs(const mc::gfx::FfpShaders &sh)
@@ -780,6 +793,161 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 	rtv->Release(); rtTex->Release();
 }
 
+// Suite G: Retained Skinned Point-Light packing & VsRetainedSkinned GPU readback (PR #23).
+// Verifies worldRow0..2.w packed 7:7:7 color + 11:11 dir.xy + dir.z lights skinned peds accurately
+// from the front, stays dark when absent or behind, and preserves exact IEEE-754 integer packing.
+void TestSuiteG_SkinnedPointLights(ID3D11Device *dev, ID3D11DeviceContext *ctx,
+                                   const mc::gfx::RetainedShaders &rsh)
+{
+	struct SkinnedVert {
+		float    x, y, z;
+		uint32_t packNorm;
+		uint32_t dayCol;
+		uint32_t nightCol;
+		float    u, v;
+		uint32_t weightsPack;
+		uint32_t bonesPack;
+	};
+	static_assert(sizeof(SkinnedVert) == 40u, "SkinnedVert must match 40B layout");
+
+	constexpr uint32_t W = 32u, H = 32u;
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+	ID3D11Texture2D *rtTex = nullptr;
+	ID3D11RenderTargetView *rtv = nullptr;
+	Check(SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &rtTex)), "SuiteG: Create RT");
+	Check(SUCCEEDED(dev->CreateRenderTargetView(rtTex, nullptr, &rtv)), "SuiteG: Create RTV");
+
+	// Pack normal (0, 0, -1) into snorm10x3: z = -511 in bits [29:20]
+	const uint32_t normNegZ = (static_cast<uint32_t>(-511) & 0x3FFu) << 20u;
+	const SkinnedVert verts[4] = {
+		{ -50.0f,  50.0f, 0.0f, normNegZ, 0xFFFFFFFFu, 0xFFFFFFFFu, 0.0f, 0.0f, 0x000000FFu, 0u },
+		{  50.0f,  50.0f, 0.0f, normNegZ, 0xFFFFFFFFu, 0xFFFFFFFFu, 1.0f, 0.0f, 0x000000FFu, 0u },
+		{ -50.0f, -50.0f, 0.0f, normNegZ, 0xFFFFFFFFu, 0xFFFFFFFFu, 0.0f, 1.0f, 0x000000FFu, 0u },
+		{  50.0f, -50.0f, 0.0f, normNegZ, 0xFFFFFFFFu, 0xFFFFFFFFu, 1.0f, 1.0f, 0x000000FFu, 0u },
+	};
+	const uint16_t idx[6] = { 0, 1, 2, 2, 1, 3 };
+	const uint32_t drawId0 = 0u;
+
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth = sizeof(verts); bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	D3D11_SUBRESOURCE_DATA sd{ verts, 0, 0 };
+	ID3D11Buffer *vb = nullptr; dev->CreateBuffer(&bd, &sd, &vb);
+
+	bd.ByteWidth = sizeof(idx); bd.BindFlags = D3D11_BIND_INDEX_BUFFER; sd.pSysMem = idx;
+	ID3D11Buffer *ib = nullptr; dev->CreateBuffer(&bd, &sd, &ib);
+
+	bd.ByteWidth = sizeof(drawId0); bd.BindFlags = D3D11_BIND_VERTEX_BUFFER; sd.pSysMem = &drawId0;
+	ID3D11Buffer *idVb = nullptr; dev->CreateBuffer(&bd, &sd, &idVb);
+
+	// 1 identity bone translating ped quad to z=10m
+	const float boneRows[3][4] = {
+		{ 1.0f, 0.0f, 0.0f,  0.0f },
+		{ 0.0f, 1.0f, 0.0f,  0.0f },
+		{ 0.0f, 0.0f, 1.0f, 10.0f },
+	};
+	D3D11_BUFFER_DESC bpd{};
+	bpd.ByteWidth = sizeof(boneRows); bpd.Usage = D3D11_USAGE_IMMUTABLE;
+	bpd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	bpd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	bpd.StructureByteStride = 16u;
+	D3D11_SUBRESOURCE_DATA bpsd{ boneRows, 0, 0 };
+	ID3D11Buffer *boneBuf = nullptr; dev->CreateBuffer(&bpd, &bpsd, &boneBuf);
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvD{};
+	srvD.Format = DXGI_FORMAT_UNKNOWN; srvD.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	srvD.Buffer.NumElements = 3u;
+	ID3D11ShaderResourceView *boneSrv = nullptr; dev->CreateShaderResourceView(boneBuf, &srvD, &boneSrv);
+
+	D3D11_BUFFER_DESC cbd{};
+	cbd.ByteWidth = sizeof(TestRetFrameCB); cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	ID3D11Buffer *cbFrame = nullptr; dev->CreateBuffer(&cbd, nullptr, &cbFrame);
+
+	D3D11_BUFFER_DESC sbd{};
+	sbd.ByteWidth = sizeof(TestGpuDrawItem); sbd.Usage = D3D11_USAGE_DEFAULT;
+	sbd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	sbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	sbd.StructureByteStride = sizeof(TestGpuDrawItem);
+	ID3D11Buffer *drawBuf = nullptr; dev->CreateBuffer(&sbd, nullptr, &drawBuf);
+	srvD.Buffer.NumElements = 1u;
+	ID3D11ShaderResourceView *drawSrv = nullptr; dev->CreateShaderResourceView(drawBuf, &srvD, &drawSrv);
+
+	D3D11_RASTERIZER_DESC rsD{};
+	rsD.FillMode = D3D11_FILL_SOLID; rsD.CullMode = D3D11_CULL_NONE;
+	ID3D11RasterizerState *rs = nullptr; dev->CreateRasterizerState(&rsD, &rs);
+
+	auto packQ = [](float v, float range, uint32_t maxQ) -> uint32_t {
+		const float t = (v / range < 0.0f) ? 0.0f : ((v / range > 1.0f) ? 1.0f : (v / range));
+		return static_cast<uint32_t>(t * static_cast<float>(maxQ) + 0.5f);
+	};
+
+	auto renderPed = [&](float r, float g, float b, float dx, float dy, float dz) -> Rgba8 {
+		TestRetFrameCB fcb{};
+		fcb.mViewProj = MakePerspRevZ(0.5f, 500.0f);
+		fcb.mView._11 = fcb.mView._22 = fcb.mView._33 = fcb.mView._44 = 1.0f;
+		fcb.motionParams[1] = 1.0f; fcb.motionParams[2] = 1.0f; fcb.motionParams[3] = 1.0f; // ColourFilter mul = 1
+		ctx->UpdateSubresource(cbFrame, 0, nullptr, &fcb, 0, 0);
+
+		TestGpuDrawItem item{};
+		const uint32_t pc = (packQ(r, 2.0f, 127u) << 14u) | (packQ(g, 2.0f, 127u) << 7u) | packQ(b, 2.0f, 127u);
+		if (pc != 0u) {
+			item.worldRow0[3] = static_cast<float>(pc);
+			item.worldRow1[3] = static_cast<float>((packQ(dx + 1.0f, 2.0f, 2047u) << 11u) | packQ(dy + 1.0f, 2.0f, 2047u));
+			item.worldRow2[3] = dz;
+		}
+		item.matColor = 0xFFFFFFFFu;
+		item.flags    = 4u; // lit, untextured, no fog, no prelit
+		ctx->UpdateSubresource(drawBuf, 0, nullptr, &item, 0, 0);
+
+		const float kClear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		const D3D11_VIEWPORT vp{ 0, 0, static_cast<float>(W), static_cast<float>(H), 0, 1 };
+		ctx->ClearRenderTargetView(rtv, kClear);
+		ctx->OMSetRenderTargets(1, &rtv, nullptr);
+		ctx->RSSetViewports(1, &vp);
+		ctx->RSSetState(rs);
+		ctx->IASetInputLayout(rsh.ilSkinned);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ID3D11Buffer *vbs[2] = { vb, idVb };
+		UINT strides[2] = { sizeof(SkinnedVert), sizeof(uint32_t) };
+		UINT offs[2] = { 0, 0 };
+		ctx->IASetVertexBuffers(0, 2, vbs, strides, offs);
+		ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
+		ctx->VSSetShader(rsh.vsSkinned, nullptr, 0);
+		ctx->PSSetShader(rsh.psSingle, nullptr, 0);
+		ctx->VSSetConstantBuffers(0, 1, &cbFrame);
+		ctx->PSSetConstantBuffers(0, 1, &cbFrame);
+		ID3D11ShaderResourceView *vsSrvs[2] = { drawSrv, boneSrv };
+		ctx->VSSetShaderResources(0, 2, vsSrvs);
+		ctx->DrawIndexedInstanced(6, 1, 0, 0, 0);
+
+		std::vector<Rgba8> px;
+		ReadbackTex2D(dev, ctx, rtTex, W, H, px);
+		return px[16 * W + 16];
+	};
+
+	// 1) No point light -> stays dark (0,0,0)
+	const Rgba8 darkPx = renderPed(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+	Check(NearCol(darkPx, 0, 0, 0),
+	      "SuiteG: unlit ped with no point light expected (0,0,0), got (%u,%u,%u)", darkPx.r, darkPx.g, darkPx.b);
+
+	// 2) Purple Ocean Docks point light facing ped normal (-Z): dir=(0,0,+1) -> dot(nW, -xd) = +1.0
+	const Rgba8 purplePx = renderPed(0.8f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f);
+	Check(NearCol(purplePx, 204, 0, 255, 8),
+	      "SuiteG: ped facing purple point light expected ~(204,0,255), got (%u,%u,%u)",
+	      purplePx.r, purplePx.g, purplePx.b);
+
+	// 3) Purple lamp behind ped: dir=(0,0,-1) -> dot(nW, -xd) = -1.0 -> clamped to 0
+	const Rgba8 backPx = renderPed(0.8f, 0.0f, 1.0f, 0.0f, 0.0f, -1.0f);
+	Check(NearCol(backPx, 0, 0, 0),
+	      "SuiteG: ped facing away from point light expected (0,0,0), got (%u,%u,%u)",
+	      backPx.r, backPx.g, backPx.b);
+
+	rs->Release(); drawSrv->Release(); drawBuf->Release(); cbFrame->Release();
+	boneSrv->Release(); boneBuf->Release(); idVb->Release(); ib->Release(); vb->Release();
+	rtv->Release(); rtTex->Release();
+}
+
 } // namespace
 
 int main()
@@ -803,8 +971,11 @@ int main()
 		TestSuiteBC_RetainedPrelightFogAndMsaa(dev, ctx, retSh);
 		TestSuiteDE_RadarStencilAndGamma(dev, ctx, ffpSh);
 		TestSuiteF_PerspectiveTableWFog(dev, ctx, ffpSh);
+		TestSuiteG_SkinnedPointLights(dev, ctx, retSh);
 	}
 
+	if (retSh.ilSkinned) retSh.ilSkinned->Release();
+	if (retSh.vsSkinned) retSh.vsSkinned->Release();
 	if (retSh.ilRigid) retSh.ilRigid->Release();
 	if (retSh.psSingleMsaa) retSh.psSingleMsaa->Release();
 	if (retSh.psSingle) retSh.psSingle->Release();
@@ -817,6 +988,6 @@ int main()
 		fprintf(stderr, "gpu_regressions: FAILED (%d errors)\n", g_fails);
 		return 1;
 	}
-	printf("gpu_regressions: PASS (FfpDispatch + Prelight Day/Night + Fog 30/100/160m + MSAA4x Cutout + Radar Stencil + Gamma LUT + Persp W-Fog)\n");
+	printf("gpu_regressions: PASS (FfpDispatch + Prelight Day/Night + Fog 30/100/160m + MSAA4x Cutout + Radar Stencil + Gamma LUT + Persp W-Fog + Skinned PointLights)\n");
 	return 0;
 }
