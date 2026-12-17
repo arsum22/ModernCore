@@ -28,4 +28,8 @@ bool InstallVehEnvMapCoeffCache();
 // when FrameLimiter=0 (~2.6%+ SimThread + Defender AV hitches), and skips empty FxPrimBP_c::Render (0x4A2C40) emitters.
 bool InstallBeatInfoAndFxOpt();
 
+// Keeps a ped's CPhysical::m_fContactSurfaceBrightness when the ground COL lacks day or night baked lighting,
+// so peds no longer turn black on such surfaces (e.g. rails) at night.
+bool InstallPedNoColLightFix();
+
 } // namespace mc::sim

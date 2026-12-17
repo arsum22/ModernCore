@@ -861,4 +861,80 @@ bool InstallBeatInfoAndFxOpt()
 	return g_beatFxInstalled;
 }
 
+namespace {
+
+// CPed ground probe (CPed::ProcessControl) blends the ground colpoint's baked lighting byte into
+// CPhysical::m_fContactSurfaceBrightness (+0x12C), which CPhysical::GetLightingFromCol adds to the ambient.
+// Some COLs carry only half of the baked lighting: the Ocean Docks rails have day = 12, night = 0 (byte 0x0C), so at
+// night a ped stepping on them drops to ~0 surface brightness and renders black. A zero day or night nibble means
+// that half was never baked: keep the ped's last surface brightness instead.
+constexpr uintptr_t kPedColLitLerp   = 0x005E29A9u; // movzx eax, byte ptr [esp+0x89] (smoothed path)
+constexpr uintptr_t kPedColLitDirect = 0x005E2A13u; // movzx eax, byte ptr [esp+0x89] (direct path)
+uintptr_t g_pedColLitResumeLerp   = kPedColLitLerp + 8u;
+uintptr_t g_pedColLitResumeDirect = kPedColLitDirect + 8u;
+uintptr_t g_pedColLitJoin         = 0x005E2A5Bu; // both paths join here with 2 x87 values left to pop
+bool      g_pedColLitInstalled    = false;
+
+__declspec(naked) void HkPedColLitLerp()
+{
+	__asm {
+		movzx eax, byte ptr [esp + 0x89]
+		test  al, 0x0F
+		jz    no_data
+		test  al, 0xF0
+		jz    no_data
+		jmp   dword ptr [g_pedColLitResumeLerp]
+	no_data:
+		fldz
+		fldz
+		jmp   dword ptr [g_pedColLitJoin]
+	}
+}
+
+__declspec(naked) void HkPedColLitDirect()
+{
+	__asm {
+		movzx eax, byte ptr [esp + 0x89]
+		test  al, 0x0F
+		jz    no_data
+		test  al, 0xF0
+		jz    no_data
+		jmp   dword ptr [g_pedColLitResumeDirect]
+	no_data:
+		fldz
+		fldz
+		jmp   dword ptr [g_pedColLitJoin]
+	}
+}
+
+} // namespace
+
+bool InstallPedNoColLightFix()
+{
+	if (g_pedColLitInstalled) return true;
+	if (!IsGta10US()) { LogInfo("PedNoColLightFix: non-1.0US exe - skipped"); return false; }
+	static constexpr uint8_t kExpect[8] = { 0x0F, 0xB6, 0x84, 0x24, 0x89, 0x00, 0x00, 0x00 };
+	const uintptr_t sites[2] = { kPedColLitLerp, kPedColLitDirect };
+	const void *hooks[2] = { reinterpret_cast<const void *>(&HkPedColLitLerp), reinterpret_cast<const void *>(&HkPedColLitDirect) };
+	for (const uintptr_t a : sites) {
+		if (!IsReadableRange(reinterpret_cast<const void *>(a), sizeof(kExpect)) ||
+		    memcmp(reinterpret_cast<const void *>(a), kExpect, sizeof(kExpect)) != 0) {
+			LogInfo("PedNoColLightFix: 0x%08X already patched or non-standard - skipped", static_cast<unsigned>(a));
+			return false;
+		}
+	}
+	for (int i = 0; i < 2; ++i) {
+		uint8_t jmp[8] = { 0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u };
+		const int32_t rel = Rel32(reinterpret_cast<const void *>(sites[i]), hooks[i]);
+		memcpy(jmp + 1, &rel, 4);
+		if (!PatchBytes(sites[i], nullptr, jmp, sizeof(jmp))) {
+			LogWarn("PedNoColLightFix: PatchBytes(0x%08X) failed", static_cast<unsigned>(sites[i]));
+			return false;
+		}
+	}
+	g_pedColLitInstalled = true;
+	LogInfo("PedNoColLightFix: peds keep their last surface brightness on COLs with missing day/night lighting");
+	return true;
+}
+
 } // namespace mc::sim
