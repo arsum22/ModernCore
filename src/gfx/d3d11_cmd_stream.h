@@ -462,7 +462,9 @@ static_assert(sizeof(FfpVsDrawCB) <= 256u, "FfpVsDrawCB exceeds 256B CB");
 // Dedicated [RenderThread] D3D11 state-cached command stream executor.
 class D3D11Executor {
 public:
-	bool Init(ID3D11Device *dev, ID3D11DeviceContext *ctx);
+	using HybridCheckFn = bool (*)(void *user, LUID renderLuid, bool isVirtualGpu,
+	                               uint32_t vramMb, bool adapterHasOutputs, LUID *outDispLuid);
+	bool Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridCheckFn hybridCheckFn = nullptr, void *hybridCheckUser = nullptr);
 	void Shutdown();
 	void ExecuteIsolatedOffscreen(const FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv);
 	bool Execute(const FrameCmdBuffer &buf, bool isReplay = false,
@@ -483,7 +485,9 @@ public:
 	void BlitCursorOverlay(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
 	                       ID3D11ShaderResourceView *cursorSrv, int dstX, int dstY, UINT curW, UINT curH);
 	void GetGpuBreakdownMs(float outMs[5]) const;
-	bool IsVirtualGpu() const { return m_isVirtualGpu; } bool IsHybridGpu() const { return m_isHybridGpu; } bool IsDiscreteGpu() const { return m_isDiscreteGpu; }
+	bool IsVirtualGpu() const { return m_isVirtualGpu; } bool IsHybridGpu() const { return m_isHybridGpu.load(std::memory_order_relaxed); } bool IsDiscreteGpu() const { return m_isDiscreteGpu; }
+	void SetHybridGpu(bool hybrid) { m_isHybridGpu.store(hybrid, std::memory_order_relaxed); }
+	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
 	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; }
 	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; }
 	bool IsRetainedReady() const { return m_retainedReady; } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
@@ -612,7 +616,9 @@ private:
 	WorldTextGpuRenderer  m_worldText;
 	HbaoPass              m_hbao;
 	World2DReproj         m_world2d;
-	bool                  m_retainedReady = false, m_isVirtualGpu = false, m_isHybridGpu = false, m_isAppleMetal = false, m_isDiscreteGpu = false;
+	bool                  m_retainedReady = false, m_isVirtualGpu = false, m_isAppleMetal = false, m_isDiscreteGpu = false, m_adapterHasOutputs = false;
+	std::atomic<bool>     m_isHybridGpu{false};
+	LUID                  m_adapterLuid{};
 	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u;
 
 	ID3D11Buffer             *m_cbVsFrame      = nullptr;

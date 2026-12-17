@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_formats.h"
+#include "presenter_pace_policy.h"
 #include "../core/job_system.h"
 
 #include <d3d11.h>
@@ -646,6 +647,73 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 
 	// 3) Final fallback: default adapter.
 	return tryCreateOnAdapter(nullptr);
+}
+
+bool QueryWindowDisplayCrossAdapter(HWND hwnd, LUID renderLuid, bool isVirtualGpu,
+                                    uint32_t vramMb, bool adapterHasOutputs,
+                                    LUID *outDisplayLuid)
+{
+	if (outDisplayLuid) *outDisplayLuid = LUID{ 0u, 0 };
+	const DisplayLuid rLuid{ static_cast<uint32_t>(renderLuid.LowPart), static_cast<int32_t>(renderLuid.HighPart) };
+	if (isVirtualGpu || rLuid.IsZero())
+		return IsCrossAdapterDisplayTopology(isVirtualGpu, vramMb, adapterHasOutputs, rLuid, nullptr, 0u, nullptr);
+
+	HMONITOR hMon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+	                     : MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+	MONITORINFOEXW mi{};
+	mi.cbSize = sizeof(mi);
+	DisplayPathLuid matched[16]{};
+	size_t matchedCnt = 0u;
+	if (hMon && GetMonitorInfoW(hMon, &mi) && mi.szDevice[0] != L'\0') {
+		DISPLAYCONFIG_PATH_INFO stackPaths[32]{};
+		DISPLAYCONFIG_MODE_INFO stackModes[64]{};
+		std::vector<DISPLAYCONFIG_PATH_INFO> dynPaths;
+		std::vector<DISPLAYCONFIG_MODE_INFO> dynModes;
+		DISPLAYCONFIG_PATH_INFO *paths = nullptr;
+		UINT32 np = 0u, nm = 0u;
+		LONG qrc = ERROR_GEN_FAILURE;
+		for (int attempt = 0; attempt < 2; ++attempt) {
+			if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || np == 0u)
+				break;
+			DISPLAYCONFIG_MODE_INFO *modes = nullptr;
+			if (np <= 32u && nm <= 64u) {
+				paths = stackPaths;
+				modes = stackModes;
+			} else {
+				dynPaths.resize(np);
+				dynModes.resize(nm);
+				paths = dynPaths.data();
+				modes = dynModes.data();
+			}
+			qrc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths, &nm, modes, nullptr);
+			if (qrc != ERROR_INSUFFICIENT_BUFFER) break;
+		}
+		if (qrc == ERROR_SUCCESS && paths) {
+			for (UINT32 i = 0u; i < np && matchedCnt < 16u; ++i) {
+				DISPLAYCONFIG_SOURCE_DEVICE_NAME sdn{};
+				sdn.header.type      = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+				sdn.header.size      = sizeof(sdn);
+				sdn.header.adapterId = paths[i].sourceInfo.adapterId;
+				sdn.header.id        = paths[i].sourceInfo.id;
+				if (DisplayConfigGetDeviceInfo(&sdn.header) == ERROR_SUCCESS &&
+				    wcscmp(sdn.viewGdiDeviceName, mi.szDevice) == 0) {
+					matched[matchedCnt].sourceLuid = { static_cast<uint32_t>(paths[i].sourceInfo.adapterId.LowPart),
+					                                   static_cast<int32_t>(paths[i].sourceInfo.adapterId.HighPart) };
+					matched[matchedCnt].targetLuid = { static_cast<uint32_t>(paths[i].targetInfo.adapterId.LowPart),
+					                                   static_cast<int32_t>(paths[i].targetInfo.adapterId.HighPart) };
+					++matchedCnt;
+				}
+			}
+		}
+	}
+	DisplayLuid dispOut{};
+	const bool hybrid = IsCrossAdapterDisplayTopology(isVirtualGpu, vramMb, adapterHasOutputs,
+	                                                  rLuid, matched, matchedCnt, &dispOut);
+	if (outDisplayLuid) {
+		outDisplayLuid->LowPart  = static_cast<DWORD>(dispOut.low);
+		outDisplayLuid->HighPart = static_cast<LONG>(dispOut.high);
+	}
+	return hybrid;
 }
 
 } // namespace mc::gfx

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_presenter.h"
 #include "d3d11_formats.h"
+#include "d3d11_formats.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -852,11 +853,43 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		}
 	}
 	if (!m_swapChain) return;
-	const bool want    = !forceExit && g_cfg.exclusiveFullscreen && !g_cfg.borderless && focused &&
-	                     !m_userWindowed.load(std::memory_order_acquire);
+	const bool userWin = m_userWindowed.load(std::memory_order_acquire);
+	const bool wantRaw = !forceExit && g_cfg.exclusiveFullscreen && !g_cfg.borderless && focused && !userWin;
 	const bool curFs0  = m_isExclusiveFs.load(std::memory_order_acquire);
 	const bool due     = m_fseSyncDue.load(std::memory_order_acquire);
 	const uint64_t nowMs = GetTickCount64();
+	const bool monPollDue = (wantRaw || curFs0) && (nowMs - m_fseLastCheckMs >= 1000ull);
+	if (forceCheck || due || wantRaw != m_lastFseWantRaw || monPollDue) {
+		const HMONITOR hMonNow = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+		if (forceCheck || due || wantRaw != m_lastFseWantRaw || hMonNow != m_lastFseMonitor) {
+			m_crossAdapterDisplay = QueryWindowDisplayCrossAdapter(
+				m_hwnd, m_exec.AdapterLuid(), IsVirtualGpu(), m_exec.AdapterVramMb(),
+				m_exec.AdapterHasOutputs(), &m_crossAdapterDispLuid);
+			m_exec.SetHybridGpu(m_crossAdapterDisplay);
+			m_lastFseMonitor = hMonNow;
+		}
+		m_lastFseWantRaw = wantRaw;
+		if (monPollDue) m_fseLastCheckMs = nowMs;
+	}
+	const FseModeAction fseMode = EvaluateExclusiveFullscreenPolicy({
+		wantRaw, focused, userWin, m_crossAdapterDisplay, m_swapChainHasTearing, g_cfg.allowTearing
+	});
+	const bool want = (fseMode == FseModeAction::kEnterExclusiveFullscreen);
+	if (fseMode == FseModeAction::kKeepBorderlessFlipTearing) {
+		if (!m_fseCrossAdapterLogged) {
+			const LUID rl = m_exec.AdapterLuid();
+			LogInfo("D3D11Presenter: cross-adapter hybrid display (renderLUID=%08lX:%08lX dispLUID=%08lX:%08lX) -> keeping Borderless Flip + ALLOW_TEARING instead of emulated FSE",
+			        static_cast<unsigned long>(rl.HighPart), static_cast<unsigned long>(rl.LowPart),
+			        static_cast<unsigned long>(m_crossAdapterDispLuid.HighPart), static_cast<unsigned long>(m_crossAdapterDispLuid.LowPart));
+			m_fseCrossAdapterLogged = true;
+		}
+		if (!curFs0) {
+			m_fseSyncDue.store(false, std::memory_order_release);
+			return;
+		}
+	} else {
+		m_fseCrossAdapterLogged = false;
+	}
 	if (!forceCheck && !due && want == curFs0)
 		return;
 	if (want && !curFs0 && !forceCheck && nowMs < m_fseRetryAfterMs)

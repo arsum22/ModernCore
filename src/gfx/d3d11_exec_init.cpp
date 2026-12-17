@@ -34,21 +34,28 @@ ID3D11Buffer *CreateDynCB(ID3D11Device *dev, UINT bytes)
 	return b;
 }
 
-bool DetectVirtualWddmGpu(ID3D11Device *dev, uint32_t &outVid, uint32_t &outVramMb, bool &outHybrid)
+bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybridCheckFn, void *hybridCheckUser,
+                          uint32_t &outVid, uint32_t &outVramMb, LUID &outLuid, bool &outHasOut, bool &outHybrid)
 {
-	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outVramMb = 0u; outHybrid = false;
+	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outVramMb = 0u; outLuid = LUID{ 0u, 0 }; outHasOut = false; outHybrid = false;
 	if (dev && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dd))) && dd) {
 		if (SUCCEEDED(dd->GetAdapter(&ad)) && ad) {
 			DXGI_ADAPTER_DESC d{};
 			if (SUCCEEDED(ad->GetDesc(&d))) {
-				outVid = static_cast<uint32_t>(d.VendorId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u);
+				outVid = static_cast<uint32_t>(d.VendorId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u); outLuid = d.AdapterLuid;
 				virt = (d.VendorId == 0x1414u || d.VendorId == 0x1AB8u || d.VendorId == 0x5404C42u ||
 				        d.VendorId == 0x15ADu || d.VendorId == 0x80EEu || wcsstr(d.Description, L"Parallels") ||
 				        wcsstr(d.Description, L"VMware") || wcsstr(d.Description, L"VirtualBox") || wcsstr(d.Description, L"Basic Render"));
-				IDXGIOutput *out0 = nullptr; const bool hasOut = SUCCEEDED(ad->EnumOutputs(0, &out0)) && out0 != nullptr; if (out0) out0->Release();
-				outHybrid = !virt && !hasOut && (outVramMb >= 512u);
+				IDXGIOutput *out0 = nullptr; outHasOut = SUCCEEDED(ad->EnumOutputs(0, &out0)) && out0 != nullptr; if (out0) out0->Release();
+				LUID dispLuid{};
+				outHybrid = hybridCheckFn ? hybridCheckFn(hybridCheckUser, d.AdapterLuid, virt, outVramMb, outHasOut, &dispLuid)
+				                          : (!virt && !outHasOut && (outVramMb >= 512u));
 				LogInfo("Adapter: %ls (vid=0x%04X vram=%uMB FL=0x%X hybrid=%d)", d.Description, static_cast<unsigned>(outVid),
 				        static_cast<unsigned>(outVramMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
+				if (outHybrid)
+					LogInfo("AdapterTopology: cross-adapter display detected (renderLUID=%08lX:%08lX dispLUID=%08lX:%08lX hasOut=%d)",
+					        static_cast<unsigned long>(d.AdapterLuid.HighPart), static_cast<unsigned long>(d.AdapterLuid.LowPart),
+					        static_cast<unsigned long>(dispLuid.HighPart), static_cast<unsigned long>(dispLuid.LowPart), outHasOut ? 1 : 0);
 			}
 			ad->Release();
 		}
@@ -59,7 +66,7 @@ bool DetectVirtualWddmGpu(ID3D11Device *dev, uint32_t &outVid, uint32_t &outVram
 
 } // namespace
 
-bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx)
+bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridCheckFn hybridCheckFn, void *hybridCheckUser)
 {
 	m_dev = dev; m_ctx = ctx;
 	if (!m_dev || !m_ctx || !m_shaders.Init(m_dev)) return false;
@@ -74,8 +81,9 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 	D3D11_BUFFER_DESC fzd{ sizeof(kFogZero), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
 	D3D11_SUBRESOURCE_DATA fzs{ kFogZero, 0, 0 };
 	m_dev->CreateBuffer(&fzd, &fzs, &m_cbPsFogOff);
-	uint32_t adVid = 0u, adVramMb = 0u;
-	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, adVid, adVramMb, m_isHybridGpu);
+	uint32_t adVid = 0u, adVramMb = 0u; bool adHybrid = false;
+	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adVramMb, m_adapterLuid, m_adapterHasOutputs, adHybrid);
+	m_isHybridGpu.store(adHybrid, std::memory_order_relaxed);
 	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_isAppleMetal = (adVid == 0x106Bu);
 	m_isDiscreteGpu = !m_isVirtualGpu && (adVramMb >= 1024u) && (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
 	const bool shadowCbRing = m_isVirtualGpu || (adVramMb > 0u && adVramMb <= 64u) || (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1);

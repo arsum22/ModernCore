@@ -969,6 +969,9 @@ void ProxyD3D11Device9::OnWindowRestored(uint32_t actSeq)
 	if (g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_presenter.IsUserWindowed()) {
 		if (m_hwnd && IsWindow(m_hwnd) && IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
 		m_presenter.NotifyRestored(); m_presenter.SyncExclusiveFullscreenMain(true);
+		if (!m_presenter.IsExclusiveFullscreen() && m_presenter.SwapWidth() >= 64u && m_presenter.SwapHeight() >= 64u &&
+		    (m_presenter.IsHybridGpu() || (g_cfg.allowTearing && m_presenter.HasTearingSwapChain())))
+			m_presenter.ResizeSwapChain(m_presenter.SwapWidth(), m_presenter.SwapHeight(), true);
 	} else {
 		if (m_displayModeChanged && m_dispW >= 64u && m_dispH >= 64u) {
 			DEVMODEA dm{}; dm.dmSize = sizeof(dm); dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;

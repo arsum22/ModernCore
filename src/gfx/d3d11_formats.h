@@ -34,4 +34,8 @@ void ConvertToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
 void ConvertFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int srcPitch,
                       uint8_t *dst, int dstPitch, uint32_t w, uint32_t h);
 
+bool QueryWindowDisplayCrossAdapter(HWND hwnd, LUID renderLuid, bool isVirtualGpu,
+                                    uint32_t vramMb, bool adapterHasOutputs,
+                                    LUID *outDisplayLuid = nullptr);
+
 } // namespace mc::gfx

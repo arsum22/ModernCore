@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_presenter.h"
+#include "d3d11_formats.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_cpu_profiler.h"
@@ -58,8 +59,15 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 		return false;
 	}
 
-	if (!m_exec.Init(m_dev, m_ctx))
+	auto checkHybrid = [](void *u, LUID rLuid, bool isVirt, uint32_t vramMb, bool hasOut, LUID *outDisp) -> bool {
+		return QueryWindowDisplayCrossAdapter(static_cast<HWND>(u), rLuid, isVirt, vramMb, hasOut, outDisp);
+	};
+	if (!m_exec.Init(m_dev, m_ctx, checkHybrid, m_hwnd))
 		return false;
+	m_crossAdapterDisplay   = m_exec.IsHybridGpu();
+	m_lastFseMonitor        = m_hwnd ? MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+	m_lastFseWantRaw        = false;
+	m_fseCrossAdapterLogged = false;
 
 	m_ctx->QueryInterface(IID_PPV_ARGS(&m_ctx1));
 	if (SUCCEEDED(m_dev->QueryInterface(IID_PPV_ARGS(&m_dxgiDev))) && m_dxgiDev) {
@@ -672,10 +680,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	if (curCap != 0u || !IsHybridGpu() || m_isExclusiveFs.load(std::memory_order_relaxed)) {
 		m_presPaceDelayMs = 0.0f;
 	} else if (fromReplay && noTear == 0) {
-		if (presMs > 0.85f)
-			m_presPaceDelayMs = (std::min)(4.0f, m_presPaceDelayMs + (std::min)(1.0f, (presMs - 0.55f) * 0.35f));
-		else if (presMs < 0.28f && m_presPaceDelayMs > 0.0f)
-			m_presPaceDelayMs = (m_presPaceDelayMs > 0.20f) ? (m_presPaceDelayMs * 0.85f - 0.05f) : 0.0f;
+		m_presPaceDelayMs = UpdateHybridPresentPaceDelayMs(m_presPaceDelayMs, presMs);
 	}
 	m_localEmaPresMs = (m_localEmaPresMs <= 0.0f) ? presMs : (m_localEmaPresMs * 0.9f + presMs * 0.1f);
 	++m_localPresentBatch;

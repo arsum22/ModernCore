@@ -250,4 +250,82 @@ struct VsyncLockRecoveryState {
 	}
 };
 
+struct DisplayLuid {
+	uint32_t low  = 0u;
+	int32_t  high = 0;
+
+	bool IsZero() const { return low == 0u && high == 0; }
+	bool operator==(const DisplayLuid &o) const { return low == o.low && high == o.high; }
+	bool operator!=(const DisplayLuid &o) const { return !(*this == o); }
+};
+
+struct DisplayPathLuid {
+	DisplayLuid sourceLuid{};
+	DisplayLuid targetLuid{};
+};
+
+inline bool IsCrossAdapterDisplayTopology(bool isVirtualGpu, uint32_t vramMb, bool adapterHasOutputs,
+                                          DisplayLuid renderLuid, const DisplayPathLuid *matchedPaths,
+                                          size_t matchedPathCount, DisplayLuid *outDisplayLuid = nullptr)
+{
+	if (outDisplayLuid) *outDisplayLuid = DisplayLuid{};
+	if (isVirtualGpu) return false;
+	if (matchedPaths && matchedPathCount > 0u && !renderLuid.IsZero()) {
+		for (size_t i = 0u; i < matchedPathCount; ++i) {
+			const DisplayPathLuid &p = matchedPaths[i];
+			const DisplayLuid disp = !p.targetLuid.IsZero() ? p.targetLuid : p.sourceLuid;
+			if (outDisplayLuid && outDisplayLuid->IsZero() && !disp.IsZero())
+				*outDisplayLuid = disp;
+			const bool targetDiff = !p.targetLuid.IsZero() && (p.targetLuid != renderLuid);
+			const bool sourceDiff = !p.sourceLuid.IsZero() && (p.sourceLuid != renderLuid);
+			if (targetDiff || sourceDiff) {
+				if (outDisplayLuid) *outDisplayLuid = targetDiff ? p.targetLuid : p.sourceLuid;
+				return true;
+			}
+		}
+		return false;
+	}
+	return !adapterHasOutputs && (vramMb >= 512u);
+}
+
+enum class FseModeAction : uint8_t {
+	kBorderlessWindowed        = 0u,
+	kEnterExclusiveFullscreen  = 1u,
+	kKeepBorderlessFlipTearing = 2u,
+};
+
+struct ExclusiveFullscreenPolicyInput {
+	bool wantConfigFse       = false;
+	bool focused             = false;
+	bool userWindowed        = false;
+	bool crossAdapterDisplay = false;
+	bool swapChainHasTearing = false;
+	bool allowTearing        = false;
+};
+
+inline FseModeAction EvaluateExclusiveFullscreenPolicy(const ExclusiveFullscreenPolicyInput &in)
+{
+	if (!in.wantConfigFse || !in.focused || in.userWindowed)
+		return FseModeAction::kBorderlessWindowed;
+	// On cross-adapter hybrid displays (Optimus / MSHybrid: dGPU renders, iGPU drives the panel),
+	// hardware Exclusive Fullscreen cannot physically exist; DXGI SetFullscreenState(TRUE) enters
+	// emulated cross-adapter FSE and forbids DXGI_PRESENT_ALLOW_TEARING, dropping CASO/DirectFlip
+	// throughput (#71159/#77337: 1269 -> 990/781 FPS, 1% low 860 -> 126 FPS, Pres 0.34 -> 1.17 ms).
+	if (in.crossAdapterDisplay && in.swapChainHasTearing && in.allowTearing)
+		return FseModeAction::kKeepBorderlessFlipTearing;
+	return FseModeAction::kEnterExclusiveFullscreen;
+}
+
+inline float UpdateHybridPresentPaceDelayMs(float curDelayMs, float presMs)
+{
+	// Adaptive pre-Present sleep on Optimus/MSHybrid laptops: rises on real Present stalls (> 0.85 ms,
+	// #50260) and decays below 0.50 ms so fast Win11 CASO laptops (0.34-0.38 ms steady-state Present,
+	// #77337) recover cleanly to 0.0 ms after transient spikes.
+	if (presMs > 0.85f)
+		return (std::min)(4.0f, curDelayMs + (std::min)(1.0f, (presMs - 0.55f) * 0.35f));
+	if (presMs < 0.50f && curDelayMs > 0.0f)
+		return (curDelayMs > 0.20f) ? (std::max)(0.0f, curDelayMs * 0.85f - 0.05f) : 0.0f;
+	return curDelayMs;
+}
+
 } // namespace mc::gfx
