@@ -11,7 +11,6 @@ build/
 out/
 
 # Local notes and internal scripts
-AGENTS.md
 ARCHITECTURE.md
 CODING_STANDARDS.md
 ROADMAP.md
