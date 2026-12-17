@@ -492,6 +492,7 @@ void HbaoPass::ReleaseTargets()
 	m_clRtW           = 0;
 	m_clRtH           = 0;
 	m_clLastProjScale = -1.0f;
+	m_clIsMsaa        = false;
 }
 
 void HbaoPass::Shutdown()

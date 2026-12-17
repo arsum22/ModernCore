@@ -829,6 +829,48 @@ void D3D11Executor::ResetDefaultState()
 	InvalidateBindCache();
 }
 
+void D3D11Executor::ClearBoundTargets()
+{
+	if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
+	m_curRtv              = nullptr;
+	m_curDsv              = nullptr;
+	m_curRoDsv            = nullptr;
+	m_curDsSrv            = nullptr;
+	m_dsvBoundRo          = false;
+	m_curRtW              = 0u;
+	m_curRtH              = 0u;
+	m_curRtIsMsaa         = false;
+	m_lastResolvedMainSrv = nullptr;
+	if (m_ctx) m_ctx->OMSetRenderTargets(0u, nullptr, nullptr);
+}
+
+void D3D11Executor::ResetOnDeviceReset()
+{
+	ClearBoundTargets();
+	if (m_ctx) {
+		ID3D11ShaderResourceView *nullSrvs[8] = {};
+		m_ctx->PSSetShaderResources(0, 8, nullSrvs);
+		m_ctx->VSSetShader(nullptr, nullptr, 0);
+		m_ctx->PSSetShader(nullptr, nullptr, 0);
+	}
+	ResetDefaultState();
+	InvalidateReplayCache();
+	ReleaseSimColorSnapshots();
+	ReleaseHudLayers();
+	ReleaseSmallOffSnaps();
+	m_hbao.ReleaseRuntimeTargets();
+	if (m_retainedReady) {
+		m_retained.InvalidateHiZ();
+		m_retained.SetRtIsMsaa(false);
+	}
+	m_hasSimSnaps      = false;
+	m_hasSimPod        = false;
+	m_replayedSinceSim = false;
+	m_deadStretchCnt   = 0u;
+	m_smallOffEvCnt    = 0u;
+	m_smallOffSnapUsed = 0u;
+}
+
 void D3D11Executor::UpdateGammaLut(const D3DGAMMARAMP &ramp)
 {
 	if (!m_dev || !m_ctx) return;
@@ -937,8 +979,11 @@ ID3D11ShaderResourceView *D3D11Executor::ResolveMsaaStretch(ID3D11Texture2D *src
 {
 	if (!m_dev || !m_ctx || !srcTex || w == 0u || h == 0u) return nullptr;
 	if (!m_msaaStretchTex || m_msaaStretchW != w || m_msaaStretchH != h || m_msaaStretchFmt != fmt) {
+		if (m_recordingReplayCl) { AbortReplayCl("msaaStr"); return nullptr; }
+		InvalidateReplayCl();
 		if (m_msaaStretchSrv) { m_msaaStretchSrv->Release(); m_msaaStretchSrv = nullptr; }
 		if (m_msaaStretchTex) { m_msaaStretchTex->Release(); m_msaaStretchTex = nullptr; }
+		m_msaaStretchW = m_msaaStretchH = 0u; m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
 		D3D11_TEXTURE2D_DESC td{ w, h, 1u, 1u, fmt, { 1u, 0u }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0u, 0u };
 		if (FAILED(m_dev->CreateTexture2D(&td, nullptr, &m_msaaStretchTex)) || !m_msaaStretchTex ||
 		    FAILED(m_dev->CreateShaderResourceView(m_msaaStretchTex, nullptr, &m_msaaStretchSrv))) {

@@ -315,14 +315,28 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	}
 	if (m_isExclusiveFs.load(std::memory_order_acquire)) {
 		if (hr == DXGI_STATUS_OCCLUDED) {
+			BOOL actualFs = FALSE;
+			if (m_cachedFocused && SUCCEEDED(m_swapChain->GetFullscreenState(&actualFs, nullptr)) && !actualFs) {
+				m_isExclusiveFs.store(false, std::memory_order_release);
+				m_noTearFrames.store(4, std::memory_order_release);
+				m_fseExternalDrop.store(true, std::memory_order_release);
+				m_fseOverlayActive.store(true, std::memory_order_release);
+			}
 			m_fseSyncDue.store(true, std::memory_order_release);
 		} else if (!m_fseSyncDue.load(std::memory_order_relaxed)) {
 			const uint64_t nowMs = GetTickCount64();
 			if (nowMs - m_rtFsePollMs >= 500ull) {
 				m_rtFsePollMs = nowMs;
 				BOOL actualFs = FALSE;
-				if (SUCCEEDED(m_swapChain->GetFullscreenState(&actualFs, nullptr)) && !actualFs)
+				if (SUCCEEDED(m_swapChain->GetFullscreenState(&actualFs, nullptr)) && !actualFs) {
+					if (m_cachedFocused) {
+						m_isExclusiveFs.store(false, std::memory_order_release);
+						m_noTearFrames.store(4, std::memory_order_release);
+						m_fseExternalDrop.store(true, std::memory_order_release);
+						m_fseOverlayActive.store(true, std::memory_order_release);
+					}
 					m_fseSyncDue.store(true, std::memory_order_release);
+				}
 			}
 		}
 	}
@@ -511,8 +525,9 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		vs.allowTearing   = g_cfg.allowTearing;
 		vs.swapHasTearing = m_swapChainHasTearing;
 		vs.isUserWindowed = m_userWindowed.load(std::memory_order_relaxed);
-		vs.isVirtualGpu   = IsVirtualGpu();
-		vs.cameraInterp   = g_cfg.cameraInterp;
+		vs.isVirtualGpu          = IsVirtualGpu();
+		vs.cameraInterp          = g_cfg.cameraInterp;
+		vs.externalOverlayActive = m_fseOverlayActive.load(std::memory_order_acquire) || m_fseExternalDrop.load(std::memory_order_acquire);
 		const VsyncRecoverAction vAct = m_vsyncRecover.Evaluate(vs);
 		if (vAct == VsyncRecoverAction::kRefreshSwapChain) {
 			m_vsyncRecoverReq.store(1u, std::memory_order_release);
@@ -819,7 +834,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	const bool focused = m_focusState.IsEffectiveFocused(
 		IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
 	if (const uint8_t vReq = m_vsyncRecoverReq.exchange(0u, std::memory_order_acq_rel);
-	    vReq != 0u && focused && g_cfg.allowTearing && !m_userWindowed.load(std::memory_order_acquire)) {
+	    vReq != 0u && focused && g_cfg.allowTearing && !m_userWindowed.load(std::memory_order_acquire) &&
+	    !m_fseOverlayActive.load(std::memory_order_acquire) && !m_fseExternalDrop.load(std::memory_order_acquire)) {
 		if (vReq >= 2u) {
 			if (RecreateSwapChainMain()) forceCheck = true;
 		} else if (m_isExclusiveFs.load(std::memory_order_acquire)) {
@@ -857,8 +873,11 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	const bool cfgFse       = g_cfg.exclusiveFullscreen && !g_cfg.borderless;
 	const bool cfgToggledOn = cfgFse && !m_lastCfgFse;
 	m_lastCfgFse            = cfgFse;
-	if (cfgToggledOn)
+	if (cfgToggledOn) {
 		m_fseRetryAfterMs = 0ull;
+		m_fseDropState.Reset();
+		m_fseOverlayActive.store(false, std::memory_order_release);
+	}
 	const bool wantRaw = !forceExit && cfgFse && focused && !userWin;
 	const bool curFs0  = m_isExclusiveFs.load(std::memory_order_acquire);
 	const bool due     = m_fseSyncDue.load(std::memory_order_acquire);
@@ -895,10 +914,30 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	} else {
 		m_fseCrossAdapterLogged = false;
 	}
-	if (!forceCheck && !due && want == curFs0)
+	const bool extDrop = m_fseExternalDrop.exchange(false, std::memory_order_acq_rel);
+	if (extDrop && want && focused && !forceExit) {
+		const uint64_t backoffMs = m_fseDropState.OnExternalDrop(nowMs);
+		m_fseRetryAfterMs = nowMs + backoffMs;
+		m_fseLastCheckMs  = nowMs;
+		m_fseOverlayActive.store(true, std::memory_order_release);
+		m_fseSyncDue.store(false, std::memory_order_release);
+		LogInfo("D3D11Presenter: external overlay dropped FSE while focused -> yielding to Borderless Flip for %llu ms",
+		        static_cast<unsigned long long>(backoffMs));
 		return;
-	if (ShouldThrottleFseEnter(want, curFs0, forceCheck, cfgToggledOn, nowMs, m_fseRetryAfterMs))
+	}
+	if (!focused || forceExit || !wantRaw) {
+		m_fseDropState.Reset();
+		m_fseOverlayActive.store(false, std::memory_order_release);
+	} else if (curFs0) {
+		m_fseDropState.OnStableTick(nowMs, true);
+		m_fseOverlayActive.store(false, std::memory_order_release);
+	}
+	if (!forceCheck && !due && !extDrop && want == curFs0)
 		return;
+	if (ShouldThrottleFseEnter(want, curFs0, forceCheck, cfgToggledOn, nowMs, m_fseRetryAfterMs)) {
+		m_fseOverlayActive.store(m_fseDropState.IsCoolingDown(nowMs), std::memory_order_release);
+		return;
+	}
 	m_fseLastCheckMs = nowMs;
 	m_fseSyncDue.store(false, std::memory_order_release);
 
@@ -921,6 +960,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 
 	// Never touch IDXGISwapChain from MainThread while RenderThread may be inside Present() (DXGI/RTSS/AMD race).
 	if (!PauseForMainThreadSwapOp()) {
+		if (extDrop) m_fseExternalDrop.store(true, std::memory_order_release);
 		m_fseSyncDue.store(true, std::memory_order_release);
 		return;
 	}
@@ -931,9 +971,18 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 
 	bool exitedFse = false, enteredNonNativeFse = false;
 	int fseMonX = 0, fseMonY = 0; UINT fseTargetW = 0u, fseTargetH = 0u;
-	const FseSyncAction fseAct = WindowFocusState::DecideFseAction(want, curFs0, curFs != FALSE);
+	const bool effWasFse = curFs0 || extDrop;
+	const FseSyncAction fseAct = WindowFocusState::DecideFseAction(want, effWasFse, curFs != FALSE);
 	if (fseAct != FseSyncAction::kNone) {
-		if (fseAct == FseSyncAction::kEnterFse) {
+		if (fseAct == FseSyncAction::kYieldExternalOverlay) {
+			const uint64_t backoffMs = m_fseDropState.OnExternalDrop(nowMs);
+			m_isExclusiveFs.store(false, std::memory_order_release);
+			m_noTearFrames.store(4, std::memory_order_release);
+			m_fseRetryAfterMs = nowMs + backoffMs;
+			m_fseOverlayActive.store(true, std::memory_order_release);
+			LogInfo("D3D11Presenter: external overlay dropped FSE while focused -> yielding to Borderless Flip for %llu ms",
+			        static_cast<unsigned long long>(backoffMs));
+		} else if (fseAct == FseSyncAction::kEnterFse) {
 			RefreshDisplayHz();
 			HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 			MONITORINFO mi{ sizeof(mi) };
@@ -983,6 +1032,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				if (SUCCEEDED(hrRb)) { m_swapW = targetW; m_swapH = targetH; }
 				if (!isNativeRes) { enteredNonNativeFse = true; fseTargetW = m_swapW; fseTargetH = m_swapH; }
 				m_isExclusiveFs.store(true, std::memory_order_release); m_noTearFrames.store(0, std::memory_order_release);
+				m_fseDropState.OnFseEntered(nowMs); m_fseOverlayActive.store(false, std::memory_order_release);
 				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, true, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
 				DebugSessionRecordResetEvent(m_swapW, m_swapH, false, true, static_cast<uint32_t>(hrRb), "EnterFSE");
 				LogInfo("D3D11Presenter: True Exclusive Fullscreen ACTIVE (%ux%u@%uHz, native=%d, rb=0x%08X, flags=0x%X, st=0x%08lX, ex=0x%08lX)",
@@ -990,10 +1040,13 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_STYLE)),
 				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_EXSTYLE)));
 			} else {
-				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + 1500ull;
-				LogWarn("D3D11Presenter: SetFullscreenState(TRUE) failed (hr=0x%08X) -> staying Borderless", static_cast<unsigned>(hrFs));
+				const uint64_t backoffMs = m_fseDropState.OnReentryFailed(nowMs);
+				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + backoffMs;
+				m_fseOverlayActive.store(true, std::memory_order_release);
+				LogWarn("D3D11Presenter: SetFullscreenState(TRUE) failed (hr=0x%08X) -> staying Borderless (%llu ms backoff)", static_cast<unsigned>(hrFs), static_cast<unsigned long long>(backoffMs));
 			}
 		} else {
+			m_fseDropState.Reset(); m_fseOverlayActive.store(false, std::memory_order_release);
 			if (fseAct == FseSyncAction::kExitFse)
 				m_swapChain->SetFullscreenState(FALSE, nullptr);
 			const UINT noModeFlags = m_swapChainFlags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;

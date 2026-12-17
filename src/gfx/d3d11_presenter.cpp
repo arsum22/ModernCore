@@ -256,6 +256,7 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
 void D3D11Presenter::ReleaseBackbuffer()
 {
 	m_exec.InvalidateReplayCl();
+	m_exec.ClearBoundTargets();
 	if (m_msaaResolveSrv) { m_msaaResolveSrv->Release(); m_msaaResolveSrv = nullptr; }
 	if (m_msaaResolveTex) { m_msaaResolveTex->Release(); m_msaaResolveTex = nullptr; }
 	m_msaaResolveW = m_msaaResolveH = 0;
@@ -558,7 +559,12 @@ void D3D11Presenter::SetCursorImage(ID3D11ShaderResourceView *srv, UINT w, UINT 
 	if (old) old->Release();
 }
 void D3D11Presenter::SetCursorPos(int x, int y) { m_cursorX.store(x, std::memory_order_relaxed); m_cursorY.store(y, std::memory_order_relaxed); }
-void D3D11Presenter::SetCursorVisible(bool vis) { m_cursorVis.store(vis, std::memory_order_release); }
+void D3D11Presenter::SetCursorVisible(bool vis)
+{
+	const bool prev = m_cursorVis.exchange(vis, std::memory_order_acq_rel);
+	if (vis && !prev)
+		m_cursorCheckDue.store(true, std::memory_order_release);
+}
 
 void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs)
 {
@@ -627,15 +633,19 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 		m_overlayFn(m_dev, m_ctx, m_bbRtv, m_swapW, m_swapH);
 	if (m_cursorVis.load(std::memory_order_acquire)) {
 		// In windowed/borderless Flip-Model, Windows already draws the native hardware OS cursor when
-		// CURSOR_SHOWING is set; throttle GetCursorInfo Win32 syscall to ~60 Hz on 1000 Hz RenderThread.
+		// CURSOR_SHOWING is set; debounce rapid chat/UI hover cursor swaps to avoid software blit flicker (#15).
 		const uint64_t nowMs = GetTickCount64();
-		if (nowMs - m_lastCursorCheckMs >= 16ull) {
+		const bool forcePoll = m_cursorCheckDue.exchange(false, std::memory_order_acq_rel);
+		if (forcePoll || !m_osCursorState.initialized || (nowMs - m_lastCursorCheckMs >= m_osCursorState.PollIntervalMs())) {
 			m_lastCursorCheckMs = nowMs;
 			CURSORINFO ci{};
 			ci.cbSize = sizeof(ci);
-			m_cachedOsCursor = GetCursorInfo(&ci) && ((ci.flags & CURSOR_SHOWING) != 0) && (ci.hCursor != nullptr);
+			const bool ok = (GetCursorInfo(&ci) != FALSE);
+			const bool showing = ok && ((ci.flags & CURSOR_SHOWING) != 0);
+			const uintptr_t handle = ok ? reinterpret_cast<uintptr_t>(ci.hCursor) : 0u;
+			m_shouldBlitCursor = m_osCursorState.Update(ok, showing, handle);
 		}
-		if (!m_cachedOsCursor) {
+		if (m_shouldBlitCursor) {
 			ID3D11ShaderResourceView *cSrv = nullptr;
 			UINT cw = 0, ch = 0;
 			int hx = 0, hy = 0;
@@ -657,6 +667,9 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 			}
 			if (cSrv) cSrv->Release();
 		}
+	} else if (m_osCursorState.initialized) {
+		m_osCursorState.OnCursorHidden();
+		m_shouldBlitCursor = false;
 	}
 	if (endRepTs && m_ctx && m_repTsEnd[m_repTsWriteIdx] && m_repTsDisjoint[m_repTsWriteIdx]) {
 		m_ctx->End(m_repTsEnd[m_repTsWriteIdx]);

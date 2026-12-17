@@ -251,6 +251,7 @@ private:
 	std::atomic<int>          m_cursorX{ 0 };
 	std::atomic<int>          m_cursorY{ 0 };
 	std::atomic<bool>         m_cursorVis{ false };
+	std::atomic<bool>         m_cursorCheckDue{ false };
 
 	SwapchainGammaState       m_gammaState{};
 	std::atomic<UINT>         m_gameW{ 0u }, m_gameH{ 0u };
@@ -317,6 +318,9 @@ private:
 	std::atomic<bool>         m_isExclusiveFs{false};
 	std::atomic<bool>         m_userWindowed{false};
 	std::atomic<bool>         m_fseSyncDue{false};
+	std::atomic<bool>         m_fseExternalDrop{false};
+	std::atomic<bool>         m_fseOverlayActive{false};
+	FseExternalDropState      m_fseDropState{};
 	std::atomic<bool>         m_needSwapRecreate{false};
 	std::atomic<bool>         m_trimRequested{false};
 	uint32_t                  m_swapRecreateFailCnt = 0u;
@@ -338,7 +342,8 @@ private:
 	ID3D11DeviceContext1     *m_ctx1             = nullptr;
 	IDXGIDevice1             *m_dxgiDev          = nullptr;
 	UINT                      m_curMaxLatency    = 0u;
-	bool                      m_cachedOsCursor   = false;
+	OsCursorOverlayState      m_osCursorState{};
+	bool                      m_shouldBlitCursor = false;
 
 	// Async non-blocking D3D11 GPU timestamp query ring + 4-in-flight GPU pace fence + 1%/0.1% low ring ([RenderThread])
 	ID3D11Query              *m_tsDisjoint[kGpuQuerySlots] = {};

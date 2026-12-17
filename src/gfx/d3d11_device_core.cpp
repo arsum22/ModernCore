@@ -569,6 +569,10 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 		}
 	}
 	m_presenter.Drain();
+	ClearScratchDsvPool();
+	if (m_blitTmpRtv) { DeferRelease(m_blitTmpRtv); m_blitTmpRtv = nullptr; }
+	if (m_blitTmpTex) { DeferRelease(m_blitTmpTex); m_blitTmpTex = nullptr; }
+	m_blitTmpW = m_blitTmpH = 0u; m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
 	if (pPP) {
 		if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
 		if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
@@ -856,8 +860,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 	const LONG dh = dstR ? (dstR->bottom - dstR->top) : static_cast<LONG>(d->Desc().Height);
 	D3D11_TEXTURE2D_DESC sDesc{}, dDesc{};
 	s->D3DTex()->GetDesc(&sDesc); d->D3DTex()->GetDesc(&dDesc);
-	const bool msaaNeedBlit = (sDesc.SampleDesc.Count > 1u && dDesc.SampleDesc.Count == 1u) &&
-	                          (sw != dw || sh != dh || srcR != nullptr || dstR != nullptr ||
+	const bool msaaNeedBlit = (sDesc.SampleDesc.Count != dDesc.SampleDesc.Count) &&
+	                          ((sDesc.SampleDesc.Count == 1u) ||
+	                           sw != dw || sh != dh || srcR != nullptr || dstR != nullptr ||
 	                           sDesc.Width != dDesc.Width || sDesc.Height != dDesc.Height || sDesc.Format != dDesc.Format);
 	const bool needBlit = (sw != dw || sh != dh || sDesc.Format != dDesc.Format || msaaNeedBlit);
 	c.dstRtv     = needBlit ? d->EnsureRtv() : d->Rtv();

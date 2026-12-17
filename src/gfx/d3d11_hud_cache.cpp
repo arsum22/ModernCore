@@ -251,13 +251,13 @@ void D3D11Executor::CompositeHudLayer(uint32_t idx, ID3D11RenderTargetView *targ
 	}
 	bool changedRt = true;
 	if (m_recordingReplayCl) {
-		m_ctx->OMSetRenderTargets(1, &targetRtv, m_curDsv);
+		m_ctx->OMSetRenderTargets(1, &targetRtv, nullptr);
 	} else {
 		ID3D11RenderTargetView *curRtv = nullptr;
 		ID3D11DepthStencilView *curDsv = nullptr;
 		m_ctx->OMGetRenderTargets(1, &curRtv, &curDsv);
-		changedRt = (curRtv != targetRtv);
-		if (changedRt) m_ctx->OMSetRenderTargets(1, &targetRtv, m_curDsv);
+		changedRt = (curRtv != targetRtv) || (curDsv != nullptr);
+		if (changedRt) m_ctx->OMSetRenderTargets(1, &targetRtv, nullptr);
 		if (curRtv) curRtv->Release();
 		if (curDsv) curDsv->Release();
 	}
@@ -293,7 +293,7 @@ void D3D11Executor::CompositeHudLayer(uint32_t idx, ID3D11RenderTargetView *targ
 		return;
 	}
 	if (changedRt || m_curRtv != targetRtv)
-		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
+		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_dsvBoundRo ? m_curRoDsv : m_curDsv);
 	D3D11_VIEWPORT rvp{
 		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
 		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
@@ -431,13 +431,13 @@ void D3D11Executor::ExecuteFoldedColourFilter(const ColourFilterFold &cf, ID3D11
 
 	bool changedRt = true;
 	if (m_recordingReplayCl) {
-		m_ctx->OMSetRenderTargets(1, &targetRtv, m_curDsv);
+		m_ctx->OMSetRenderTargets(1, &targetRtv, nullptr);
 	} else {
 		ID3D11RenderTargetView *curRtv = nullptr;
 		ID3D11DepthStencilView *curDsv = nullptr;
 		m_ctx->OMGetRenderTargets(1, &curRtv, &curDsv);
-		changedRt = (curRtv != targetRtv);
-		if (changedRt) m_ctx->OMSetRenderTargets(1, &targetRtv, m_curDsv);
+		changedRt = (curRtv != targetRtv) || (curDsv != nullptr);
+		if (changedRt) m_ctx->OMSetRenderTargets(1, &targetRtv, nullptr);
 		if (curRtv) curRtv->Release();
 		if (curDsv) curDsv->Release();
 	}
@@ -457,7 +457,7 @@ void D3D11Executor::ExecuteFoldedColourFilter(const ColourFilterFold &cf, ID3D11
 	if (m_inReplayExec) m_curRepExtraDraws += static_cast<uint32_t>(passes);
 
 	if (changedRt || m_curRtv != targetRtv)
-		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
+		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_dsvBoundRo ? m_curRoDsv : m_curDsv);
 	D3D11_VIEWPORT rvp{
 		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
 		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
@@ -950,7 +950,7 @@ void D3D11Executor::ExecuteScaledStretch(const CmdStretchRect &c)
 	if (m_inReplayExec) ++m_curRepExtraDraws;
 
 	m_ctx->PSSetShaderResources(0, 1, nullSrvs);
-	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
+	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_dsvBoundRo ? m_curRoDsv : m_curDsv);
 	D3D11_VIEWPORT rvp{
 		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
 		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),

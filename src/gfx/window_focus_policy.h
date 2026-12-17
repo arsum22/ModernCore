@@ -11,6 +11,7 @@ enum class FseSyncAction : uint8_t {
 	kEnterFse,
 	kExitFse,
 	kCleanupImplicitExit,
+	kYieldExternalOverlay,
 };
 
 // Tracks authoritative WM_ACTIVATEAPP focus transitions alongside Win32 foreground state so
@@ -48,7 +49,8 @@ struct WindowFocusState {
 	}
 
 	static FseSyncAction DecideFseAction(bool wantFse, bool wasFse, bool actualDxgiFse) {
-		if (wantFse && !actualDxgiFse) return FseSyncAction::kEnterFse;
+		if (wantFse && !actualDxgiFse)
+			return wasFse ? FseSyncAction::kYieldExternalOverlay : FseSyncAction::kEnterFse;
 		if (!wantFse && actualDxgiFse) return FseSyncAction::kExitFse;
 		if (!wantFse && !actualDxgiFse && wasFse) return FseSyncAction::kCleanupImplicitExit;
 		return FseSyncAction::kNone;

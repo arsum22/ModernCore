@@ -478,6 +478,8 @@ public:
 	             float radarDYaw = 0.0f, bool prepareOnly = false, bool willPinReplay = true);
 	void InvalidateReplayCache();
 	void InvalidateReplayCl();
+	void ClearBoundTargets();
+	void ResetOnDeviceReset();
 	void SetAnisoTier(uint8_t tier);
 	void UpdateAdaptiveAniso(float gpuMs);
 	void UpdateGammaLut(const D3DGAMMARAMP &ramp);

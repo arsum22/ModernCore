@@ -156,8 +156,9 @@ struct VsyncLockSample {
 	bool     allowTearing   = false;
 	bool     swapHasTearing = false;
 	bool     isUserWindowed = false;
-	bool     isVirtualGpu   = false;
-	bool     cameraInterp   = false;
+	bool     isVirtualGpu          = false;
+	bool     cameraInterp          = false;
+	bool     externalOverlayActive = false;
 };
 
 struct VsyncLockRecoveryState {
@@ -182,7 +183,7 @@ struct VsyncLockRecoveryState {
 
 	VsyncRecoverAction Evaluate(const VsyncLockSample &s) {
 		if (!s.focused || !s.allowTearing || !s.swapHasTearing || s.isUserWindowed || s.isVirtualGpu ||
-		    s.monHz < 30u || s.monHz > 240u) {
+		    s.externalOverlayActive || s.monHz < 30u || s.monHz > 240u) {
 			lockedWindows = 0u;
 			return VsyncRecoverAction::kNone;
 		}
@@ -327,5 +328,114 @@ inline float UpdateHybridPresentPaceDelayMs(float curDelayMs, float presMs)
 		return (curDelayMs > 0.20f) ? (std::max)(0.0f, curDelayMs * 0.85f - 0.05f) : 0.0f;
 	return curDelayMs;
 }
+
+// Tracks external DWM/OS overlay FSE ejections (e.g. Windows Volume OSD, Xbox Game Bar) while the
+// game stays focused so we yield smoothly to Borderless Flip instead of thrashing SetFullscreenState(TRUE) (#15).
+struct FseExternalDropState {
+	static constexpr uint64_t kBaseBackoffMs   = 6000ull;  // > typical 3-5s Volume OSD display duration
+	static constexpr uint64_t kMaxBackoffMs    = 30000ull;
+	static constexpr uint64_t kStableResetMs   = 15000ull;
+
+	uint32_t consecutiveDrops = 0u;
+	uint64_t cooldownUntilMs  = 0ull;
+	uint64_t stableSinceMs    = 0ull;
+	bool     overlayActive    = false;
+
+	void Reset() {
+		consecutiveDrops = 0u;
+		cooldownUntilMs  = 0ull;
+		stableSinceMs    = 0ull;
+		overlayActive    = false;
+	}
+
+	uint64_t ComputeBackoffMs() const {
+		const uint32_t shift = (consecutiveDrops > 0u) ? ((consecutiveDrops - 1u < 3u) ? (consecutiveDrops - 1u) : 3u) : 0u;
+		const uint64_t ms    = kBaseBackoffMs << shift;
+		return (ms > kMaxBackoffMs) ? kMaxBackoffMs : ms;
+	}
+
+	uint64_t OnExternalDrop(uint64_t nowMs) {
+		if (consecutiveDrops < 8u) ++consecutiveDrops;
+		const uint64_t backoffMs = ComputeBackoffMs();
+		cooldownUntilMs = nowMs + backoffMs;
+		stableSinceMs   = 0ull;
+		overlayActive   = true;
+		return backoffMs;
+	}
+
+	uint64_t OnReentryFailed(uint64_t nowMs) {
+		return OnExternalDrop(nowMs);
+	}
+
+	void OnFseEntered(uint64_t nowMs) {
+		overlayActive   = false;
+		cooldownUntilMs = 0ull;
+		stableSinceMs   = nowMs;
+	}
+
+	void OnStableTick(uint64_t nowMs, bool inFse) {
+		if (!inFse) return;
+		overlayActive = false;
+		if (stableSinceMs == 0ull) {
+			stableSinceMs = nowMs;
+		} else if (nowMs >= stableSinceMs && (nowMs - stableSinceMs) >= kStableResetMs) {
+			consecutiveDrops = 0u;
+		}
+	}
+
+	bool IsCoolingDown(uint64_t nowMs) const {
+		return overlayActive && (cooldownUntilMs != 0ull) && (nowMs < cooldownUntilMs);
+	}
+};
+
+// Debounces OS cursor visibility across rapid UI/chat hover cursor handle swaps (Arrow <-> IBeam <-> Hand)
+// so transient SetCursor(nullptr) / WM_SETCURSOR frames never trigger redundant software BlitCursorOverlay flicker (#15).
+struct OsCursorOverlayState {
+	static constexpr uint64_t kSteadyPollMs       = 32ull;
+	static constexpr uint64_t kFallbackPollMs     = 16ull;
+	static constexpr uint32_t kHiddenThreshold    = 4u; // ~128 ms sustained !CURSOR_SHOWING before software fallback
+	static constexpr uint32_t kNullHandleThresh   = 6u; // ~192 ms sustained CURSOR_SHOWING + hCursor==nullptr
+
+	bool      initialized    = false;
+	bool      osCursorActive = false;
+	uint32_t  hiddenStreak   = 0u;
+	uintptr_t lastHandle     = 0u;
+
+	void OnCursorHidden() {
+		initialized    = false;
+		osCursorActive = false;
+		hiddenStreak   = 0u;
+		lastHandle     = 0u;
+	}
+
+	uint64_t PollIntervalMs() const {
+		return osCursorActive ? kSteadyPollMs : kFallbackPollMs;
+	}
+
+	// Returns true when software D3D9 BlitCursorOverlay should run, false when native OS cursor handles rendering.
+	bool Update(bool getCursorOk, bool osShowing, uintptr_t handle) {
+		if (getCursorOk && osShowing && handle != 0u) {
+			initialized    = true;
+			osCursorActive = true;
+			hiddenStreak   = 0u;
+			lastHandle     = handle;
+			return false;
+		}
+		if (!initialized) {
+			initialized    = true;
+			osCursorActive = false;
+			hiddenStreak   = 0u;
+			return true;
+		}
+		if (osCursorActive) {
+			const uint32_t thresh = (getCursorOk && osShowing && handle == 0u) ? kNullHandleThresh : kHiddenThreshold;
+			if (++hiddenStreak < thresh)
+				return false;
+			osCursorActive = false;
+			hiddenStreak   = 0u;
+		}
+		return true;
+	}
+};
 
 } // namespace mc::gfx

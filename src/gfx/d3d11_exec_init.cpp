@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "stretch_liveness_policy.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -445,6 +446,8 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		switch (hdr->op) {
 		case CmdOp::ResetState:
 			flushHudSpan(); lastActiveCmdOff = cmdOff;
+			scanOnMain = false; scanRtW = 0u; scanRtH = 0u;
+			scanRadarMode = 0u; scanPassMotionId = 0u; sawRhwZMask = false;
 			scanZEnable = true; scanZWrite = true; scanZFunc = D3DCMP_LESSEQUAL; scanStencilEn = false; scanAlphaBlend = false;
 			scanSrcBlend = D3DBLEND_ONE; scanDestBlend = D3DBLEND_ZERO; scanBlendOp = D3DBLENDOP_ADD;
 			scanAlphaTest = false; scanAlphaFunc = D3DCMP_ALWAYS; scanAlphaRef = 0u;
@@ -951,27 +954,24 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			lastS.endCmdOff = static_cast<uint32_t>(buf.CmdBytes());
 	}
 
-	// Distinguish Replay liveness (direct MAIN reads before chained non-main StretchRects) vs Sim liveness.
+	// Propagate chained StretchRect liveness backwards FIRST (e.g. MAIN -> 960x540 -> 480x270)
+	// before building liveStretchOffs & replayBindsMainAsSrv (#15).
 	if (stretchOverflow) {
 		info.liveStretchCount = 0xFFFFFFFFu; info.bindsMainAsSrv = true; info.replayBindsMainAsSrv = true;
 	} else {
+		StretchLivenessNode nodes[16]{};
 		for (uint32_t i = 0; i < scanStretchCnt; ++i) {
-			if (!scanStretches[i].live) continue;
-			if (info.liveStretchCount < 16u) info.liveStretchOffs[info.liveStretchCount++] = scanStretches[i].cmdOff;
-			if (mainColorRes && scanStretches[i].srcTex == mainColorRes && scanStretches[i].scaled) info.replayBindsMainAsSrv = true;
+			nodes[i].cmdOff  = scanStretches[i].cmdOff;
+			nodes[i].srcTex  = scanStretches[i].srcTex;
+			nodes[i].dstTex  = scanStretches[i].dstTex;
+			nodes[i].scaled  = scanStretches[i].scaled;
+			nodes[i].live    = scanStretches[i].live;
+			nodes[i].liveAny = scanStretches[i].liveAny;
 		}
-		for (int i = static_cast<int>(scanStretchCnt) - 1; i >= 0; --i) {
-			if (scanStretches[i].live) scanStretches[i].liveAny = true;
-			if (!scanStretches[i].liveAny) continue;
-			for (int j = i - 1; j >= 0; --j) {
-				if (scanStretches[j].dstTex == scanStretches[i].srcTex) { scanStretches[j].liveAny = true; if (scanStretches[i].live) scanStretches[j].live = true; break; }
-			}
-		}
-		for (uint32_t i = 0; i < scanStretchCnt; ++i) {
-			if (scanStretches[i].liveAny && mainColorRes && scanStretches[i].srcTex == mainColorRes && scanStretches[i].scaled) info.bindsMainAsSrv = true;
-			if (!scanStretches[i].liveAny && mainColorRes && scanStretches[i].srcTex == mainColorRes && scanStretches[i].dstTex && scanStretches[i].dstTex != mainColorRes && info.deadStretchCount < 16u)
-				info.deadStretchOffs[info.deadStretchCount++] = scanStretches[i].cmdOff;
-		}
+		PropagateStretchLiveness(nodes, scanStretchCnt, mainColorRes,
+		                         info.liveStretchOffs, 16u, info.liveStretchCount,
+		                         info.deadStretchOffs, 16u, info.deadStretchCount,
+		                         info.replayBindsMainAsSrv, info.bindsMainAsSrv);
 	}
 	if (info.reusesOffscreenRt && !offOverflow && !stretchOverflow && !info.replayBindsMainAsSrv && mainW >= 128u && mainH >= 128u) {
 		ID3D11RenderTargetView *rRtvs[32]{}; uint32_t rWs[32]{}, rHs[32]{}, rCnt = 0u;

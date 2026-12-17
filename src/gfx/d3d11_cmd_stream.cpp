@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "stretch_liveness_policy.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -186,7 +187,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				m_ctx->CopyResource(mainColorRes, m_simStartColor);
 		}
 		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
-		m_curRtv = nullptr; m_curDsv = nullptr; m_curDsSrv = nullptr;
+		m_curRtv = nullptr; m_curDsv = nullptr; m_curRoDsv = nullptr; m_curDsSrv = nullptr; m_dsvBoundRo = false;
 		if (!directToBb) m_ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	}
 
@@ -347,9 +348,10 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			flushSimDynPrimBatch();
 			m_canCoalesceDynPrim = false;
 			if (!isReplay) {
-				ResetDefaultState();
-				InvalidateReplayCache();
-				m_hasSimSnaps = false; m_hasSimPod = false; m_deadStretchCnt = 0u; m_smallOffEvCnt = 0u;
+				ResetOnDeviceReset();
+				msaa2dActive  = false;
+				activeMainRtv = effectiveMainRtv;
+				m_execMainRtv = activeMainRtv;
 			}
 			break;
 		}
@@ -465,6 +467,17 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				}
 				m_ctx->ClearRenderTargetView(clearRtv, col);
 				if (targetsMain) didDirectColorClear = true;
+				if (!isReplay && !keepReplay && !targetsMain && mtInfo.smallOffReuseOk) {
+					ID3D11Resource *clrRes = nullptr;
+					clearRtv->GetResource(&clrRes);
+					if (clrRes) {
+						for (uint32_t k = 0; k < mtInfo.smallOffCount; ++k) if (mtInfo.smallOffRes[k] == clrRes) {
+							if (m_curRtv == activeMainRtv) { if (RecordSmallOffSnap(cmdOff, clrRes)) { smallOffDirty[k] = false; smallOffSnapOk[k] = true; } else disableSmallOff(); }
+							else smallOffDirty[k] = true;
+						}
+						clrRes->Release();
+					}
+				}
 			} else if ((directToBb || (isReplay && mtInfo.overwritesMainFirst)) && targetsMain && !mtInfo.clearsColorFirst && !didDirectColorClear && activeMainRtv) {
 				static constexpr float kBlack[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 				m_ctx->ClearRenderTargetView(activeMainRtv, kBlack);
@@ -491,8 +504,15 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 						if (mtInfo.liveStretchOffs[si] == cmdOff) { isLive = true; break; }
 					}
 					if (!isLive) break;
+					if (mtInfo.smallOffReuseOk && c.dstTex) {
+						bool dstSnap = false;
+						for (uint32_t k = 0; k < mtInfo.smallOffCount; ++k)
+							if (mtInfo.smallOffRes[k] == c.dstTex) { dstSnap = true; break; }
+						if (dstSnap) break;
+					}
+				} else if (!mainColorRes || c.srcTex != mainColorRes) {
+					break;
 				}
-				if (!mainColorRes || c.srcTex != mainColorRes) break;
 			}
 			if (!isReplay && !keepReplay) {
 				if (c.srcTex) NoteDeadStretchSrvRead(c.srcTex);
@@ -507,22 +527,35 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			const LONG dw = c.hasDstRect ? (c.dstRect.right - c.dstRect.left) : static_cast<LONG>(c.dstW), dh = c.hasDstRect ? (c.dstRect.bottom - c.dstRect.top) : static_cast<LONG>(c.dstH);
 			if (dumping)
 				DebugDumpLine("  StretchRect src=%ux%u(%ldx%ld) -> dst=%ux%u(%ldx%ld) lin=%u scaled=%d", c.srcW, c.srcH, sw, sh, c.dstW, c.dstH, dw, dh, static_cast<unsigned>(c.linearFilter), (sw != dw || sh != dh) ? 1 : 0);
-			bool handledMsaa = false;
-			if (!srcIsMsaa2d && srcTex == mainColorRes) {
-				D3D11_TEXTURE2D_DESC sd{}, dd{}; srcTex->GetDesc(&sd); c.dstTex->GetDesc(&dd);
-				if (sd.SampleDesc.Count > 1u && dd.SampleDesc.Count == 1u) {
-					handledMsaa = true;
-					if (sw == dw && sh == dh && !c.hasSrcRect && !c.hasDstRect && !c.forceBlit && sd.Width == dd.Width && sd.Height == dd.Height)
-						m_ctx->ResolveSubresource(c.dstTex, c.dstSubres, srcTex, c.srcSubres, dd.Format);
-					else if (ID3D11ShaderResourceView *rSrv = ResolveMsaaStretch(srcTex, c.srcSubres, sd.Format, sd.Width, sd.Height)) {
-						CmdStretchRect cc = c; cc.srcSrv = rSrv; ExecuteScaledStretch(cc);
+			D3D11_TEXTURE2D_DESC sd{}, dd{};
+			srcTex->GetDesc(&sd); c.dstTex->GetDesc(&dd);
+			const StretchTransferMode mode = ClassifyStretchTransfer(
+				sd.SampleDesc.Count, dd.SampleDesc.Count, sd.Width, sd.Height, dd.Width, dd.Height,
+				sw, sh, dw, dh, c.hasSrcRect != 0u, c.hasDstRect != 0u,
+				sd.Format == dd.Format, c.forceBlit != 0u, c.dstRtv != nullptr);
+			if (mode == StretchTransferMode::kResolveDirect) {
+				m_ctx->ResolveSubresource(c.dstTex, c.dstSubres, srcTex, srcSubres, dd.Format);
+			} else if (mode == StretchTransferMode::kResolveThenBlit || mode == StretchTransferMode::kResolveThenCopy) {
+				if (ID3D11ShaderResourceView *rSrv = ResolveMsaaStretch(srcTex, srcSubres, sd.Format, sd.Width, sd.Height)) {
+					if (mode == StretchTransferMode::kResolveThenBlit && c.dstRtv) {
+						CmdStretchRect cc = c; cc.srcTex = m_msaaStretchTex; cc.srcSrv = rSrv; cc.srcSubres = 0u;
+						ExecuteScaledStretch(cc);
+					} else if (m_msaaStretchTex) {
+						if (!c.hasSrcRect && !c.hasDstRect) {
+							m_ctx->CopySubresourceRegion(c.dstTex, c.dstSubres, 0, 0, 0, m_msaaStretchTex, 0u, nullptr);
+						} else {
+							D3D11_BOX box{ static_cast<UINT>(c.srcRect.left), static_cast<UINT>(c.srcRect.top), 0, static_cast<UINT>(c.srcRect.right), static_cast<UINT>(c.srcRect.bottom), 1 };
+							m_ctx->CopySubresourceRegion(c.dstTex, c.dstSubres, c.hasDstRect ? static_cast<UINT>(c.dstRect.left) : 0u, c.hasDstRect ? static_cast<UINT>(c.dstRect.top) : 0u, 0, m_msaaStretchTex, 0u, c.hasSrcRect ? &box : nullptr);
+						}
 					}
 				}
-			}
-			if (handledMsaa) break;
-			if (sw != dw || sh != dh || c.forceBlit) {
-				if (srcIsMsaa2d) { CmdStretchRect cc = c; cc.srcTex = m_msaa2dTex; cc.srcSrv = m_msaa2dSrv; cc.srcSubres = 0u; ExecuteScaledStretch(cc); }
-				else { if (directToBb && c.srcTex == mainColorRes && overrideMainTex && !mainCopiedToSrc) { m_ctx->CopyResource(c.srcTex, overrideMainTex); mainCopiedToSrc = true; } ExecuteScaledStretch(c); }
+			} else if (mode == StretchTransferMode::kShaderBlit) {
+				if (srcIsMsaa2d) {
+					CmdStretchRect cc = c; cc.srcTex = m_msaa2dTex; cc.srcSrv = m_msaa2dSrv; cc.srcSubres = 0u; ExecuteScaledStretch(cc);
+				} else {
+					if (directToBb && c.srcTex == mainColorRes && overrideMainTex && !mainCopiedToSrc) { m_ctx->CopyResource(c.srcTex, overrideMainTex); mainCopiedToSrc = true; }
+					ExecuteScaledStretch(c);
+				}
 			} else if (!c.hasSrcRect && !c.hasDstRect) {
 				m_ctx->CopySubresourceRegion(c.dstTex, c.dstSubres, 0, 0, 0, srcTex, srcSubres, nullptr);
 			} else {
