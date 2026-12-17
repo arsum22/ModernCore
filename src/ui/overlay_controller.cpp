@@ -841,29 +841,22 @@ void TickOverlayController()
 	IssueReportPollChatStatus();
 	DebugSessionPollTick();
 
-	// Throttled (~60 Hz) rising-edge fallback for F9 & Menu key (F12) in case a 3rd-party hook eats WM_KEYDOWN.
+	// Throttled (~60 Hz) rising-edge fallback for Menu key (F12) in case a 3rd-party hook eats WM_KEYDOWN.
 	static DWORD s_lastKeyPollMs = 0;
-	static bool  s_f9Down        = false;
 	const DWORD nowKeyMs = GetTickCount();
 	if ((nowKeyMs - s_lastKeyPollMs) >= 16u) {
 		s_lastKeyPollMs = nowKeyMs;
 		const bool fgOk   = IsOwnForeground();
 		const bool altDn  = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-		const bool nowF9  = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
 		const bool nowF12 = !altDn && (g_cfg.hudToggleVk != 0u) &&
 		                    ((GetAsyncKeyState(static_cast<int>(g_cfg.hudToggleVk)) & 0x8000) != 0);
 
-		if (nowF9 && !s_f9Down && fgOk && !g_st.bindingKey) {
-			RequestFrameDump();
-			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}1-frame dump armed {CCCCCC}(F9 -> ModernCore_dump.log)");
-		}
 		if (nowF12 && !g_f12PollWasDown && fgOk && !g_st.bindingKey) {
 			const ULONGLONG now64 = GetTickCount64();
 			if ((now64 - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!UiIsMenuOpen());
 			}
 		}
-		s_f9Down         = nowF9;
 		g_f12PollWasDown = nowF12;
 
 		// Poll HUD Telegram link hover & click while menu is closed.

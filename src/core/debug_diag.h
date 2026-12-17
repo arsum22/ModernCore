@@ -42,7 +42,7 @@ DiagCounters &Diag();
 bool UiIsDebugHud();
 void UiSetDebugHud(bool on);
 
-// On-demand 1-frame full trace dumper (F9 or /mc dump) -> ModernCore_dump.log.
+// On-demand 1-frame full trace dumper (/mc dump) -> ModernCore.log.
 // Zero cost when idle (single relaxed atomic check).
 void RequestFrameDump();
 bool IsSimDumpActive();
