@@ -647,8 +647,7 @@ void D3D11Executor::InvalidateBindCache()
 	m_boundIb         = nullptr;
 	m_boundIbFmt      = DXGI_FORMAT_UNKNOWN;
 	m_boundTopo       = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-	m_boundUb4Mask     = 0xFFFFFFFFu;
-	m_boundVsBool      = 0xFFFFFFFFu;
+	m_boundUb4Mask     = m_boundVsBool = m_boundVsHalfPxX = m_boundVsHalfPxY = 0xFFFFFFFFu;
 	m_boundPsBool      = 0xFFFFFFFFu;
 	m_boundPsAtState   = 0xFFFFFFFFu; m_boundPsDepthMask = 0xFFFFFFFFu; m_dsvBoundRo = false;
 	m_boundVsMetaCb    = false; m_lastRepVsFrameValid = false; m_lastRepVsFrameCb = nullptr;

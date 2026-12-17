@@ -269,8 +269,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			if (!prepSkip) m_ctx->VSSetShader(c.vs, nullptr, 0);
 			m_boundVs = c.vs; m_boundFfpVsCbs = false; m_dirtyFlags |= 0x0020u;
 		}
+		uint32_t ub4Mask = m_cachedIlUb4Mask;
 		if (m_dirtyFlags & 0x0020u) {
-			uint32_t ub4Mask = m_cachedIlUb4Mask;
 			if (cbHit && cbHit->vsCount > 0u) {
 				if (m_boundVsRingFirst != cbHit->vsFirst || m_boundVsRingCount != cbHit->vsCount) {
 					m_ctx1->VSSetConstantBuffers1(0, 1, &m_cbRing, &cbHit->vsFirst, &cbHit->vsCount);
@@ -301,29 +301,31 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 					if (!isReplay && !m_preserveReplayActive) { m_curCustVsRingFirst = 0xFFFFFFFFu; m_curCustVsRingCount = 0u; }
 				}
 			}
-			const uint32_t effVsBool = (m_vsConstB & ~m_vs->Compiled().defBoolMask) | m_vs->Compiled().defBoolVal;
-			if (!prepSkip && (ub4Mask != m_boundUb4Mask || effVsBool != m_boundVsBool || !m_boundVsMetaCb)) {
-				if (ID3D11Buffer *imm = GetImmutableMetaCb(ub4Mask, effVsBool, 0u)) {
-					if (m_boundVsMetaObj != imm || !m_boundVsMetaCb) {
-						m_ctx->VSSetConstantBuffers(1, 1, &imm);
-						m_boundVsMetaObj = imm; m_boundVsMetaCb = true; m_boundFfpVsRingFirst = 0xFFFFFFFFu; m_boundFfpVsRingCount = 0u; m_boundVsDrawCb = nullptr;
-					}
-					m_boundUb4Mask = ub4Mask; m_boundVsBool = effVsBool;
+			m_dirtyFlags &= ~0x0020u;
+		}
+		if (!prepSkip) {
+			const uint32_t effVsBool = (m_vsConstB & ~c.defBoolMask) | c.defBoolVal;
+			const bool is3dDepth = (m_curDsv != nullptr) && (m_rs[D3DRS_ZENABLE] != 0u) && (m_rs[D3DRS_ZFUNC] != D3DCMP_ALWAYS);
+			uint32_t halfPxX = 0u, halfPxY = 0u;
+			if (!is3dDepth) {
+				const uint32_t vpW = m_vp.Width ? m_vp.Width : m_curRtW, vpH = m_vp.Height ? m_vp.Height : m_curRtH;
+				if (vpW > 0u && vpH > 0u) { const float hx = 1.0f / static_cast<float>(vpW), hy = -1.0f / static_cast<float>(vpH); memcpy(&halfPxX, &hx, 4u); memcpy(&halfPxY, &hy, 4u); }
+			}
+			if (ub4Mask != m_boundUb4Mask || effVsBool != m_boundVsBool || halfPxX != m_boundVsHalfPxX || halfPxY != m_boundVsHalfPxY || !m_boundVsMetaCb) {
+				if (ID3D11Buffer *imm = GetImmutableMetaCb(ub4Mask, effVsBool, halfPxX, halfPxY)) {
+					if (m_boundVsMetaObj != imm || !m_boundVsMetaCb) { m_ctx->VSSetConstantBuffers(1, 1, &imm); m_boundVsMetaObj = imm; m_boundVsMetaCb = true; m_boundFfpVsRingFirst = 0xFFFFFFFFu; m_boundFfpVsRingCount = 0u; m_boundVsDrawCb = nullptr; }
+					m_boundUb4Mask = ub4Mask; m_boundVsBool = effVsBool; m_boundVsHalfPxX = halfPxX; m_boundVsHalfPxY = halfPxY;
 				} else if (m_cbVsMeta) {
-					if (ub4Mask != m_boundUb4Mask || effVsBool != m_boundVsBool) {
+					if (ub4Mask != m_boundUb4Mask || effVsBool != m_boundVsBool || halfPxX != m_boundVsHalfPxX || halfPxY != m_boundVsHalfPxY) {
 						if (m_recordingReplayCl) { AbortReplayCl("cbVsMeta"); return; }
 						if (m_preserveReplayActive) InvalidateReplayCl();
-						uint32_t meta[4] = { ub4Mask, effVsBool, 0, 0 };
+						const uint32_t meta[4] = { ub4Mask, effVsBool, halfPxX, halfPxY };
 						UpdateCB(m_ctx, m_cbVsMeta, meta, sizeof(meta), isReplay ? &m_curRepMapCnt : nullptr);
-						m_boundUb4Mask = ub4Mask; m_boundVsBool = effVsBool;
+						m_boundUb4Mask = ub4Mask; m_boundVsBool = effVsBool; m_boundVsHalfPxX = halfPxX; m_boundVsHalfPxY = halfPxY;
 					}
-					if (!m_boundVsMetaCb || m_boundVsMetaObj != m_cbVsMeta) {
-						m_ctx->VSSetConstantBuffers(1, 1, &m_cbVsMeta);
-						m_boundVsMetaObj = m_cbVsMeta; m_boundVsMetaCb = true; m_boundFfpVsRingFirst = 0xFFFFFFFFu; m_boundFfpVsRingCount = 0u; m_boundVsDrawCb = nullptr;
-					}
+					if (!m_boundVsMetaCb || m_boundVsMetaObj != m_cbVsMeta) { m_ctx->VSSetConstantBuffers(1, 1, &m_cbVsMeta); m_boundVsMetaObj = m_cbVsMeta; m_boundVsMetaCb = true; m_boundFfpVsRingFirst = 0xFFFFFFFFu; m_boundFfpVsRingCount = 0u; m_boundVsDrawCb = nullptr; }
 				}
 			}
-			m_dirtyFlags &= ~0x0020u;
 		}
 		if (!prepSkip) BindCustomVsReproj(isReplay, false, primCount);
 		if (m_recordingReplayCl && m_clAbort) return;

@@ -734,12 +734,9 @@ private:
 	DXGI_FORMAT               m_boundIbFmt      = DXGI_FORMAT_UNKNOWN;
 	D3D11_PRIMITIVE_TOPOLOGY  m_boundTopo       = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	uint32_t                  m_boundUb4Mask = 0xFFFFFFFFu, m_cachedIlUb4Mask = 0u;
-	uint32_t                  m_boundVsBool     = 0xFFFFFFFFu;
-	uint32_t                  m_boundPsBool     = 0xFFFFFFFFu;
-	uint32_t                  m_boundPsAtState   = 0xFFFFFFFFu;
-	uint32_t                  m_boundPsDepthMask = 0xFFFFFFFFu;
-	bool                      m_boundVsMetaCb   = false;
-	bool                      m_boundPsMetaCb   = false;
+	uint32_t                  m_boundVsBool = 0xFFFFFFFFu, m_boundVsHalfPxX = 0xFFFFFFFFu, m_boundVsHalfPxY = 0xFFFFFFFFu;
+	uint32_t                  m_boundPsBool = 0xFFFFFFFFu, m_boundPsAtState = 0xFFFFFFFFu, m_boundPsDepthMask = 0xFFFFFFFFu;
+	bool                      m_boundVsMetaCb = false, m_boundPsMetaCb = false;
 	ID3D11Buffer             *m_boundVsMetaObj  = nullptr;
 	ID3D11Buffer             *m_boundPsMetaObj = nullptr, *m_boundPsFogObj = nullptr; uint32_t m_boundPsFogKey[4] = {}, m_ringPsFogKey[4] = {}, m_boundPsFogRingFirst = 0xFFFFFFFFu, m_curPsFogRingFirst = 0xFFFFFFFFu; bool m_cbPsFogKeyValid = false;
 	bool                      m_boundVpValid    = false;
@@ -953,7 +950,7 @@ private:
 	const char *m_clAbortReason = nullptr; void AbortReplayCl(const char *r) { m_clAbort = true; if (!m_clAbortReason) m_clAbortReason = r; }
 	bool m_clHasRadar = false, m_clRadarRotated = false, m_clUsesWorldText = false, m_clUsesHbao = false;
 	bool m_clWtLiveView = false, m_clRecordedWithLiveView = false, m_clRecordedWithLivePose = false, m_replayClHudCached = false, m_clCulledAnyPass = false;
-	uint8_t m_replayClCfFolded = 0u, m_anisoTier = 2u;
+	uint8_t m_replayClCfFolded = 0u, m_anisoTier = 2u, m_anisoPending = 2u; uint32_t m_anisoStreak = 0u; float m_anisoEma = 0.0f;
 	float                     m_clTransCamPos[3]      = {};
 	D3DMATRIX                 m_clGuardView{};
 	float                     m_clGuardCamPos[3]      = {};
@@ -979,7 +976,9 @@ private:
 	std::unordered_map<uint64_t, ID3D11RasterizerState *>   m_rastCache;
 	std::unordered_map<uint64_t, ID3D11SamplerState *>      m_smpCache;
 	std::unordered_map<uint64_t, ID3D11InputLayout *>       m_ilCache;
-	std::unordered_map<uint64_t, ID3D11Buffer *>            m_metaCbCache;
+	struct MetaCbKey { uint32_t v[4]; bool operator==(const MetaCbKey &o) const { return v[0] == o.v[0] && v[1] == o.v[1] && v[2] == o.v[2] && v[3] == o.v[3]; } };
+	struct MetaCbKeyHash { size_t operator()(const MetaCbKey &k) const { uint64_t h = 14695981039346656037ull; for (uint32_t x : k.v) { h ^= x; h *= 1099511628211ull; } return static_cast<size_t>(h); } };
+	std::unordered_map<MetaCbKey, ID3D11Buffer *, MetaCbKeyHash> m_metaCbCache;
 	std::unordered_map<uint64_t, ID3D11Buffer *>            m_stretchCbCache;
 	uint64_t                 m_lastBsKey = UINT64_MAX; ID3D11BlendState        *m_lastBsObj = nullptr;
 	uint64_t                 m_lastDsKey = UINT64_MAX; ID3D11DepthStencilState *m_lastDsObj = nullptr;
@@ -988,5 +987,12 @@ private:
 	                                             UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX };
 	ID3D11SamplerState      *m_lastSmpObj[8] = {};
 };
+
+inline uint8_t ComputeAdaptiveAnisoTarget(uint8_t curTier, float emaMs, bool isDiscreteGpu, uint32_t vramMb)
+{
+	if (isDiscreteGpu && vramMb >= 2048u) { if (curTier >= 2u && emaMs > 10.0f) return 1u; if (curTier == 1u && emaMs < 7.0f) return 2u; return (curTier == 0u) ? 1u : curTier; }
+	if (isDiscreteGpu) { if (curTier == 2u && emaMs > 5.0f) return 1u; if (curTier == 1u && emaMs > 10.0f) return 0u; if (curTier == 0u && emaMs < 7.0f) return 1u; if (curTier == 1u && emaMs < 3.5f) return 2u; return curTier; }
+	if (emaMs > 5.0f) return 0u; if (curTier == 2u && emaMs > 3.5f) return 1u; if (curTier == 0u && emaMs < 3.5f) return 1u; if (curTier == 1u && emaMs < 2.0f) return 2u; return curTier;
+}
 
 } // namespace mc::gfx

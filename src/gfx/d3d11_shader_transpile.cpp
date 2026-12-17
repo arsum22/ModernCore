@@ -14,7 +14,7 @@ namespace {
 
 // Persistent disk DXBC shader cache (eliminates 25-50ms D3DCompile hitches on Amazing/Arizona).
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
-constexpr uint32_t kShaderCacheVer   = 14u; // v14: fix pixel table W-fog (D3D11 PS SV_POSITION.w is clip.w, not 1/clip.w)
+constexpr uint32_t kShaderCacheVer   = 15u; // v15: D3D9->D3D11 half-pixel offset (vsMeta.zw) for screen-space custom VS
 
 struct DiskShaderRecHdr {
 	uint64_t hash;
@@ -902,6 +902,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		hlsl += body;
 		if (out.majorVer < 3u) hlsl += vsWroteCol1 ? "\to.col0 = saturate(o.col0); o.col1 = saturate(o.col1);\n" : "\to.col0 = saturate(o.col0);\n";
 		hlsl += "\tif (reprojFlags.x > 0.5f) oPos = float4(dot(oPos, reprojRow[0]), dot(oPos, reprojRow[1]), dot(oPos, reprojRow[2]), dot(oPos, reprojRow[3]));\n"
+		        "\toPos.xy += asfloat(vsMeta.zw) * oPos.w;\n"
 		        "\to.pos = float4(oPos.x, oPos.y, oPos.w - oPos.z, oPos.w);\n\treturn o;\n}\n";
 	} else {
 		for (int s = 0; s < 8; ++s) {

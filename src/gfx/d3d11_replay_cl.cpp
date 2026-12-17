@@ -257,21 +257,17 @@ void D3D11Executor::InvalidateReplayCache()
 ID3D11Buffer *D3D11Executor::GetImmutableMetaCb(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
 	if (!m_dev) return nullptr;
-	const uint64_t key = static_cast<uint64_t>(a) |
-	                     ((static_cast<uint64_t>(b) & 0xFFFFu) << 32u) |
-	                     ((static_cast<uint64_t>(c) & 0xFFu) << 48u) |
-	                     ((static_cast<uint64_t>(d) & 0xFFu) << 56u);
+	const MetaCbKey key{ { a, b, c, d } };
 	auto it = m_metaCbCache.find(key);
 	if (it != m_metaCbCache.end())
 		return it->second;
 	if (m_metaCbCache.size() >= 256u)
 		return nullptr;
-	const uint32_t initData[4] = { a, b, c, d };
 	D3D11_BUFFER_DESC bd{};
 	bd.ByteWidth = 16u;
 	bd.Usage     = D3D11_USAGE_IMMUTABLE;
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-	D3D11_SUBRESOURCE_DATA sd{ initData, 0, 0 };
+	D3D11_SUBRESOURCE_DATA sd{ key.v, 0, 0 };
 	ID3D11Buffer *buf = nullptr;
 	if (FAILED(m_dev->CreateBuffer(&bd, &sd, &buf)) || !buf)
 		return nullptr;
@@ -402,6 +398,7 @@ void D3D11Executor::SetAnisoTier(uint8_t tier)
 {
 	if (m_anisoTier == tier) return;
 	m_anisoTier = tier;
+	m_dirtySmpMask = 0xFFu;
 	if (m_retainedReady)
 		m_retained.SetAnisoTier(tier);
 	InvalidateReplayCl();
@@ -411,24 +408,13 @@ void D3D11Executor::UpdateAdaptiveAniso(float gpuMs)
 {
 	if (gpuMs <= 0.0f || m_isVirtualGpu) return;
 	// Heavy EMA + 64-sample streak hysteresis: never flicker Aniso on 1-frame GPU spikes (rail/road blur flash).
-	// Fast discrete GPUs (<2.8ms) stay at 8x AF; bandwidth-limited GPUs (GT 730, R7 350X, GTX 750 Ti) step down 8x->4x->1x.
-	static float s_ema = 0.0f; static uint32_t s_streak = 0u; static uint8_t s_pending = 2u;
-	s_ema = (s_ema <= 0.0f) ? gpuMs : (s_ema * 0.96f + gpuMs * 0.04f);
-	uint8_t want = m_anisoTier;
-	if (m_isDiscreteGpu) {
-		if (m_anisoTier == 2u && s_ema > 4.0f)      want = 1u;
-		else if (m_anisoTier == 1u && s_ema > 7.5f) want = 0u;
-		else if (m_anisoTier == 0u && s_ema < 5.5f) want = 1u;
-		else if (m_anisoTier == 1u && s_ema < 2.8f) want = 2u;
-	} else {
-		if (s_ema > 5.0f) want = 0u;
-		else if (m_anisoTier == 2u && s_ema > 3.5f) want = 1u;
-		else if (m_anisoTier == 0u && s_ema < 3.5f) want = 1u;
-		else if (m_anisoTier == 1u && s_ema < 2.0f) want = 2u;
-	}
-	if (want == m_anisoTier) { s_streak = 0u; s_pending = want; return; }
-	if (want != s_pending)   { s_pending = want; s_streak = 1u; return; }
-	if (++s_streak >= 64u)   { SetAnisoTier(want); s_streak = 0u; }
+	// Capable discrete GPUs (>=2GB VRAM, e.g. RX 580) stay anisotropic (>=4x AF, never 1x trilinear mush);
+	// legacy 1GB discrete & iGPUs (UHD 600) still step down to protect fillrate.
+	m_anisoEma = (m_anisoEma <= 0.0f) ? gpuMs : (m_anisoEma * 0.96f + gpuMs * 0.04f);
+	const uint8_t want = ComputeAdaptiveAnisoTarget(m_anisoTier, m_anisoEma, m_isDiscreteGpu, m_adapterVramMb);
+	if (want == m_anisoTier)    { m_anisoStreak = 0u; m_anisoPending = want; return; }
+	if (want != m_anisoPending) { m_anisoPending = want; m_anisoStreak = 1u; return; }
+	if (++m_anisoStreak >= 64u) { SetAnisoTier(want); m_anisoStreak = 0u; }
 }
 
 void D3D11Executor::FillVsFrameCb(FfpVsFrameCB &fcb, const D3DMATRIX &activeView, const D3DMATRIX &proj,
