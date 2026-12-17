@@ -94,6 +94,7 @@ void WriteStateFile(bool bootInProgress)
 		DWORD w = 0;
 		WriteFile(hf, buf, static_cast<DWORD>(n), &w, nullptr);
 		CloseHandle(hf);
+		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
 	}
 }
 
@@ -133,6 +134,7 @@ void SentinelBootBegin()
 	int prevLvl   = static_cast<int>(target);
 	const char *curBuild = GetCurrentBuildStamp();
 	if (GetFileAttributesA(StatePath()) != INVALID_FILE_ATTRIBUTES) {
+		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
 		char prevBuild[64] = {};
 		GetPrivateProfileStringA("State", "Build", "", prevBuild, sizeof(prevBuild), StatePath());
 		if (strcmp(prevBuild, curBuild) != 0) {
@@ -144,6 +146,10 @@ void SentinelBootBegin()
 			prevBoot  = GetPrivateProfileIntA("State", "BootInProgress", 0, StatePath());
 			prevFails = GetPrivateProfileIntA("State", "ConsecutiveFails", 0, StatePath());
 			prevLvl   = GetPrivateProfileIntA("State", "AutoDemoteLevel", static_cast<int>(target), StatePath());
+			if (prevBoot == 0) {
+				WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
+				DeleteFileA(StatePath());
+			}
 		}
 	}
 
@@ -162,18 +168,18 @@ void SentinelBootBegin()
 		g_consecutiveFails = 0;
 	}
 
-	// Check if a non-system d3d9.dll is ALREADY loaded into memory (too late to redirect).
-	// If it only sits on disk (not loaded yet), D3D9Bridge will preload system32/SysWOW64 d3d9.dll
-	// and bypass the local ENB/DXVK/ReShade proxy automatically without touching any files on disk.
+	// Even when a non-system d3d9.dll (Amazing's 3.8MB d3d9.dll, ENB, DXVK, ReShade) was already
+	// loaded before ModernCore, D3D9Bridge loads system32/SysWOW64 d3d9.dll by full path and
+	// redirects the game's IAT LoadLibraryA/GetProcAddress cleanly without dropping to L1.
 	HMODULE loadedD3d9 = GetModuleHandleA("d3d9.dll");
 	const bool localD3d9AlreadyLoaded = loadedD3d9 != nullptr && !IsSystemModulePath(loadedD3d9);
 
-	if (!g_cfg.enabled || localD3d9AlreadyLoaded) {
+	if (!g_cfg.enabled) {
 		target = static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe);
-		if (localD3d9AlreadyLoaded)
-			LogWarn("Non-system d3d9.dll already loaded in memory before ModernCore -> staying passive (L1)");
 	}
-	if (g_env.hasLocalD3D9 && !localD3d9AlreadyLoaded && target > static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe)) {
+	if (localD3d9AlreadyLoaded && target > static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe)) {
+		LogInfo("Non-system d3d9.dll already loaded in memory -> bypassing automatically via system d3d9.dll");
+	} else if (g_env.hasLocalD3D9 && target > static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe)) {
 		LogInfo("Local d3d9.dll detected on disk -> bypassing automatically via system d3d9.dll");
 	}
 

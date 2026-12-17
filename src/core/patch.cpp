@@ -536,15 +536,47 @@ bool IsSystemModulePath(HMODULE mod)
 	wchar_t wowDir[MAX_PATH]  = {};
 	if (GetModuleFileNameW(mod, modPath, MAX_PATH) == 0)
 		return false;
+	const wchar_t *cmpPath = modPath;
+	if (cmpPath[0] == L'\\' && cmpPath[1] == L'\\' && cmpPath[2] == L'?' && cmpPath[3] == L'\\')
+		cmpPath += 4;
 	GetSystemDirectoryW(sysDir, MAX_PATH);
 	GetSystemWow64DirectoryW(wowDir, MAX_PATH);
 
 	auto startsWithDir = [&](const wchar_t *dir) -> bool {
-		const size_t n = wcslen(dir);
-		return n > 0 && _wcsnicmp(modPath, dir, n) == 0 &&
-		       (modPath[n] == L'\\' || modPath[n] == L'/');
+		size_t n = wcslen(dir);
+		while (n > 0 && (dir[n - 1] == L'\\' || dir[n - 1] == L'/'))
+			--n;
+		return n > 0 && _wcsnicmp(cmpPath, dir, n) == 0 &&
+		       (cmpPath[n] == L'\\' || cmpPath[n] == L'/');
 	};
 	return startsWithDir(sysDir) || startsWithDir(wowDir);
+}
+
+HMODULE FindLoadedSystemModule(const wchar_t *dllName)
+{
+	if (!dllName || !dllName[0])
+		return nullptr;
+	wchar_t dir[MAX_PATH]  = {};
+	wchar_t full[MAX_PATH] = {};
+	if (GetSystemDirectoryW(dir, MAX_PATH) > 0) {
+		_snwprintf_s(full, _countof(full), _TRUNCATE, L"%s\\%s", dir, dllName);
+		if (HMODULE hm = GetModuleHandleW(full)) {
+			if (IsSystemModulePath(hm))
+				return hm;
+		}
+	}
+	if (GetSystemWow64DirectoryW(dir, MAX_PATH) > 0) {
+		_snwprintf_s(full, _countof(full), _TRUNCATE, L"%s\\%s", dir, dllName);
+		if (HMODULE hm = GetModuleHandleW(full)) {
+			if (IsSystemModulePath(hm))
+				return hm;
+		}
+	}
+	if (HMODULE hm = GetModuleHandleW(dllName)) {
+		if (IsSystemModulePath(hm))
+			return hm;
+	}
+	return nullptr;
 }
 
 ModelInfoTable ProbeModelInfoTable()

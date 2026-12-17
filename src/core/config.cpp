@@ -376,23 +376,6 @@ void InitPaths(void *hModule)
 	if (char *slash = strrchr(g_dir, '\\'))
 		*slash = '\0';
 
-	// Enforce canonical module stem while preserving whatever extension the user chose (.asi, .dll, etc.).
-	// Note: ':' is illegal in Windows filenames, so "(tg @softik_inquisitor)" is used.
-	static constexpr const char kCanonicalStem[] = "ModernCore(tg @softik_inquisitor)";
-	const char *baseName = strrchr(g_modPath, '\\');
-	baseName = baseName ? (baseName + 1) : g_modPath;
-	const char *dot = strrchr(baseName, '.');
-	const size_t stemLen = dot ? static_cast<size_t>(dot - baseName) : strlen(baseName);
-	const char *ext = dot ? dot : ".asi";
-	const bool matchesCanonical = (stemLen == sizeof(kCanonicalStem) - 1u) &&
-	                              (_strnicmp(baseName, kCanonicalStem, stemLen) == 0);
-	if (!matchesCanonical && g_dir[0] != '\0') {
-		char targetPath[MAX_PATH] = {};
-		_snprintf_s(targetPath, sizeof(targetPath), _TRUNCATE, "%s\\%s%s", g_dir, kCanonicalStem, ext);
-		if (MoveFileExA(g_modPath, targetPath, MOVEFILE_REPLACE_EXISTING))
-			strcpy_s(g_modPath, sizeof(g_modPath), targetPath);
-	}
-
 	_snprintf_s(g_iniPath,   sizeof(g_iniPath),   _TRUNCATE, "%s\\ModernCore.ini", g_dir);
 	_snprintf_s(g_logPath,   sizeof(g_logPath),   _TRUNCATE, "%s\\ModernCore.log", g_dir);
 	_snprintf_s(g_crashPath, sizeof(g_crashPath), _TRUNCATE, "%s\\ModernCore.log", g_dir);

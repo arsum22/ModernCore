@@ -66,11 +66,13 @@ HMODULE            g_hookedSurfMods[kMaxD3dxSurfSlots] = {};
 D3DXLoadSurfFn     g_origD3DXLoadSurf[kMaxD3dxSurfSlots] = {};
 D3DXFilterTexFn    g_origD3DXFilterTex[kMaxD3dxSurfSlots] = {};
 size_t             g_hookedSurfCount = 0;
-HMODULE            g_pinnedD3D9          = nullptr;
-volatile LONG      g_d3d9HookStarted     = 0;
-bool               g_d3d9Hooked          = false;
-bool               g_d3d9Incompatible    = false;
-PVOID              g_ldrNotifyCookie     = nullptr;
+std::atomic<HMODULE> g_pinnedD3D9       { nullptr };
+volatile LONG        g_d3d9HookStarted  = 0;
+std::atomic<bool>    g_d3d9Hooked       { false };
+std::atomic<bool>    g_d3d9Incompatible { false };
+std::atomic<bool>    g_loggedNonSysSkip { false };
+std::atomic<bool>    g_loggedRedirect   { false };
+PVOID                g_ldrNotifyCookie  = nullptr;
 
 constexpr uint32_t kD3dxQueueCap = 16u;
 HMODULE               g_d3dxQueue[kD3dxQueueCap] = {};
@@ -322,7 +324,9 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 	                                    D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE,
 	                                    &pp, &probeDev)) && probeDev) {
 		uintptr_t imgStart = 0, imgEnd = 0;
-		if (GetModuleImageRange(GetModuleHandleA("d3d9.dll"), imgStart, imgEnd)) {
+		HMODULE sysD3d9 = g_pinnedD3D9.load(std::memory_order_acquire);
+		if (!sysD3d9) sysD3d9 = FindLoadedSystemModule(L"d3d9.dll");
+		if (GetModuleImageRange(sysD3d9, imgStart, imgEnd)) {
 			void **vt = *reinterpret_cast<void ***>(probeDev);
 			auto inImg = [&](void *addr) {
 				const uintptr_t a = reinterpret_cast<uintptr_t>(addr);
@@ -724,9 +728,32 @@ void FlushPendingD3DX9Hooks()
 	}
 }
 
+bool IsD3D9PathA(LPCSTR path)
+{
+	if (!path || !path[0]) return false;
+	const char *base = path;
+	for (const char *p = path; *p; ++p) {
+		if (*p == '\\' || *p == '/') base = p + 1;
+	}
+	return _stricmp(base, "d3d9.dll") == 0 || _stricmp(base, "d3d9") == 0;
+}
+
+bool IsD3D9BaseNameW(HMODULE mod)
+{
+	if (!mod) return false;
+	wchar_t path[MAX_PATH] = {};
+	const DWORD len = GetModuleFileNameW(mod, path, MAX_PATH);
+	if (!len || len >= MAX_PATH) return false;
+	const wchar_t *base = path;
+	for (const wchar_t *p = path; *p; ++p) {
+		if (*p == L'\\' || *p == L'/') base = p + 1;
+	}
+	return _wcsicmp(base, L"d3d9.dll") == 0;
+}
+
 void TryHookD3D9(HMODULE mod, bool allowLog)
 {
-	if (g_d3d9Hooked || g_d3d9Incompatible || !mod)
+	if (g_d3d9Hooked.load(std::memory_order_acquire) || g_d3d9Incompatible.load(std::memory_order_acquire) || !mod)
 		return;
 
 	wchar_t path[MAX_PATH] = {};
@@ -737,33 +764,42 @@ void TryHookD3D9(HMODULE mod, bool allowLog)
 	if (!base || _wcsicmp(base + 1, L"d3d9.dll") != 0)
 		return;
 	if (!IsSystemModulePath(mod)) {
-		g_d3d9Incompatible = true;
-		if (allowLog)
-			LogWarn("D3D9Bridge: non-system d3d9.dll detected -> staying passive");
+		// Never mark g_d3d9Incompatible on non-system d3d9.dll: keep the bridge armed so the game's
+		// LoadLibraryA("d3d9.dll") / GetProcAddress redirects cleanly to system32/SysWOW64 d3d9.dll.
+		if (allowLog && !g_loggedNonSysSkip.exchange(true, std::memory_order_acq_rel))
+			LogInfo("D3D9Bridge: ignoring non-system d3d9.dll (routing game to system d3d9.dll)");
 		return;
 	}
-	if (InterlockedCompareExchange(&g_d3d9HookStarted, 1, 0) != 0)
+	if (InterlockedCompareExchange(&g_d3d9HookStarted, 1, 0) != 0) {
+		if (allowLog) {
+			for (int i = 0; i < 500 && !g_d3d9Hooked.load(std::memory_order_acquire) &&
+			                !g_d3d9Incompatible.load(std::memory_order_acquire); ++i) {
+				Sleep(1);
+			}
+		}
 		return;
+	}
 
 	HMODULE pinned = nullptr;
 	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, path, &pinned) || pinned != mod) {
-		g_d3d9Incompatible = true;
+		g_d3d9Incompatible.store(true, std::memory_order_release);
 		if (allowLog) LogWarn("D3D9Bridge: failed to pin system d3d9.dll -> staying passive");
 		return;
 	}
-	g_pinnedD3D9 = pinned;
 	void *fn = ResolveExportRaw(pinned, "Direct3DCreate9"), *fnEx = ResolveExportRaw(pinned, "Direct3DCreate9Ex");
 	if (!fn) {
-		g_d3d9Incompatible = true;
+		g_d3d9Incompatible.store(true, std::memory_order_release);
 		if (allowLog) LogError("D3D9Bridge: failed to resolve Direct3DCreate9");
 		return;
 	}
 	g_fnDirect3DCreate9Ex = reinterpret_cast<Direct3DCreate9ExFn>(fnEx);
+	g_pinnedD3D9.store(pinned, std::memory_order_release);
 	if (PatchInlineJump5(fn, reinterpret_cast<void *>(&hkDirect3DCreate9), reinterpret_cast<void **>(&g_origDirect3DCreate9))) {
-		g_d3d9Hooked = true;
+		g_d3d9Hooked.store(true, std::memory_order_release);
 		if (allowLog) LogInfo("D3D9Bridge: pinned system d3d9.dll; Direct3DCreate9 hotpatched");
 	} else {
-		g_origDirect3DCreate9 = reinterpret_cast<Direct3DCreate9Fn>(fn); g_d3d9Hooked = true;
+		g_origDirect3DCreate9 = reinterpret_cast<Direct3DCreate9Fn>(fn);
+		g_d3d9Hooked.store(true, std::memory_order_release);
 		if (allowLog) LogInfo("D3D9Bridge: pinned system d3d9.dll; using IAT GetProcAddress fallback");
 	}
 }
@@ -778,9 +814,13 @@ HMODULE LoadSystemD3D9(LoadLibraryAFn loaderFn)
 
 DWORD WINAPI PreloadSystemD3D9Proc(LPVOID)
 {
-	if (!g_d3d9Hooked && !g_d3d9Incompatible && GetModuleHandleA("d3d9.dll") == nullptr) {
-		if (HMODULE hmSys = LoadSystemD3D9(nullptr)) {
-			LogInfo("D3D9Bridge: preloaded system d3d9.dll (bypassed local proxy)"); TryHookD3D9(hmSys, true);
+	if (!g_d3d9Hooked.load(std::memory_order_acquire) && !g_d3d9Incompatible.load(std::memory_order_acquire)) {
+		HMODULE hmSys = FindLoadedSystemModule(L"d3d9.dll");
+		const bool preloaded = (hmSys == nullptr);
+		if (!hmSys) hmSys = LoadSystemD3D9(nullptr);
+		if (hmSys) {
+			if (preloaded) LogInfo("D3D9Bridge: preloaded system d3d9.dll (bypassed local proxy)");
+			TryHookD3D9(hmSys, true);
 		}
 	}
 	return 0;
@@ -788,28 +828,38 @@ DWORD WINAPI PreloadSystemD3D9Proc(LPVOID)
 
 HMODULE WINAPI hkIatLoadLibraryA(LPCSTR path)
 {
-	if (path && !g_d3d9Hooked && !g_d3d9Incompatible) {
-		const char *base = strrchr(path, '\\'); base = base ? base + 1 : path;
-		if (_stricmp(base, "d3d9.dll") == 0 || _stricmp(base, "d3d9") == 0) {
-			if (HMODULE hmSys = LoadSystemD3D9(g_origIatLoadLibraryA)) {
+	if (path && !g_d3d9Incompatible.load(std::memory_order_acquire) && IsD3D9PathA(path)) {
+		if (HMODULE hmSys = LoadSystemD3D9(g_origIatLoadLibraryA)) {
+			if (!g_loggedRedirect.exchange(true, std::memory_order_acq_rel))
 				LogInfo("D3D9Bridge: redirected LoadLibraryA(\"%s\") -> system d3d9.dll", path);
-				TryHookD3D9(hmSys, true); return hmSys;
-			}
+			TryHookD3D9(hmSys, true);
+			return hmSys;
 		}
 	}
 	HMODULE hm = g_origIatLoadLibraryA ? g_origIatLoadLibraryA(path) : nullptr;
-	if (hm && path && !g_d3d9Hooked && !g_d3d9Incompatible) {
-		const char *base = strrchr(path, '\\'); base = base ? base + 1 : path;
-		if (_stricmp(base, "d3d9.dll") == 0 || _stricmp(base, "d3d9") == 0) TryHookD3D9(hm, true);
+	if (hm && path && !g_d3d9Hooked.load(std::memory_order_acquire) &&
+	    !g_d3d9Incompatible.load(std::memory_order_acquire) && IsD3D9PathA(path)) {
+		TryHookD3D9(hm, true);
 	}
 	return hm;
 }
 
 FARPROC WINAPI hkIatGetProcAddress(HMODULE mod, LPCSTR proc)
 {
-	if (!g_d3d9Incompatible && proc && (reinterpret_cast<uintptr_t>(proc) >> 16) != 0 && strcmp(proc, "Direct3DCreate9") == 0) {
-		TryHookD3D9(mod, true);
-		if (g_d3d9Hooked && !g_d3d9Incompatible && mod == g_pinnedD3D9) return reinterpret_cast<FARPROC>(&hkDirect3DCreate9);
+	if (!g_d3d9Incompatible.load(std::memory_order_acquire) && proc &&
+	    (reinterpret_cast<uintptr_t>(proc) >> 16) != 0 && strcmp(proc, "Direct3DCreate9") == 0) {
+		if (IsSystemModulePath(mod)) {
+			TryHookD3D9(mod, true);
+		} else if (IsD3D9BaseNameW(mod)) {
+			HMODULE hmSys = g_pinnedD3D9.load(std::memory_order_acquire);
+			if (!hmSys) hmSys = FindLoadedSystemModule(L"d3d9.dll");
+			if (!hmSys) hmSys = LoadSystemD3D9(nullptr);
+			if (hmSys) TryHookD3D9(hmSys, true);
+		}
+		if (g_d3d9Hooked.load(std::memory_order_acquire) && !g_d3d9Incompatible.load(std::memory_order_acquire) &&
+		    (mod == g_pinnedD3D9.load(std::memory_order_acquire) || IsD3D9BaseNameW(mod))) {
+			return reinterpret_cast<FARPROC>(&hkDirect3DCreate9);
+		}
 	}
 	return g_origIatGetProcAddr ? g_origIatGetProcAddr(mod, proc) : nullptr;
 }
@@ -842,7 +892,7 @@ VOID CALLBACK OnLdrDllNotification(ULONG reason, const LdrDllNotificationData *d
 	auto hm = reinterpret_cast<HMODULE>(data->Loaded.DllBase);
 	if (UnicodeStartsWithNoCase(data->Loaded.BaseDllName, L"d3dx9_")) {
 		EnqueueD3DX9Module(hm);
-	} else if (!g_d3d9Hooked && !g_d3d9Incompatible &&
+	} else if (!g_d3d9Hooked.load(std::memory_order_acquire) && !g_d3d9Incompatible.load(std::memory_order_acquire) &&
 	           UnicodeEqualsNoCase(data->Loaded.BaseDllName, L"d3d9.dll")) {
 		TryHookD3D9(hm, false);
 	} else {
@@ -892,16 +942,16 @@ bool InstallD3D9Bridge()
 	for (const wchar_t *name : kCaptureDllsW) {
 		if (GetModuleHandleW(name)) { g_hasCaptureDll.store(true, std::memory_order_release); break; }
 	}
-	if (HMODULE existing = GetModuleHandleA("d3d9.dll")) {
-		TryHookD3D9(existing, true);
-	} else if (HasLocalD3D9Dll()) {
+	if (HMODULE existingSys = FindLoadedSystemModule(L"d3d9.dll")) {
+		TryHookD3D9(existingSys, true);
+	} else if (HasLocalD3D9Dll() || GetModuleHandleA("d3d9.dll") != nullptr) {
 		HANDLE th = CreateThread(nullptr, 0, &PreloadSystemD3D9Proc, nullptr, 0, nullptr);
 		if (th) CloseHandle(th);
 	}
 	LogInfo("D3D9Bridge armed (iat=%d/%d ldr=%d d3d9=%d)",
 	        g_origIatLoadLibraryA ? 1 : 0, g_origIatGetProcAddr ? 1 : 0,
-	        g_ldrNotifyCookie ? 1 : 0, g_d3d9Hooked ? 1 : 0);
-	return !g_d3d9Incompatible;
+	        g_ldrNotifyCookie ? 1 : 0, g_d3d9Hooked.load(std::memory_order_acquire) ? 1 : 0);
+	return !g_d3d9Incompatible.load(std::memory_order_acquire);
 }
 
 void ShutdownD3D9Bridge()

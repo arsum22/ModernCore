@@ -1,0 +1,455 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+// Regression test for Issue #11:
+//   1. InitPaths() must NOT self-rename the loaded .dll/.asi on disk (breaks 2nd launch for
+//      .bat injectors, Amazing DLL replacements, and load-order prefixes).
+//   2. SentinelBootBegin() must NOT force L1 Passive Safe-Mode when a non-system d3d9.dll
+//      is already loaded in memory before ModernCore (D3D9Bridge bypasses it via system d3d9.dll).
+//   3. Multi-launch Boot Sentinel state transitions: clean shutdown clears guard; 3 consecutive
+//      boot failures enter L1 once and automatically recover on the next launch.
+//   4. End-to-end live-injection test (when build\ModernCore.asi exists): pre-load a non-system
+//      d3d9.dll, load a custom-named copy of ModernCore, and verify IAT LoadLibraryA("d3d9.dll")
+//      and GetProcAddress(nonSysD3d9, "Direct3DCreate9") both redirect to system d3d9.dll + hook.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "core/config.h"
+#include "core/issue_reporter.h"
+#include "core/log.h"
+#include "core/patch.h"
+#include "core/sentinel.h"
+
+namespace mc {
+
+namespace {
+std::atomic<int> g_bootDiagCount{ 0 };
+std::string      g_capturedLogs;
+} // namespace
+
+void LogInit() {}
+void LogMarkShutdown() noexcept {}
+void LogShutdown() {}
+void RecordLifecycle(LifecycleEvent, uint32_t, uint32_t) {}
+void HangWatchdogBeat() {}
+void SehProbeEnter() noexcept {}
+void SehProbeLeave() noexcept {}
+
+void LogInfo(const char *fmt, ...)
+{
+	char buf[512]{};
+	va_list ap;
+	va_start(ap, fmt);
+	_vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
+	va_end(ap);
+	g_capturedLogs += "[INFO] ";
+	g_capturedLogs += buf;
+	g_capturedLogs += "\n";
+}
+
+void LogWarn(const char *fmt, ...)
+{
+	char buf[512]{};
+	va_list ap;
+	va_start(ap, fmt);
+	_vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
+	va_end(ap);
+	g_capturedLogs += "[WARN] ";
+	g_capturedLogs += buf;
+	g_capturedLogs += "\n";
+}
+
+void LogError(const char *fmt, ...)
+{
+	char buf[512]{};
+	va_list ap;
+	va_start(ap, fmt);
+	_vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
+	va_end(ap);
+	g_capturedLogs += "[ERR] ";
+	g_capturedLogs += buf;
+	g_capturedLogs += "\n";
+}
+
+void IssueReportNotifyBootOrDegradeAsync(const char *, const char *)
+{
+	g_bootDiagCount.fetch_add(1, std::memory_order_acq_rel);
+}
+
+} // namespace mc
+
+#include "../src/core/config.cpp"
+#include "../src/core/patch.cpp"
+#include "../src/core/sentinel.cpp"
+
+namespace {
+
+int g_fails = 0;
+
+void Check(bool cond, const char *fmt, ...)
+{
+	if (!cond) {
+		++g_fails;
+		va_list ap;
+		va_start(ap, fmt);
+		fprintf(stderr, "[FAIL] ");
+		vfprintf(stderr, fmt, ap);
+		fprintf(stderr, "\n");
+		va_end(ap);
+	}
+}
+
+std::string MakeTempDir(const char *tag)
+{
+	char tmp[MAX_PATH]{};
+	GetTempPathA(MAX_PATH, tmp);
+	char dir[MAX_PATH]{};
+	_snprintf_s(dir, sizeof(dir), _TRUNCATE, "%smc_issue11_%s_%lu", tmp, tag,
+	            static_cast<unsigned long>(GetCurrentProcessId()));
+	CreateDirectoryA(dir, nullptr);
+	return std::string(dir);
+}
+
+std::string ReadWholeFile(const char *path)
+{
+	std::string out;
+	HANDLE hf = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+	                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hf == INVALID_HANDLE_VALUE) return out;
+	char buf[1024];
+	DWORD n = 0;
+	while (ReadFile(hf, buf, sizeof(buf), &n, nullptr) && n > 0)
+		out.append(buf, n);
+	CloseHandle(hf);
+	return out;
+}
+
+bool CopySystemDll(const char *dllName, const std::string &dstPath)
+{
+	char sysDir[MAX_PATH]{};
+	if (GetSystemDirectoryA(sysDir, MAX_PATH) == 0) return false;
+	char src[MAX_PATH]{};
+	_snprintf_s(src, sizeof(src), _TRUNCATE, "%s\\%s", sysDir, dllName);
+	return CopyFileA(src, dstPath.c_str(), FALSE) != FALSE;
+}
+
+void ResetSentinelGlobalsForTest()
+{
+	mc::g_consecutiveFails = 0;
+	mc::g_healthyFrames    = 0;
+	mc::g_bootStartMs      = 0;
+	mc::g_bootArmed        = false;
+	mc::g_bootCleared      = false;
+	mc::g_level.store(static_cast<uint32_t>(mc::DegradeLevel::kL2Passthrough), std::memory_order_release);
+	mc::g_capturedLogs.clear();
+}
+
+void Test1_InitPathsDoesNotRenameModule()
+{
+	const std::string dir = MakeTempDir("rename");
+	const std::string customDll = dir + "\\ModernCore.dll";
+	const std::string canonicalDll = dir + "\\ModernCore(tg @softik_inquisitor).dll";
+	DeleteFileA(customDll.c_str());
+	DeleteFileA(canonicalDll.c_str());
+
+	const bool copied = CopySystemDll("version.dll", customDll);
+	Check(copied, "Test1: failed to copy version.dll to %s", customDll.c_str());
+	if (!copied) return;
+
+	HMODULE hm = LoadLibraryA(customDll.c_str());
+	Check(hm != nullptr, "Test1: LoadLibraryA(%s) failed (err=%lu)", customDll.c_str(),
+	      static_cast<unsigned long>(GetLastError()));
+	if (hm) {
+		mc::InitPaths(hm);
+		const bool origStillExists = (GetFileAttributesA(customDll.c_str()) != INVALID_FILE_ATTRIBUTES);
+		const bool renamedCreated  = (GetFileAttributesA(canonicalDll.c_str()) != INVALID_FILE_ATTRIBUTES);
+		Check(origStillExists, "Test1: InitPaths renamed/deleted loaded module %s on disk (breaks 2nd launch!)",
+		      customDll.c_str());
+		Check(!renamedCreated, "Test1: InitPaths unexpectedly created %s", canonicalDll.c_str());
+		Check(_stricmp(mc::PluginModulePath(), customDll.c_str()) == 0,
+		      "Test1: PluginModulePath changed to '%s' (expected '%s')",
+		      mc::PluginModulePath(), customDll.c_str());
+		FreeLibrary(hm);
+	}
+	DeleteFileA(customDll.c_str());
+	DeleteFileA(canonicalDll.c_str());
+	RemoveDirectoryA(dir.c_str());
+}
+
+void Test2_SentinelDoesNotDropToL1WithNonSystemD3D9()
+{
+	const std::string dir = MakeTempDir("nonsys");
+	const std::string fakeD3d9 = dir + "\\d3d9.dll";
+	DeleteFileA(fakeD3d9.c_str());
+
+	const bool copied = CopySystemDll("d3d9.dll", fakeD3d9);
+	Check(copied, "Test2: failed to copy d3d9.dll to %s", fakeD3d9.c_str());
+	if (!copied) return;
+
+	// Pre-load the non-system d3d9.dll before system d3d9.dll (simulates Amazing's 3.8MB d3d9.dll
+	// or ENB/ReShade/DXVK loaded by an earlier ASI like enbseries.asi / fastSAMP.asi).
+	HMODULE hNonSys = LoadLibraryA(fakeD3d9.c_str());
+	Check(hNonSys != nullptr, "Test2: LoadLibraryA(%s) failed", fakeD3d9.c_str());
+	if (hNonSys) {
+		HMODULE bare = GetModuleHandleA("d3d9.dll");
+		Check(bare == hNonSys, "Test2: expected bare GetModuleHandleA(\"d3d9.dll\") to return non-system copy");
+		Check(!mc::IsSystemModulePath(hNonSys), "Test2: non-system copy should not match IsSystemModulePath");
+
+		mc::InitPaths(GetModuleHandleA(nullptr));
+		DeleteFileA(mc::StatePath());
+		mc::g_cfg = mc::Config{};
+		mc::g_cfg.enabled = true;
+		ResetSentinelGlobalsForTest();
+
+		mc::SentinelBootBegin();
+		const auto lvl = mc::SentinelLevel();
+		Check(lvl > mc::DegradeLevel::kL1PassiveSafe,
+		      "Test2: SentinelBootBegin dropped to L%u when non-system d3d9.dll was pre-loaded (logs: %s)",
+		      static_cast<unsigned>(lvl), mc::g_capturedLogs.c_str());
+
+		// Also verify FindLoadedSystemModule finds real system d3d9.dll even though hNonSys is first in PEB.
+		char sysDir[MAX_PATH]{}, sysD3d9[MAX_PATH]{};
+		if (GetSystemDirectoryA(sysDir, MAX_PATH) > 0) {
+			_snprintf_s(sysD3d9, sizeof(sysD3d9), _TRUNCATE, "%s\\d3d9.dll", sysDir);
+			HMODULE hSys = LoadLibraryA(sysD3d9);
+			Check(hSys != nullptr && hSys != hNonSys, "Test2: failed to load system d3d9.dll alongside non-sys copy");
+			if (hSys) {
+				Check(GetModuleHandleA("d3d9.dll") == hNonSys,
+				      "Test2: bare GetModuleHandleA unexpectedly did not return first-loaded non-sys d3d9");
+				HMODULE found = mc::FindLoadedSystemModule(L"d3d9.dll");
+				Check(found == hSys, "Test2: FindLoadedSystemModule returned %p (expected sys %p, nonSys %p)",
+				      static_cast<void *>(found), static_cast<void *>(hSys), static_cast<void *>(hNonSys));
+				FreeLibrary(hSys);
+			}
+		}
+
+		DeleteFileA(mc::StatePath());
+		FreeLibrary(hNonSys);
+	}
+	DeleteFileA(fakeD3d9.c_str());
+	RemoveDirectoryA(dir.c_str());
+}
+
+void Test3_BootSentinelMultiLaunchRecovery()
+{
+	mc::InitPaths(GetModuleHandleA(nullptr));
+	WritePrivateProfileStringA(nullptr, nullptr, nullptr, mc::StatePath());
+	DeleteFileA(mc::StatePath());
+	mc::g_cfg = mc::Config{};
+	mc::g_cfg.enabled = true;
+
+	// Launch 1: arm INIT_D3D11, then clean shutdown -> Launch 2 must NOT see a boot failure.
+	ResetSentinelGlobalsForTest();
+	mc::SentinelBootBegin();
+	mc::SentinelSetPhase("INIT_D3D11");
+	mc::SentinelShutdown();
+	ResetSentinelGlobalsForTest();
+	mc::SentinelBootBegin();
+	Check(!mc::SentinelHadPrevBootFail(), "Test3: clean SentinelShutdown left stale boot failure");
+	Check(mc::SentinelLevel() >= mc::DegradeLevel::kL2Passthrough, "Test3: Launch 2 demoted after clean exit");
+
+	// On non-1.0US (default target=L2):
+	//   Crash 1 -> Launch 2 keeps full L2 (single interrupted boot tolerance).
+	//   Crash 2 -> Launch 3 demotes L2 -> L1 and clears BootInProgress=0.
+	//   Launch 4 -> automatically recovers back to L2 (never permanently stuck in L1!).
+	ResetSentinelGlobalsForTest();
+	mc::SentinelBootBegin();
+	mc::SentinelSetPhase("INIT_D3D11");
+
+	// Launch 2 after Crash 1: single interrupted boot -> keeps full L2, then crashes again.
+	ResetSentinelGlobalsForTest();
+	mc::SentinelBootBegin();
+	Check(mc::SentinelHadPrevBootFail(), "Test3: Launch 2 should observe previous interrupted boot");
+	Check(mc::SentinelLevel() == mc::DegradeLevel::kL2Passthrough,
+	      "Test3: Launch 2 should tolerate single interrupted boot (got L%u)",
+	      static_cast<unsigned>(mc::SentinelLevel()));
+	mc::SentinelSetPhase("INIT_D3D11");
+
+	// Launch 3 after Crash 2: 2 consecutive boot failures -> demotes L2 -> L1 and clears BootInProgress=0.
+	ResetSentinelGlobalsForTest();
+	mc::SentinelBootBegin();
+	Check(mc::SentinelLevel() == mc::DegradeLevel::kL1PassiveSafe,
+	      "Test3: expected L1 after 2 consecutive boot crashes on L2 target, got L%u",
+	      static_cast<unsigned>(mc::SentinelLevel()));
+
+	// Launch 4: must recover automatically back to active level (never permanently stuck in L1!).
+	ResetSentinelGlobalsForTest();
+	mc::SentinelBootBegin();
+	Check(mc::SentinelLevel() == mc::DegradeLevel::kL2Passthrough,
+	      "Test3: Launch 4 stuck in L%u after L1 recovery boot",
+	      static_cast<unsigned>(mc::SentinelLevel()));
+	Check(!mc::SentinelHadPrevBootFail(), "Test3: Launch 4 should reset consecutive fails after L1 recovery");
+
+	WritePrivateProfileStringA(nullptr, nullptr, nullptr, mc::StatePath());
+	DeleteFileA(mc::StatePath());
+}
+
+int RunE2eChild(const char *asiSrcPath, const char *dirArg, bool loadNonSysAfterMc)
+{
+	const std::string dir(dirArg);
+	const std::string fakeD3d9 = dir + "\\d3d9.dll";
+	const std::string customMc = dir + "\\CustomInjectedMC.dll";
+	const std::string canonMc  = dir + "\\ModernCore(tg @softik_inquisitor).dll";
+	const std::string logPath  = dir + "\\ModernCore.log";
+	const std::string iniPath  = dir + "\\ModernCore.ini";
+
+	if (!CopySystemDll("d3d9.dll", fakeD3d9) || !CopyFileA(asiSrcPath, customMc.c_str(), FALSE)) {
+		fprintf(stderr, "[FAIL] E2E: failed to stage temp DLLs in %s\n", dir.c_str());
+		return 1;
+	}
+	// Disable telemetry in test INI so the child never hits the network.
+	{
+		const char *ini = "[ModernCore]\r\nEnabled=1\r\nTelemetry=0\r\nLogEnabled=1\r\nConfigVersion=22\r\n";
+		HANDLE hf = CreateFileA(iniPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (hf != INVALID_HANDLE_VALUE) {
+			DWORD w = 0;
+			WriteFile(hf, ini, static_cast<DWORD>(strlen(ini)), &w, nullptr);
+			CloseHandle(hf);
+		}
+	}
+
+	HMODULE hNonSys = nullptr;
+	HMODULE hMc     = nullptr;
+	if (!loadNonSysAfterMc) {
+		// Step 1: Pre-load the non-system d3d9.dll BEFORE ModernCore (exact Amazing / ENB / SAMP bug).
+		hNonSys = LoadLibraryA(fakeD3d9.c_str());
+		if (!hNonSys) {
+			fprintf(stderr, "[FAIL] E2E: LoadLibraryA(fakeD3d9) failed\n");
+			return 1;
+		}
+	}
+
+	// Step 2: Load ModernCore under a custom filename (exact golandec6011 / Amazing injector scenario).
+	hMc = LoadLibraryA(customMc.c_str());
+	if (!hMc) {
+		fprintf(stderr, "[FAIL] E2E: LoadLibraryA(customMc) failed (err=%lu)\n",
+		        static_cast<unsigned long>(GetLastError()));
+		return 1;
+	}
+	if (loadNonSysAfterMc) {
+		// Simulate a third-party module (sampp.dll / enbseries.asi) loading a non-system d3d9.dll
+		// AFTER ModernCore's DllMain, firing OnLdrDllNotification before gta_sa.exe loads d3d9.dll.
+		hNonSys = LoadLibraryA(fakeD3d9.c_str());
+		if (!hNonSys) {
+			fprintf(stderr, "[FAIL] E2E-late: LoadLibraryA(fakeD3d9) failed\n");
+			return 1;
+		}
+	}
+	Sleep(250); // Allow PreloadSystemD3D9Proc background thread to finish.
+
+	// Verify 1: Custom filename was NOT renamed on disk.
+	Check(GetFileAttributesA(customMc.c_str()) != INVALID_FILE_ATTRIBUTES,
+	      "E2E: ModernCore renamed %s on disk!", customMc.c_str());
+	Check(GetFileAttributesA(canonMc.c_str()) == INVALID_FILE_ATTRIBUTES,
+	      "E2E: ModernCore unexpectedly created %s", canonMc.c_str());
+
+	// Verify 2: Calling LoadLibraryA("d3d9.dll") through this exe's IAT MUST return SYSTEM d3d9.dll,
+	// even though hNonSys is already loaded AND PreloadSystemD3D9Proc already hooked system d3d9.dll!
+	HMODULE hGot = LoadLibraryA("d3d9.dll");
+	Check(hGot != nullptr && hGot != hNonSys && mc::IsSystemModulePath(hGot),
+	      "E2E(%s): IAT LoadLibraryA(\"d3d9.dll\") returned %p (nonSys=%p, isSys=%d)",
+	      loadNonSysAfterMc ? "late" : "early",
+	      static_cast<void *>(hGot), static_cast<void *>(hNonSys), mc::IsSystemModulePath(hGot) ? 1 : 0);
+
+	// Verify 3: GetProcAddress(hGot, "Direct3DCreate9") AND GetProcAddress(hNonSys, "Direct3DCreate9")
+	// through this exe's IAT must both resolve inside ModernCore (hkDirect3DCreate9), not unhooked non-sys d3d9!
+	uintptr_t mcStart = 0, mcEnd = 0;
+	const bool gotRange = mc::GetModuleImageRange(hMc, mcStart, mcEnd);
+	Check(gotRange, "E2E: GetModuleImageRange(hMc) failed");
+	FARPROC pFromSys = hGot ? GetProcAddress(hGot, "Direct3DCreate9") : nullptr;
+	FARPROC pFromNon = GetProcAddress(hNonSys, "Direct3DCreate9");
+	const auto aSys = reinterpret_cast<uintptr_t>(pFromSys);
+	const auto aNon = reinterpret_cast<uintptr_t>(pFromNon);
+	Check(gotRange && aSys >= mcStart && aSys < mcEnd,
+	      "E2E(%s): GetProcAddress(sysD3d9, Direct3DCreate9)=0x%08X not routed to ModernCore [0x%08X..0x%08X)",
+	      loadNonSysAfterMc ? "late" : "early",
+	      static_cast<unsigned>(aSys), static_cast<unsigned>(mcStart), static_cast<unsigned>(mcEnd));
+	Check(gotRange && aNon >= mcStart && aNon < mcEnd,
+	      "E2E(%s): GetProcAddress(nonSysD3d9, Direct3DCreate9)=0x%08X not routed to ModernCore [0x%08X..0x%08X)",
+	      loadNonSysAfterMc ? "late" : "early",
+	      static_cast<unsigned>(aNon), static_cast<unsigned>(mcStart), static_cast<unsigned>(mcEnd));
+
+	// Verify 4: ModernCore.log confirms active bridge (not L1 Safe-Mode).
+	const std::string logTxt = ReadWholeFile(logPath.c_str());
+	Check(logTxt.find("Level=L1") == std::string::npos,
+	      "E2E(%s): ModernCore.log entered L1 Safe-Mode!\n%s",
+	      loadNonSysAfterMc ? "late" : "early", logTxt.c_str());
+	Check(logTxt.find("D3D9Bridge armed") != std::string::npos,
+	      "E2E(%s): ModernCore.log missing 'D3D9Bridge armed'!\n%s",
+	      loadNonSysAfterMc ? "late" : "early", logTxt.c_str());
+
+	// Keep hMc loaded until process exit (matches real GTA:SA lifecycle; parent cleans temp dir).
+	return (g_fails == 0) ? 0 : 1;
+}
+
+void RunE2eSubprocess(const char *flag, const char *tag, const char *asiPath)
+{
+	const std::string dir = MakeTempDir(tag);
+	char selfExe[MAX_PATH]{};
+	GetModuleFileNameA(nullptr, selfExe, MAX_PATH);
+	char cmd[MAX_PATH * 3 + 64]{};
+	_snprintf_s(cmd, sizeof(cmd), _TRUNCATE, "\"%s\" %s \"%s\" \"%s\"", selfExe, flag, asiPath, dir.c_str());
+
+	STARTUPINFOA si{};
+	si.cb = sizeof(si);
+	PROCESS_INFORMATION pi{};
+	const BOOL ok = CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+	Check(ok != FALSE, "Test4(%s): CreateProcessA for E2E child failed", flag);
+	if (ok) {
+		const DWORD wr = WaitForSingleObject(pi.hProcess, 15000);
+		DWORD ec = 1;
+		if (wr == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &ec);
+		else TerminateProcess(pi.hProcess, 1);
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		Check(wr == WAIT_OBJECT_0 && ec == 0u, "Test4(%s): E2E child failed (wait=%lu exit=%lu)",
+		      flag, static_cast<unsigned long>(wr), static_cast<unsigned long>(ec));
+	}
+	DeleteFileA((dir + "\\ModernCore.log").c_str());
+	DeleteFileA((dir + "\\ModernCore.ini").c_str());
+	DeleteFileA((dir + "\\CustomInjectedMC.dll").c_str());
+	DeleteFileA((dir + "\\ModernCore(tg @softik_inquisitor).dll").c_str());
+	DeleteFileA((dir + "\\d3d9.dll").c_str());
+	RemoveDirectoryA(dir.c_str());
+}
+
+void Test4_LiveModernCoreEndToEnd()
+{
+	const char *asiPath = "build\\ModernCore.asi";
+	if (GetFileAttributesA(asiPath) == INVALID_FILE_ATTRIBUTES) {
+		printf("[SKIP] Test4 E2E: %s not built yet\n", asiPath);
+		return;
+	}
+	RunE2eSubprocess("--e2e-early", "e2e_early", asiPath);
+	RunE2eSubprocess("--e2e-late", "e2e_late", asiPath);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc >= 4 && strcmp(argv[1], "--e2e-early") == 0)
+		return RunE2eChild(argv[2], argv[3], false);
+	if (argc >= 4 && strcmp(argv[1], "--e2e-late") == 0)
+		return RunE2eChild(argv[2], argv[3], true);
+
+	Test1_InitPathsDoesNotRenameModule();
+	Test2_SentinelDoesNotDropToL1WithNonSystemD3D9();
+	Test3_BootSentinelMultiLaunchRecovery();
+	Test4_LiveModernCoreEndToEnd();
+
+	if (g_fails == 0) {
+		printf("[PASS] boot_inject_regression: all tests passed\n");
+		return 0;
+	}
+	fprintf(stderr, "[FAIL] boot_inject_regression: %d failure(s)\n", g_fails);
+	return 1;
+}

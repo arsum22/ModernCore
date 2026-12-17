@@ -29,6 +29,7 @@ bool IsGta10US();
 bool IsProcessLAA();
 bool HasLocalD3D9Dll();
 bool IsSystemModulePath(HMODULE mod);
+HMODULE FindLoadedSystemModule(const wchar_t *dllName);
 ModelInfoTable ProbeModelInfoTable();
 
 // Prevents modloader.asi VEH from misclassifying D3D11/DXGI worker SetThreadName (0x406D1388) as fatal.
