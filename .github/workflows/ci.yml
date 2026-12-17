@@ -75,15 +75,7 @@ jobs:
           Copy-Item -Force "build\ModernCore.asi" "$dir\$asiName"
 
           $sha256 = (Get-FileHash "$dir\$asiName" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$sha256  $asiName" | Set-Content -Path "$dir\SHA256SUMS.txt" -Encoding ASCII
-
           $shortSha = "${{ github.sha }}".Substring(0, 7)
-          @(
-            "ModernCore dev build (unreleased)"
-            "Commit: ${{ github.sha }}"
-            "Ref:    ${{ github.ref }}"
-            "SHA256: $sha256"
-          ) | Set-Content -Path "$dir\BUILD_INFO.txt" -Encoding ASCII
 
           @(
             "### ModernCore Dev Build (``$shortSha``)"
@@ -97,6 +89,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ModernCore-dev
-          path: dist/
+          path: dist/ModernCore(tg @softik_inquisitor).asi
           retention-days: 30
           if-no-files-found: error
