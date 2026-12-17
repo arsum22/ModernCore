@@ -378,7 +378,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			if (needFrameUp) {
 				FfpVsFrameCB fcb{};
 				const D3DMATRIX &activeView = useLiveView ? *m_replayLiveView : m_view;
-				const bool radarOn = isRhw && (m_radarMode != 0u) && (m_replayLiveView != nullptr);
+				const bool radarOn = IsRadarRotationActive(isRhw);
 				float curAim[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 				if (!isRhw && useLiveView) mc::input::Camera1000Hz::Instance().ReadRtLocalAim(curAim);
 				FillVsFrameCb(fcb, activeView, m_proj, m_vp, useLiveView, m_replayProjScale,
@@ -882,7 +882,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		m_dirtyFlags &= ~0x0200u;
 	}
 	if (m_dirtyFlags & 0x0400u) {
-		ID3D11RasterizerState *rs = GetRasterizerState();
+		ID3D11RasterizerState *rs = GetRasterizerState(isRhw);
 		if (rs != m_boundRs) {
 			m_ctx->RSSetState(rs);
 			m_boundRs = rs;

@@ -513,7 +513,9 @@ private:
 	void UploadUpIndices(const uint8_t *data, uint32_t bytes, DXGI_FORMAT fmt, uint32_t &outStartIdx, uint32_t rebaseSub = 0u);
 	ID3D11BlendState        *GetBlendState();
 	ID3D11DepthStencilState *GetDepthStencilState();
-	ID3D11RasterizerState   *GetRasterizerState();
+	ID3D11RasterizerState   *GetRasterizerState(bool isRhw);
+	bool IsRadarMaskWrite() const { return (m_radarMode == 1u) && (m_rs[D3DRS_ZENABLE] != 0u) && (m_rs[D3DRS_ZWRITEENABLE] != 0u); }
+	bool IsRadarRotationActive(bool isRhw) const { return isRhw && (m_radarMode != 0u) && !IsRadarMaskWrite() && (m_replayLiveView != nullptr); }
 	ID3D11SamplerState      *GetSamplerState(uint32_t stage);
 	ID3D11Buffer            *GetImmutableMetaCb(uint32_t a, uint32_t b, uint32_t c, uint32_t d = 0u);
 	void                     BindCustomVsReproj(bool isReplay, bool forRhw = false, uint32_t primCount = 0u);
@@ -969,7 +971,7 @@ private:
 	VsFrameSlotDesc           m_repVsFrameSlots[128]{};
 	uint32_t                  m_repVsFrameSlotCount = 0u, m_repVsFrameSeq = 0u, m_repFrameGen = 0u, m_lastRepVsFrameGen = 0u;
 	ID3D11Buffer             *m_lastRepVsFrameCb = nullptr;
-	bool                      m_lastRepVsFrameIsRhw = false, m_lastRepVsFrameUseLive = false, m_lastRepVsFrameValid = false, m_cachedSimCamValid = false;
+	bool                      m_lastRepVsFrameIsRhw = false, m_lastRepVsFrameUseLive = false, m_lastRepVsFrameRadar = false, m_lastRepVsFrameValid = false, m_cachedSimCamValid = false;
 	float                     m_cachedSimCamPos[3] = {};
 
 	std::unordered_map<uint64_t, ID3D11BlendState *>        m_blendCache;

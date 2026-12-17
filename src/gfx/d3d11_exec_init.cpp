@@ -411,7 +411,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		} else { flushHudSpan(); }
 	};
 	uint32_t lastMsaaBarrierOff = 0u;
-	bool     sawMain3d = false;
+	bool     sawMain3d = false, sawRhwZMask = false;
 	auto resetMsaa2d = [&](uint32_t cOff) { msaa2dCand = UINT32_MAX; if (cOff > lastMsaaBarrierOff) lastMsaaBarrierOff = cOff; };
 	auto noteMsaa2dDraw = [&](uint32_t cOff, bool force2d, bool flatRhw2d) {
 		if (!scanOnMain) return;
@@ -420,8 +420,10 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		const bool isRhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
 		const bool persp = !isRhw && isPersp3d(scanProj);
 		if (persp) sawMain3d = true;
+		const bool zWriteOn = scanZEnable && scanZWrite;
+		if (isRhw && zWriteOn) sawRhwZMask = true;
 		const bool zOff  = !scanZEnable || (!scanZWrite && scanZFunc == D3DCMP_ALWAYS);
-		const bool rhw2d = isRhw && !scanStencilEn && scanRadarMode != 1u && (zOff || (flatRhw2d && !(scanZEnable && scanZWrite && scanZFunc == D3DCMP_ALWAYS)));
+		const bool rhw2d = isRhw && !scanStencilEn && scanRadarMode != 1u && (zOff || (flatRhw2d && !zWriteOn && !sawRhwZMask));
 		if (rhw2d || (zOff && !scanStencilEn && !persp && scanRadarMode != 1u)) { if (msaa2dCand == UINT32_MAX) msaa2dCand = cOff; }
 		else resetMsaa2d(cOff);
 	};
@@ -573,7 +575,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			const bool targetsMain = c.rtv ? (c.rtv == mainRtv) : scanOnMain;
 			if (targetsMain) {
 				resetMsaa2d(cmdOff); noteMainWriteForCf();
-				if (info.has3dAoWorld && (c.flags & D3DCLEAR_ZBUFFER) != 0u) aoWorldLocked = true;
+				if ((c.flags & D3DCLEAR_ZBUFFER) != 0u) { sawRhwZMask = false; if (info.has3dAoWorld) aoWorldLocked = true; }
 			}
 			if (!decidedFirst && targetsMain && !c.hasRect) {
 				if ((c.flags & D3DCLEAR_TARGET) != 0) {

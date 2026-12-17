@@ -543,6 +543,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			if (c.index < 256u && m_rs[c.index] != c.value) {
 				const uint32_t db = RsDirtyBits(c.index);
 				if (db) { m_dirtyFlags |= db; if (db & 0x0001u) m_vsFrame3dDirty = true; }
+				if (m_radarMode == 1u && (c.index == D3DRS_ZENABLE || c.index == D3DRS_ZWRITEENABLE)) { m_dirtyFlags |= 0x0001u; m_vsFrameRhwDirty = true; }
 				if (RsBumpsNonRhwEpoch(c.index)) ++m_nonRhwStateEpoch;
 				m_rs[c.index] = c.value;
 			}
@@ -616,7 +617,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		}
 		case CmdOp::SetVS: {
 			D11VertexShader9 *nv = static_cast<const CmdSetVS *>(pay)->vs;
-			if (m_vs != nv) { m_vs = nv; m_dirtyFlags |= 0x0027u; }
+			if (m_vs != nv) { m_vs = nv; m_dirtyFlags |= 0x0427u; }
 			break;
 		}
 		case CmdOp::SetPS: {
@@ -642,8 +643,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			break;
 		}
 		case CmdOp::SetIndices: { const auto &c = *static_cast<const CmdSetIndices *>(pay); m_ib = c.buf; m_ibFmt = c.fmt; break; }
-		case CmdOp::SetVDecl: { D11VertexDecl9 *nd = static_cast<const CmdSetVDecl *>(pay)->decl; if (m_vdecl != nd) { m_vdecl = nd; m_fvf = m_vdecl ? m_vdecl->Fvf() : 0u; m_dirtyFlags |= 0x2Au; } break; }
-		case CmdOp::SetFvf: { const DWORD nf = static_cast<const CmdSetU32 *>(pay)->value; if (m_fvf != nf || m_vdecl != nullptr) { m_fvf = nf; m_vdecl = nullptr; m_dirtyFlags |= 0x2Au; } break; }
+		case CmdOp::SetVDecl: { D11VertexDecl9 *nd = static_cast<const CmdSetVDecl *>(pay)->decl; if (m_vdecl != nd) { m_vdecl = nd; m_fvf = m_vdecl ? m_vdecl->Fvf() : 0u; m_dirtyFlags |= 0x042Au; } break; }
+		case CmdOp::SetFvf: { const DWORD nf = static_cast<const CmdSetU32 *>(pay)->value; if (m_fvf != nf || m_vdecl != nullptr) { m_fvf = nf; m_vdecl = nullptr; m_dirtyFlags |= 0x042Au; } break; }
 		case CmdOp::DrawPrim: {
 			if (skipDraw) break;
 			if (m_curRtv == activeMainRtv) mainCopiedToSrc = false;

@@ -506,7 +506,7 @@ D3D11Executor::DynPrimStateKey D3D11Executor::BuildDynPrimStateKey(uint32_t stri
 		   ((m_rs[D3DRS_STENCILWRITEMASK] & 0xFFu) << 8u) |
 		   (((m_rs[D3DRS_TWOSIDEDSTENCILMODE] != 0u) ? 1u : 0u) << 16u))
 		: 0u;
-	const bool scEn = (m_rs[D3DRS_SCISSORTESTENABLE] != 0u) || m_radarScissorActive;
+	const bool scEn = (m_rs[D3DRS_SCISSORTESTENABLE] != 0u) || (m_radarScissorActive && !IsRadarMaskWrite());
 	const uint32_t effCull = (m_rs[D3DRS_CULLMODE] <= D3DCULL_NONE) ? D3DCULL_NONE : ((m_rs[D3DRS_CULLMODE] == D3DCULL_CW) ? D3DCULL_CW : D3DCULL_CCW);
 	k.rsRast = effCull |
 		(((m_rs[D3DRS_FILLMODE] == D3DFILL_WIREFRAME) ? 1u : 0u) << 2u) |

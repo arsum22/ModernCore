@@ -377,20 +377,20 @@ ID3D11DepthStencilState *D3D11Executor::GetDepthStencilState()
 	return ds;
 }
 
-ID3D11RasterizerState *D3D11Executor::GetRasterizerState()
+ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 {
 	float depthBiasF = 0.0f, slopeBiasF = 0.0f;
 	memcpy(&depthBiasF, &m_rs[D3DRS_DEPTHBIAS], 4);
 	memcpy(&slopeBiasF, &m_rs[D3DRS_SLOPESCALEDEPTHBIAS], 4);
-	// D32_FLOAT RevZ DepthBias is in float32 ULPs (not 1/2^24); scale explicit D3D9 bias and nudge coplanar
+	// D32_FLOAT RevZ DepthBias is in float32 ULPs (not 1/2^24); scale explicit D3D9 bias and nudge 3D coplanar
 	// non-zwrite LESSEQUAL overlays (+64 ULPs ~ 0.07mm@10m) so FFP/Retained vs custom-VS road passes never Z-fight.
-	const bool coplanarOv = (!m_vs && depthBiasF == 0.0f && m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZWRITEENABLE] == 0u && m_rs[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL);
+	const bool coplanarOv = (!isRhw && !m_vs && depthBiasF == 0.0f && m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZWRITEENABLE] == 0u && m_rs[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL);
 	const int32_t qDepthBias = (depthBiasF != 0.0f)
 		? (std::max)(-16384, (std::min)(16384, static_cast<int32_t>(depthBiasF * 268435456.0f))) : (coplanarOv ? -64 : 0);
 	const int32_t qSlopeBias = (slopeBiasF != 0.0f)
 		? (std::max)(-64, (std::min)(64, static_cast<int32_t>(slopeBiasF * 4.0f))) : (coplanarOv ? -1 : 0);
 
-	const bool scissorEn = (m_rs[D3DRS_SCISSORTESTENABLE] != 0) || m_radarScissorActive;
+	const bool scissorEn = (m_rs[D3DRS_SCISSORTESTENABLE] != 0) || (m_radarScissorActive && !IsRadarMaskWrite());
 	const bool msaaEn    = (m_rs[D3DRS_MULTISAMPLEANTIALIAS] != 0);
 	const uint32_t effCull = (m_rs[D3DRS_CULLMODE] <= D3DCULL_NONE) ? D3DCULL_NONE : ((m_rs[D3DRS_CULLMODE] == D3DCULL_CW) ? D3DCULL_CW : D3DCULL_CCW);
 	const uint64_t key = (static_cast<uint64_t>(effCull) << 0) |

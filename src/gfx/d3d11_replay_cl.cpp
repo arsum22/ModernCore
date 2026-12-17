@@ -500,7 +500,7 @@ void D3D11Executor::FillVsFrameCb(FfpVsFrameCB &fcb, const D3DMATRIX &activeView
 
 ID3D11Buffer *D3D11Executor::ResolveReplayClVsFrameSlot(bool isRhw, bool useLiveView)
 {
-	const bool wantRadar = isRhw && (m_radarMode != 0u) && (m_replayLiveView != nullptr);
+	const bool wantRadar = IsRadarRotationActive(isRhw);
 	for (uint32_t i = 0; i < m_clVsFrameSlotCount; ++i) {
 		const auto &s = m_clVsFrameSlots[i];
 		if (s.isRhw != isRhw) continue;
@@ -546,12 +546,12 @@ ID3D11Buffer *D3D11Executor::ResolveReplayVsFrameSlot(bool isRhw, bool useLiveVi
 		m_lastRepVsFrameValid = false;
 	}
 	const bool stateDirty = isRhw ? m_vsFrameRhwDirty : m_vsFrame3dDirty;
+	const bool wantRadar  = IsRadarRotationActive(isRhw);
 	if (!stateDirty && m_lastRepVsFrameValid && m_lastRepVsFrameCb &&
 	    m_lastRepVsFrameGen == m_repFrameGen && m_lastRepVsFrameIsRhw == isRhw &&
-	    m_lastRepVsFrameUseLive == useLiveView) {
+	    m_lastRepVsFrameUseLive == useLiveView && m_lastRepVsFrameRadar == wantRadar) {
 		return m_lastRepVsFrameCb;
 	}
-	const bool wantRadar = isRhw && (m_radarMode != 0u) && (m_replayLiveView != nullptr);
 	uint64_t h = 14695981039346656037ull;
 	auto hashBytes = [&](const void *p, size_t n) {
 		const auto *b = static_cast<const uint8_t *>(p);
@@ -648,6 +648,7 @@ ID3D11Buffer *D3D11Executor::ResolveReplayVsFrameSlot(bool isRhw, bool useLiveVi
 	m_lastRepVsFrameGen     = m_repFrameGen;
 	m_lastRepVsFrameIsRhw   = isRhw;
 	m_lastRepVsFrameUseLive = useLiveView;
+	m_lastRepVsFrameRadar   = wantRadar;
 	m_lastRepVsFrameValid   = true;
 	return m_lastRepVsFrameCb;
 }
