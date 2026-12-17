@@ -3,6 +3,7 @@
 
 #include <d3d9.h>
 #include <d3d11.h>
+#include <math.h>
 #include <stdint.h>
 #include <unordered_map>
 #include <vector>
@@ -23,6 +24,14 @@ struct WorldTextAnchor {
 static constexpr uint8_t kWorldTextFlagShadow    = 0x01u;
 static constexpr uint8_t kWorldTextFlagNameTag   = 0x02u;
 static constexpr uint8_t kWorldTextFlagHealthBar = 0x04u;
+
+// Matches vanilla samp.dll CPlayerTags::DrawHealthBar (0.3.7-R1 0x068ACD / 0.3.7-R3-1 0x06CA3D):
+// skips only health < 0.0f (plus non-finite guard) so alive players with truncated byteHealth == 0
+// still render their empty HP bar and armor bar instead of vanishing.
+inline bool IsValidHealthBarValue(float health)
+{
+	return isfinite(health) && health >= 0.0f;
+}
 
 // GPU-reprojected 1000+ Hz 3D world-text & nametag renderer (Pass 4).
 // Owned strictly by D3D11Executor on [RenderThread]. Zero GTA memory reads.

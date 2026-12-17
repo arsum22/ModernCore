@@ -1,0 +1,313 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+// Regression test for Issue #19 (Arizona RP #66935):
+// Vanilla samp.dll CPlayerTags::DrawHealthBar (0.3.7-R1 0x068ACD / 0.3.7-R3-1 0x06CA3D) only skips
+// rendering when health < 0.0f (fcomp 0.0f; fnstsw ax; test ah, 5; jnp). When an alive remote player
+// has actual HP in (0, 1) (truncated to uint8_t byteHealth = 0 in OnFootSync -> m_fReportedHealth == 0.0f),
+// vanilla SA-MP still draws the empty HP bar (black frame + dark-red background) and any armor bar above it.
+// WorldTextL5 previously rejected health <= 0.0f in both WorldTextBridge and WorldTextGpuRenderer,
+// causing the entire HP bar (and armor bar) to vanish on alive players.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d9.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "gdi32.lib")
+
+#include "core/log.h"
+#include "gfx/d3d11_shaders.h"
+#include "gfx/font_atlas.h"
+#include "gfx/shader_cache.h"
+#include "gfx/world_text_gpu.h"
+
+namespace mc {
+
+void LogInfo(const char *, ...) {}
+void LogWarn(const char *fmt, ...)
+{
+	va_list ap; va_start(ap, fmt);
+	fprintf(stderr, "  [LogWarn] "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
+	va_end(ap);
+}
+void LogError(const char *fmt, ...)
+{
+	va_list ap; va_start(ap, fmt);
+	fprintf(stderr, "  [LogError] "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
+	va_end(ap);
+}
+
+namespace gfx {
+
+void ShaderCacheFlush() {}
+bool GetSampWorldFontSpec(SampWorldFontSpec &) { return false; }
+
+bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
+                 std::vector<uint8_t> &outDxbc, bool)
+{
+	ID3DBlob *blob = nullptr;
+	ID3DBlob *err  = nullptr;
+	const HRESULT hr = D3DCompile(src, len, nullptr, nullptr, nullptr, entry, profile,
+	                              D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
+	if (err) {
+		if (FAILED(hr))
+			fprintf(stderr, "HLSL error (%s): %.*s\n", entry,
+			        static_cast<int>(err->GetBufferSize()), static_cast<const char *>(err->GetBufferPointer()));
+		err->Release();
+	}
+	if (FAILED(hr) || !blob) {
+		if (blob) blob->Release();
+		return false;
+	}
+	outDxbc.resize(blob->GetBufferSize());
+	memcpy(outDxbc.data(), blob->GetBufferPointer(), outDxbc.size());
+	blob->Release();
+	return true;
+}
+
+} // namespace gfx
+} // namespace mc
+
+#include "../src/gfx/world_text_gpu.cpp"
+
+namespace {
+
+int g_fails = 0;
+
+void Check(bool cond, const char *fmt, ...)
+{
+	if (cond) return;
+	++g_fails;
+	va_list ap; va_start(ap, fmt);
+	fprintf(stderr, "[FAIL] ");
+	vfprintf(stderr, fmt, ap);
+	fprintf(stderr, "\n");
+	va_end(ap);
+}
+
+struct Rgba8 { uint8_t r, g, b, a; };
+
+bool NearCol(Rgba8 p, int r, int g, int b, int tol = 3)
+{
+	return std::abs(static_cast<int>(p.r) - r) <= tol &&
+	       std::abs(static_cast<int>(p.g) - g) <= tol &&
+	       std::abs(static_cast<int>(p.b) - b) <= tol;
+}
+
+D3DMATRIX IdentityMat()
+{
+	D3DMATRIX m{};
+	m._11 = 1.0f; m._22 = 1.0f; m._33 = 1.0f; m._44 = 1.0f;
+	return m;
+}
+
+void ReadbackTex2D(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex,
+                   uint32_t w, uint32_t h, std::vector<Rgba8> &out)
+{
+	D3D11_TEXTURE2D_DESC sd{};
+	sd.Width            = w;
+	sd.Height           = h;
+	sd.MipLevels        = 1;
+	sd.ArraySize        = 1;
+	sd.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+	sd.SampleDesc.Count = 1;
+	sd.Usage            = D3D11_USAGE_STAGING;
+	sd.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
+	ID3D11Texture2D *stg = nullptr;
+	Check(SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &stg)) && stg, "CreateTexture2D staging");
+	ctx->CopyResource(stg, tex);
+	D3D11_MAPPED_SUBRESOURCE mr{};
+	Check(SUCCEEDED(ctx->Map(stg, 0, D3D11_MAP_READ, 0, &mr)) && mr.pData, "Map staging");
+	out.resize(static_cast<size_t>(w) * h);
+	const auto *src = static_cast<const uint8_t *>(mr.pData);
+	for (uint32_t y = 0; y < h; ++y)
+		memcpy(&out[static_cast<size_t>(y) * w], src + static_cast<size_t>(y) * mr.RowPitch, w * 4u);
+	ctx->Unmap(stg, 0);
+	stg->Release();
+}
+
+} // namespace
+
+int main()
+{
+	ID3D11Device *dev = nullptr;
+	ID3D11DeviceContext *ctx = nullptr;
+	const D3D_FEATURE_LEVEL reqFl = D3D_FEATURE_LEVEL_11_0;
+	D3D_FEATURE_LEVEL gotFl = D3D_FEATURE_LEVEL_11_0;
+	const HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+	                                     &reqFl, 1, D3D11_SDK_VERSION, &dev, &gotFl, &ctx);
+	Check(SUCCEEDED(hr) && dev && ctx, "Create D3D11 WARP device (hr=0x%08X)", static_cast<unsigned>(hr));
+	if (!dev) return 1;
+
+	constexpr uint32_t kW = 128u;
+	constexpr uint32_t kH = 128u;
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width            = kW;
+	td.Height           = kH;
+	td.MipLevels        = 1;
+	td.ArraySize        = 1;
+	td.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage            = D3D11_USAGE_DEFAULT;
+	td.BindFlags        = D3D11_BIND_RENDER_TARGET;
+	ID3D11Texture2D *rtTex = nullptr;
+	ID3D11RenderTargetView *rtv = nullptr;
+	Check(SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &rtTex)) && rtTex, "Create RT tex");
+	Check(SUCCEEDED(dev->CreateRenderTargetView(rtTex, nullptr, &rtv)) && rtv, "Create RTV");
+
+	mc::gfx::WorldTextGpuRenderer wt{};
+	Check(wt.Init(dev, false), "WorldTextGpuRenderer::Init");
+
+	const D3DMATRIX view = IdentityMat();
+	const D3DMATRIX proj = IdentityMat();
+	const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(kW), static_cast<float>(kH), 0.0f, 1.0f };
+	uint64_t frameSeq = 1u;
+
+	auto renderBar = [&](float health, float armor, std::vector<Rgba8> &px) {
+		const float kClear[4] = { 0.0f, 0.5f, 1.0f, 1.0f }; // distinct cyan background (0, 128, 255)
+		ctx->ClearRenderTargetView(rtv, kClear);
+		ctx->OMSetRenderTargets(1, &rtv, nullptr);
+		ctx->RSSetViewports(1, &vp);
+
+		mc::gfx::WorldTextAnchor a{};
+		a.pos[0] = 0.0f; a.pos[1] = 0.0f; a.pos[2] = 0.5f; // projects to screen (64, 64)
+		a.color  = 0xFFFFFFFFu;
+		a.flags  = mc::gfx::kWorldTextFlagHealthBar;
+		a.health = health;
+		a.armor  = armor;
+
+		wt.Draw(ctx, view, proj, kW, kH, &a, 1u, 0.0f, frameSeq++, false);
+		ReadbackTex2D(dev, ctx, rtTex, kW, kH, px);
+	};
+
+	auto at = [&](const std::vector<Rgba8> &px, uint32_t x, uint32_t y) -> Rgba8 {
+		return px[static_cast<size_t>(y) * kW + x];
+	};
+
+	// Case 1: Alive player with truncated byteHealth == 0 (health == 0.0f, armor == 0.0f) MUST render empty HP bar!
+	{
+		std::vector<Rgba8> px;
+		renderBar(0.0f, 0.0f, px);
+		const Rgba8 border = at(px, 44, 82); // x=64-20, y=64+18
+		const Rgba8 leftBg = at(px, 46, 84); // x=64-18, y=64+20
+		const Rgba8 midBg  = at(px, 64, 84); // x=64,    y=64+20
+		Check(NearCol(border, 0, 0, 0),
+		      "Case1(hp=0,ar=0): expected black frame at (44,82), got (%u,%u,%u)", border.r, border.g, border.b);
+		Check(NearCol(leftBg, 0x4B, 0x0B, 0x14),
+		      "Case1(hp=0,ar=0): expected dark-red empty HP bg (75,11,20) at (46,84), got (%u,%u,%u)", leftBg.r, leftBg.g, leftBg.b);
+		Check(NearCol(midBg, 0x4B, 0x0B, 0x14),
+		      "Case1(hp=0,ar=0): expected dark-red empty HP bg (75,11,20) at (64,84), got (%u,%u,%u)", midBg.r, midBg.g, midBg.b);
+	}
+
+	// Case 2: Alive player with health == 0.0f and armor == 75.0f MUST render BOTH armor bar AND empty HP bar!
+	{
+		std::vector<Rgba8> px;
+		renderBar(0.0f, 75.0f, px);
+		const Rgba8 arFill = at(px, 50, 84); // armor bar at yTop=18 (y=82..88)
+		const Rgba8 arBg   = at(px, 78, 84);
+		const Rgba8 hpBrd  = at(px, 44, 90); // HP bar shifted down to yTop=26 (y=90..96)
+		const Rgba8 hpBg   = at(px, 50, 92);
+		Check(NearCol(arFill, 0xC8, 0xC8, 0xC8),
+		      "Case2(hp=0,ar=75): expected silver armor fill (200,200,200) at (50,84), got (%u,%u,%u)", arFill.r, arFill.g, arFill.b);
+		Check(NearCol(arBg, 0x28, 0x28, 0x28),
+		      "Case2(hp=0,ar=75): expected dark-gray armor bg (40,40,40) at (78,84), got (%u,%u,%u)", arBg.r, arBg.g, arBg.b);
+		Check(NearCol(hpBrd, 0, 0, 0),
+		      "Case2(hp=0,ar=75): expected black HP frame at (44,90), got (%u,%u,%u)", hpBrd.r, hpBrd.g, hpBrd.b);
+		Check(NearCol(hpBg, 0x4B, 0x0B, 0x14),
+		      "Case2(hp=0,ar=75): expected dark-red HP bg (75,11,20) at (50,92), got (%u,%u,%u)", hpBg.r, hpBg.g, hpBg.b);
+	}
+
+	// Case 3: Alive player with health == 50.0f, armor == 0.0f renders red fill on left half and dark-red bg on right half.
+	{
+		std::vector<Rgba8> px;
+		renderBar(50.0f, 0.0f, px);
+		const Rgba8 fill = at(px, 50, 84);
+		const Rgba8 bg   = at(px, 75, 84);
+		Check(NearCol(fill, 0xB9, 0x22, 0x28),
+		      "Case3(hp=50,ar=0): expected bright-red fill (185,34,40) at (50,84), got (%u,%u,%u)", fill.r, fill.g, fill.b);
+		Check(NearCol(bg, 0x4B, 0x0B, 0x14),
+		      "Case3(hp=50,ar=0): expected dark-red bg (75,11,20) at (75,84), got (%u,%u,%u)", bg.r, bg.g, bg.b);
+	}
+
+	// Case 4: Negative, NaN, and +Inf health MUST be rejected (background stays untouched cyan).
+	{
+		const float badVals[3] = {
+			-1.0f,
+			std::numeric_limits<float>::quiet_NaN(),
+			std::numeric_limits<float>::infinity()
+		};
+		for (int i = 0; i < 3; ++i) {
+			std::vector<Rgba8> px;
+			renderBar(badVals[i], 50.0f, px);
+			const Rgba8 p = at(px, 64, 84);
+			Check(NearCol(p, 0, 128, 255),
+			      "Case4(bad health[%d]): expected untouched cyan (0,128,255), got (%u,%u,%u)", i, p.r, p.g, p.b);
+		}
+	}
+
+	// Case 5: health == 0.0f with negative or NaN armor still draws HP bar at yTop=18 without armor bar.
+	{
+		const float badArmors[2] = { -10.0f, std::numeric_limits<float>::quiet_NaN() };
+		for (int i = 0; i < 2; ++i) {
+			std::vector<Rgba8> px;
+			renderBar(0.0f, badArmors[i], px);
+			const Rgba8 hpBg  = at(px, 64, 84);
+			const Rgba8 below = at(px, 64, 92);
+			Check(NearCol(hpBg, 0x4B, 0x0B, 0x14),
+			      "Case5(bad armor[%d]): expected HP bg at yTop=18 (64,84), got (%u,%u,%u)", i, hpBg.r, hpBg.g, hpBg.b);
+			Check(NearCol(below, 0, 128, 255),
+			      "Case5(bad armor[%d]): expected no shifted bar at (64,92), got (%u,%u,%u)", i, below.r, below.g, below.b);
+		}
+	}
+
+	// Case 6: Shared IsValidHealthBarValue helper contract + bridge source invariant.
+	{
+		Check(mc::gfx::IsValidHealthBarValue(0.0f), "Case6: 0.0f must be valid");
+		Check(mc::gfx::IsValidHealthBarValue(-0.0f), "Case6: -0.0f must be valid");
+		Check(mc::gfx::IsValidHealthBarValue(0.5f), "Case6: 0.5f must be valid");
+		Check(mc::gfx::IsValidHealthBarValue(100.0f), "Case6: 100.0f must be valid");
+		Check(!mc::gfx::IsValidHealthBarValue(-0.001f), "Case6: -0.001f must be invalid");
+		Check(!mc::gfx::IsValidHealthBarValue(-1.0f), "Case6: -1.0f must be invalid");
+		Check(!mc::gfx::IsValidHealthBarValue(std::numeric_limits<float>::quiet_NaN()), "Case6: NaN must be invalid");
+		Check(!mc::gfx::IsValidHealthBarValue(std::numeric_limits<float>::infinity()), "Case6: +Inf must be invalid");
+		Check(!mc::gfx::IsValidHealthBarValue(-std::numeric_limits<float>::infinity()), "Case6: -Inf must be invalid");
+
+		std::ifstream br("src/retained/world_text_bridge.cpp");
+		std::ostringstream ss;
+		ss << br.rdbuf();
+		const std::string src = ss.str();
+		Check(!src.empty(), "Case6: readable src/retained/world_text_bridge.cpp");
+		Check(src.find("IsValidHealthBarValue(health)") != std::string::npos,
+		      "Case6: StageHealthBarSeh must use IsValidHealthBarValue(health)");
+		Check(src.find("health <= 0.0f") == std::string::npos,
+		      "Case6: world_text_bridge.cpp must not contain legacy health <= 0.0f drop");
+	}
+
+	wt.Shutdown();
+	rtv->Release();
+	rtTex->Release();
+	ctx->Release();
+	dev->Release();
+
+	if (g_fails != 0) {
+		fprintf(stderr, "world_text_healthbar: FAILED (%d errors)\n", g_fails);
+		return 1;
+	}
+	printf("world_text_healthbar: PASS (hp=0 empty bar + hp=0/ar=75 dual bar + hp=50 fill + negative/NaN/Inf guards)\n");
+	return 0;
+}

@@ -366,7 +366,7 @@ void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist)
 void StageHealthBarSeh(const float *pos, float health, float armor, float dist)
 {
 	__try {
-		if (!pos || health <= 0.0f || g_hpCount >= kMaxAnchors) return;
+		if (!pos || !gfx::IsValidHealthBarValue(health) || g_hpCount >= kMaxAnchors) return;
 		gfx::WorldTextAnchor &a = g_hpStaged[g_hpCount];
 		a.pos[0] = pos[0];
 		a.pos[1] = pos[1];
@@ -375,7 +375,7 @@ void StageHealthBarSeh(const float *pos, float health, float armor, float dist)
 		a.color   = 0xFFFFFFFFu;
 		a.flags   = gfx::kWorldTextFlagHealthBar;
 		a.health  = health;
-		a.armor   = armor;
+		a.armor   = (isfinite(armor) && armor > 0.0f) ? armor : 0.0f;
 		a.text[0] = '\0';
 		++g_hpCount;
 	} __except (EXCEPTION_EXECUTE_HANDLER) {

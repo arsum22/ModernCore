@@ -583,9 +583,9 @@ void WorldTextGpuRenderer::UploadAtlas(ID3D11DeviceContext *ctx)
 void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a)
 {
 	if ((a.flags & kWorldTextFlagHealthBar) != 0u) {
-		if (a.health <= 0.0f) return;
+		if (!IsValidHealthBarValue(a.health)) return;
 		const float hp = (a.health > 100.0f) ? 100.0f : a.health;
-		const float ar = (a.armor  > 100.0f) ? 100.0f : a.armor;
+		const float ar = (isfinite(a.armor) && a.armor > 0.0f) ? ((a.armor > 100.0f) ? 100.0f : a.armor) : 0.0f;
 		constexpr float kWhiteUv = 0.5f / static_cast<float>(kAtlasSize);
 
 		auto emitBar = [&](float yTop, float val, uint32_t bgArgb, uint32_t fillArgb) {
