@@ -9,7 +9,7 @@
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
 [![Discord](https://img.shields.io/badge/Discord-%D0%91%D0%B0%D0%B3%D0%B8%20%D0%B8%20%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%BA%D0%B0-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a9tQ66UfpX)
 
-[![Скачать Nightly](https://img.shields.io/badge/Nightly%20%D0%B1%D0%B8%D0%BB%D0%B4-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D1%80%D0%B0%D0%BD%D0%BD%D0%B8%D0%B9%20%D0%B1%D0%B8%D0%BB%D0%B4-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip)
+[![Скачать ранний билд](https://img.shields.io/badge/%D0%A0%D0%B0%D0%BD%D0%BD%D0%B8%D0%B9%20%D0%B1%D0%B8%D0%BB%D0%B4-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B0%D0%BA%D1%82%D1%83%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip)
 
 <br>
 
@@ -87,7 +87,7 @@ GTA: San Andreas вышла в 2004 году, работает в одном п�
 
 1. Скачай официальный **`ModernCore(tg @softik_inquisitor).asi`** из [GitHub Releases](https://github.com/xKumorio/ModernCore/releases) и закинь в папку с GTA:SA 1.0 US / SA-MP (рядом с `gta_sa.exe`).
    Все официальные релизы собираются автоматически на **GitHub Actions** прямо из этого кода с включённым **Immutable Releases**, **SHA-256** и криптографической подписью **SLSA build provenance** (после публикации бинарник невозможно подменить, а происхождение проверяется через `gh attestation verify`).
-   - **Последний dev-билд (unreleased, с последнего коммита в `main`):** [Прямое скачивание (`ModernCore-dev.zip`)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip) или в [GitHub Actions CI](https://github.com/xKumorio/ModernCore/actions/workflows/ci.yml).
+   - **Ранний актуальный билд (с последнего коммита в `main`):** [Прямое скачивание (`ModernCore-dev.zip`)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip) или в [GitHub Actions CI](https://github.com/xKumorio/ModernCore/actions/workflows/ci.yml).
 2. Запусти игру. В папке создаются только два файла: `ModernCore.ini` и `ModernCore.log`.
 3. Нажми **`F12`** в игре для открытия меню настроек.
 
