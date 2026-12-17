@@ -155,7 +155,7 @@ void D3D11Presenter::Shutdown()
 	m_repTsWriteIdx = 0u; m_repDiagTick = 0u; m_localWaitQpcSum = 0LL; m_localWsdBatch = 0u;
 	for (int i = 0; i < kGpuPaceSlots; ++i) if (m_gpuPaceEv[i]) { m_gpuPaceEv[i]->Release(); m_gpuPaceEv[i] = nullptr; }
 	m_gpuPaceIssuedSeq = 0; m_gpuPaceCompletedSeq = 0; m_localPresentBatch = 0; m_localReplayBatch = 0;
-	m_localEmaRepMs = 0.0f; m_localEmaRep1Ms = 0.0f; m_localEmaRepTotMs = 0.0f; m_replayExecForSim = 0u; m_localEmaPresMs = 0.0f; m_emaFlushCounter = 0; m_hbCounter = 0; m_lastFocusCheckQpc = 0;
+	m_localEmaRepMs = 0.0f; m_localEmaRep1Ms = 0.0f; m_localEmaRepTotMs = 0.0f; m_replayExecForSim = 0u; m_localEmaPresMs = 0.0f; m_localEmaPaceWaitMs = 0.0f; m_framePaceWaitQpc = 0LL; m_gpuBoundState.Reset(); m_vsyncRecover.ResetOnFocusOrReset(); m_emaFlushCounter = 0; m_hbCounter = 0; m_lastFocusCheckQpc = 0;
 	m_exec.Shutdown();
 	AcquireSRWLockExclusive(&m_cursorLock);
 	if (m_cursorSrv) { m_cursorSrv->Release(); m_cursorSrv = nullptr; }
@@ -414,6 +414,10 @@ void D3D11Presenter::AcquireBackbuffer()
 		m_dev->CreateRenderTargetView(m_bbTex, nullptr, &m_bbRtv);
 	m_replayMatchSwap     = false;
 	m_presPaceDelayMs     = 0.0f;
+	m_localEmaPresMs      = 0.0f;
+	m_localEmaPaceWaitMs  = 0.0f;
+	m_framePaceWaitQpc    = 0LL;
+	m_gpuBoundState.Reset();
 	m_gpuPaceCompletedSeq = m_gpuPaceIssuedSeq;
 }
 
@@ -760,7 +764,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	const bool paceWithCap = !wi.isMinimized && (wi.colorSrv != nullptr) &&
 	                         wantInterp && wi.allowReplay && (cap > 0u) && (effCfgSimHz == 0u || cap != effCfgSimHz);
 	if (wi.isMinimized) { WaitForGpuPaceSlot(1u, false); Sleep(16); }
-	else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundNoReplay) &&
+	else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundState.active) &&
 	         g_cfg.decoupledTick && !ShouldBypassGpuPaceQuery(cap, curFps))
 		WaitForGpuPaceSlot(wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u) : 2u, false);
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);

@@ -3,6 +3,7 @@
 
 #include "d3d11_cmd_stream.h"
 #include "d3d11_gamma.h"
+#include "presenter_pace_policy.h"
 
 #include <atomic>
 #include <d3d11.h>
@@ -73,7 +74,8 @@ public:
 	bool            IsInMainSwapOp() const { return m_inMainSwapOp.load(std::memory_order_acquire); }
 	void            Drain();
 	void            NotifyDeactivated() { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); }
-	void            NotifyRestored()    { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); }
+	void            NotifyRestored()    { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }
+	bool            HasTearingSwapChain() const { return m_swapChainHasTearing; }
 	bool            ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
 	                                 uint8_t *dst, uint32_t dstPitch, bool preserveReplay = false, bool resolveMain = false);
 	bool            ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uint32_t subres, uint32_t w, uint32_t h,
@@ -278,31 +280,21 @@ private:
 	float                     m_localEmaRep1Ms    = 0.0f;
 	float                     m_localEmaRepTotMs  = 0.0f;
 	uint32_t                  m_replayExecForSim  = 0u;
-	uint32_t                  m_noReplaySimStreak = 0u;
-	uint32_t                  m_gpuRecoverStreak  = 0u;
-	bool                      m_gpuBoundNoReplay  = false;
+	GpuBoundNoReplayState     m_gpuBoundState{};
 	bool UpdateGpuBoundNoReplay(uint32_t effCfgSimHz, uint32_t cap, float curFps) {
-		if (effCfgSimHz == 0u || (cap > 0u && cap <= effCfgSimHz)) {
-			m_noReplaySimStreak = 0u; m_gpuRecoverStreak = 0u; m_gpuBoundNoReplay = false;
-			return false;
-		}
-		if (!m_gpuBoundNoReplay) {
-			if (m_replayExecForSim == 0u && curFps > 1.0f && curFps < static_cast<float>(effCfgSimHz) * 0.94f) {
-				if (++m_noReplaySimStreak >= 12u) { m_gpuBoundNoReplay = true; m_gpuRecoverStreak = 0u; m_repGpuMs.store(0.0f, std::memory_order_relaxed); }
-			} else { m_noReplaySimStreak = 0u; }
-		} else {
-			const float simBudgetMs = 1000.0f / static_cast<float>(effCfgSimHz);
-			const float rtFrameMs   = m_emaSimExecMs.load(std::memory_order_relaxed) + m_localEmaPresMs;
-			const bool  rtHeadroom  = (rtFrameMs > 0.0f && rtFrameMs < simBudgetMs * 0.78f);
-			const bool  gpuFast     = rtHeadroom && (m_lastGpuMs > 0.0f && m_lastGpuMs < simBudgetMs * 0.78f);
-			const bool  fpsUp       = (curFps >= static_cast<float>(effCfgSimHz) * 0.98f) && (rtFrameMs <= 0.0f || rtFrameMs < simBudgetMs * 0.88f);
-			if (gpuFast || fpsUp) {
-				if (++m_gpuRecoverStreak >= 12u) { m_gpuBoundNoReplay = false; m_noReplaySimStreak = 0u; m_gpuRecoverStreak = 0u; }
-			} else { m_gpuRecoverStreak = 0u; }
-		}
-		return m_gpuBoundNoReplay;
+		bool justEntered = false;
+		const bool active = m_gpuBoundState.Update(
+			effCfgSimHz, cap, curFps, m_replayExecForSim,
+			m_emaSimExecMs.load(std::memory_order_relaxed), m_localEmaPresMs, m_lastGpuMs, justEntered);
+		if (justEntered) m_repGpuMs.store(0.0f, std::memory_order_relaxed);
+		return active;
 	}
 	float                     m_localEmaPresMs    = 0.0f;
+	float                     m_localEmaPaceWaitMs = 0.0f;
+	int64_t                   m_framePaceWaitQpc  = 0LL;
+	VsyncLockRecoveryState    m_vsyncRecover{};
+	std::atomic<uint8_t>      m_vsyncRecoverReq{0u};
+	std::atomic<bool>         m_vsyncResetReq{false};
 	float                     m_localEmaSimLeadMs = 1.0f;
 	uint32_t                  m_emaFlushCounter   = 0;
 	std::atomic<float>        m_measuredRenderFps{0.0f};

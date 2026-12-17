@@ -28,59 +28,17 @@ uint32_t D3D11Presenter::ComputeGpuPaceDepth(uint32_t cap, float fps) const
 {
 	// Pace Replay off Replay GPU time (rGpu), not max(rGpu, SimGpu): a 1.6 ms Sim frame (Hi-Z + CS pack)
 	// runs 10x less often than 0.7 ms Replay frames and must NOT crush Replay into 1-in-flight lockstep!
-	const float rGpu = m_gpuBoundNoReplay ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
+	const float rGpu = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
 	const bool hasCef = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
-	const bool directBb = m_exec.LastSimDirectBb();
-	uint32_t maxAllowed = 4u;
-	if (cap > 0u && cap < 120u) maxAllowed = 1u;
-	else if (cap > 0u && cap < 500u) maxAllowed = 2u;
-	else if (cap > 0u && cap < 2000u) maxAllowed = 3u;
-	if (IsVirtualGpu() && maxAllowed > 3u) maxAllowed = 3u;
-	if (hasCef && maxAllowed > (directBb ? 3u : 2u)) maxAllowed = directBb ? 3u : 2u;
-
-	const bool wsdCool = (m_wsdCooldownFrames > 0u);
-	if (wsdCool) --m_wsdCooldownFrames;
-	if (m_paceDepthState == 0u) {
-		uint32_t init = 1u;
-		if (effGpu < 0.65f && (fps <= 0.0f || fps >= 1800.0f)) init = 4u;
-		else if (effGpu < 1.50f && (fps <= 0.0f || fps >= 500.0f)) init = 3u;
-		else if (effGpu < 12.0f) init = 2u;
-		if (hasCef) {
-			const uint32_t cefCap = wsdCool ? 1u : ((effGpu > 0.0f && effGpu < 0.70f) ? 3u : ((effGpu > 0.0f && effGpu < 5.00f) ? 2u : 1u));
-			if (init > cefCap) init = cefCap;
-		}
-		m_paceDepthState = (init > maxAllowed) ? maxAllowed : init;
-		m_paceHoldFrames = 0u;
-		return m_paceDepthState;
-	}
-	uint32_t cur = m_paceDepthState;
-	if (cur > maxAllowed) { m_paceDepthState = maxAllowed; m_paceHoldFrames = 0u; return m_paceDepthState; }
-
-	// Dead-band hysteresis + 16-frame hold prevents queue oscillation.
-	// On non-CEF servers keep 2-in-flight up to 10/14ms for weak GPUs; on CEF servers (Amazing/Arizona) keep
-	// 2-in-flight up to 5.0/6.0ms (wsdCool already drops immediately to 1-in-flight on any WSD preemption).
-	uint32_t want = cur;
-	if (cur == 1u) {
-		if (!wsdCool && maxAllowed >= 2u && (hasCef ? (effGpu > 0.0f && effGpu < 4.50f) : (effGpu < 10.0f))) want = 2u;
-	} else if (cur == 2u) {
-		if (wsdCool || (hasCef ? (effGpu <= 0.0f || effGpu > 6.00f) : (effGpu > 14.0f))) want = 1u;
-		else if (maxAllowed >= 3u && (hasCef ? (effGpu > 0.0f && effGpu < 0.65f) : (effGpu < 1.35f && (fps <= 0.0f || fps >= 540.0f)))) want = 3u;
-	} else if (cur == 3u) {
-		if (wsdCool || (hasCef ? (effGpu <= 0.0f || effGpu > 0.80f) : (effGpu > 1.70f || (fps > 0.0f && fps < 450.0f)))) want = 2u;
-		else if (!hasCef && maxAllowed >= 4u && effGpu < 0.58f && (fps <= 0.0f || fps >= 1900.0f)) want = 4u;
-	} else if (wsdCool || effGpu > 0.75f || (fps > 0.0f && fps < 1650.0f)) {
-		want = 3u;
-	}
-	if (want != cur) { if (++m_paceHoldFrames >= 16u) { m_paceDepthState = want; m_paceHoldFrames = 0u; } }
-	else m_paceHoldFrames = 0u;
-	return m_paceDepthState;
+	return GpuPaceDepthPolicy::Step(cap, fps, effGpu, hasCef, m_exec.LastSimDirectBb(), IsVirtualGpu(),
+	                                m_paceDepthState, m_paceHoldFrames, m_wsdCooldownFrames);
 }
 
 void D3D11Presenter::UpdateDynamicMaxFrameLatency(uint32_t cap, float fps)
 {
 	if (!m_dxgiDev) return;
-	const float rGpu = m_gpuBoundNoReplay ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
+	const float rGpu = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
 	const bool hasCef = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
 	const bool directBb = m_exec.LastSimDirectBb();
@@ -88,7 +46,7 @@ void D3D11Presenter::UpdateDynamicMaxFrameLatency(uint32_t cap, float fps)
 	if ((m_replaySlot < 0 && !m_lastCanPinReplay) || IsAppleMetal()) want = 2u;
 	else if (IsVirtualGpu()) want = (cap == 0u || cap > 240u) ? 6u : 2u;
 	else if (directBb && (cap == 0u || cap >= 500u) && effGpu < 1.6f && fps >= 450.0f) want = 8u;
-	else if ((cap == 0u || cap > 240u) && effGpu < (hasCef ? 6.0f : 10.0f)) want = 4u;
+	else if ((cap == 0u || cap > 240u) && effGpu < (hasCef ? GpuPaceDepthPolicy::CefMaxLat4Ms() : 10.0f)) want = 4u;
 	if (hasCef && want > (directBb ? 4u : 3u)) want = directBb ? 4u : 3u;
 	const UINT maxSwap = SwapBufferCount();
 	if (want > maxSwap) want = maxSwap;
@@ -129,7 +87,7 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 
 	LARGE_INTEGER t0{}, now{};
 	QueryPerformanceCounter(&t0);
-	const float rGpu        = m_gpuBoundNoReplay ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
+	const float rGpu        = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu      = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
 	const bool hasCefGpu    = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
 	// 35 ms safety cap on slow/unknown GPUs; on fast discrete GPUs (<4 ms, >=4 swap buffers) bound NEW_SIM wait so
@@ -139,8 +97,11 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 	const int64_t safetyLimit = (m_qpcFreq * safetyMs) / 1000LL;
 	auto recordSpinWait = [&](bool haveNow) {
 		if (!haveNow) QueryPerformanceCounter(&now);
-		if (now.QuadPart > t0.QuadPart)
-			m_localWaitQpcSum += (now.QuadPart - t0.QuadPart);
+		if (now.QuadPart > t0.QuadPart) {
+			const int64_t dq = now.QuadPart - t0.QuadPart;
+			m_localWaitQpcSum += dq;
+			m_framePaceWaitQpc += dq;
+		}
 	};
 	const bool gpuBound     = hasCefGpu || (effGpu <= 0.0f || effGpu >= 1.2f);
 	const int64_t parkAfter = (std::max)(1LL, hasCefGpu ? (m_qpcFreq / 4000LL) : ((m_qpcFreq * 4LL) / 10000LL));
@@ -373,7 +334,9 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct, m_gammaState.MidRed8Relaxed());
 	}
 	const bool hasCefPres = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
-	if (hasCefPres && fromReplay && outPresMs >= 4.0f) {
+	const float rGpuPres = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
+	const float effGpuPres = (rGpuPres > 0.0f) ? rGpuPres : m_lastGpuMs;
+	if (hasCefPres && fromReplay && outPresMs >= GpuPaceDepthPolicy::CefPreemptPresThresholdMs(effGpuPres)) {
 		m_paceDepthState = 1u; m_paceHoldFrames = 0u; m_wsdCooldownFrames = 128u;
 	}
 	(void)paceRecorded;
@@ -489,6 +452,9 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			IssueReportRecordFrameTiming(hs, m_cachedFocused);
 		}
 	}
+	const float framePaceMs = static_cast<float>(static_cast<double>(m_framePaceWaitQpc) * m_qpcToMs);
+	m_framePaceWaitQpc = 0LL;
+	m_localEmaPaceWaitMs = (m_localEmaPaceWaitMs <= 0.0f) ? framePaceMs : (m_localEmaPaceWaitMs * 0.9f + framePaceMs * 0.1f);
 	m_lastPresentQpc = nowQpc;
 	++m_fpsFrames;
 	if (m_fpsWindowQpc == 0) {
@@ -526,8 +492,40 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			m_fps1PctLow  = fps;
 			m_fps01PctLow = fps;
 		}
+		const uint32_t curCap = GetMaxFps();
 		TelemetrySetRenderMetrics(fps, m_fps1PctLow, m_fps01PctLow, frameExecMs, m_lastGpuMs);
-		UpdateDynamicMaxFrameLatency(GetMaxFps(), fps);
+		UpdateDynamicMaxFrameLatency(curCap, fps);
+		if (m_vsyncResetReq.exchange(false, std::memory_order_acq_rel))
+			m_vsyncRecover.ResetOnFocusOrReset();
+		VsyncLockSample vs{};
+		vs.nowMs          = GetTickCount64();
+		vs.monHz          = m_displayRefreshHz;
+		vs.capFps         = curCap;
+		vs.effCfgSimHz    = (g_cfg.cameraInterp || (curCap > 0u && g_cfg.simHz > curCap)) ? g_cfg.simHz : 0u;
+		vs.renderFps      = fps;
+		vs.emaPresMs      = m_localEmaPresMs;
+		vs.emaPaceWaitMs  = m_localEmaPaceWaitMs;
+		vs.lastGpuMs      = m_lastGpuMs;
+		vs.focused        = m_cachedFocused;
+		vs.allowTearing   = g_cfg.allowTearing;
+		vs.swapHasTearing = m_swapChainHasTearing;
+		vs.isUserWindowed = m_userWindowed.load(std::memory_order_relaxed);
+		vs.isVirtualGpu   = IsVirtualGpu();
+		vs.cameraInterp   = g_cfg.cameraInterp;
+		const VsyncRecoverAction vAct = m_vsyncRecover.Evaluate(vs);
+		if (vAct == VsyncRecoverAction::kRefreshSwapChain) {
+			m_vsyncRecoverReq.store(1u, std::memory_order_release);
+			m_fseSyncDue.store(true, std::memory_order_release);
+			LogWarn("D3D11Presenter: sustained %u Hz VSync lock detected (FPS=%.1f Pres=%.1fms PaceWait=%.1fms Gpu=%.1fms fse=%d) -> refreshing swapchain (stage 1)",
+			        m_displayRefreshHz, fps, m_localEmaPresMs, m_localEmaPaceWaitMs, m_lastGpuMs, m_isExclusiveFs.load(std::memory_order_relaxed) ? 1 : 0);
+		} else if (vAct == VsyncRecoverAction::kRecreateSwapChain) {
+			m_vsyncRecoverReq.store(2u, std::memory_order_release);
+			m_fseSyncDue.store(true, std::memory_order_release);
+			LogWarn("D3D11Presenter: sustained %u Hz VSync lock persisted (FPS=%.1f Pres=%.1fms PaceWait=%.1fms Gpu=%.1fms) -> recreating swapchain (stage 2)",
+			        m_displayRefreshHz, fps, m_localEmaPresMs, m_localEmaPaceWaitMs, m_lastGpuMs);
+		} else if (vAct == VsyncRecoverAction::kExhausted) {
+			LogWarn("D3D11Presenter: %u Hz VSync lock persisted after swapchain recovery (likely driver/OS forced VSync) -> halting retries", m_displayRefreshHz);
+		}
 		m_fpsWindowQpc = nowQpc;
 		m_fpsFrames    = 0;
 	}
@@ -818,6 +816,41 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	if (m_needSwapRecreate.exchange(false, std::memory_order_acq_rel)) { if (!RecreateSwapChainMain()) return; forceCheck = true; }
 	if (!m_swapChain) return;
 	const bool focused = IsWindowVisible(m_hwnd) && !IsIconic(m_hwnd) && (GetForegroundWindow() == m_hwnd);
+	if (const uint8_t vReq = m_vsyncRecoverReq.exchange(0u, std::memory_order_acq_rel);
+	    vReq != 0u && focused && g_cfg.allowTearing && !m_userWindowed.load(std::memory_order_acquire)) {
+		if (vReq >= 2u) {
+			if (RecreateSwapChainMain()) forceCheck = true;
+		} else if (m_isExclusiveFs.load(std::memory_order_acquire)) {
+			// Stage 1 in FSE: exit & re-enter exclusive fullscreen + ResizeBuffers to reclaim hardware flip tearing.
+			if (PauseForMainThreadSwapOp()) {
+				m_swapChain->SetFullscreenState(FALSE, nullptr);
+				m_swapChain->ResizeBuffers(SwapBufferCount(), m_swapW, m_swapH, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
+				m_isExclusiveFs.store(false, std::memory_order_release);
+				ResumeFromMainThreadSwapOp();
+				forceCheck = true;
+			}
+		} else {
+			// Stage 1 in Borderless Flip: re-assert exact full-monitor borderless rect + force ResizeBuffers to re-promote DWM Independent Flip.
+			HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+			MONITORINFO mi{ sizeof(mi) };
+			if (hMon && GetMonitorInfoA(hMon, &mi) && (GetWindowLongA(m_hwnd, GWL_STYLE) & WS_CAPTION) == 0) {
+				const int monW = static_cast<int>((std::max)(64L, mi.rcMonitor.right - mi.rcMonitor.left));
+				const int monH = static_cast<int>((std::max)(64L, mi.rcMonitor.bottom - mi.rcMonitor.top));
+				RECT wr{};
+				if (!GetWindowRect(m_hwnd, &wr) || wr.left != mi.rcMonitor.left || wr.top != mi.rcMonitor.top ||
+				    (wr.right - wr.left) != monW || (wr.bottom - wr.top) != monH) {
+					SetWindowPos(m_hwnd, HWND_NOTOPMOST, mi.rcMonitor.left, mi.rcMonitor.top, monW, monH,
+					             SWP_FRAMECHANGED | SWP_NOACTIVATE);
+				}
+			}
+			ResizeSwapChain(m_swapW, m_swapH, true);
+			if (!g_cfg.exclusiveFullscreen || g_cfg.borderless) {
+				m_fseSyncDue.store(false, std::memory_order_release);
+				return;
+			}
+		}
+	}
+	if (!m_swapChain) return;
 	const bool want    = !forceExit && g_cfg.exclusiveFullscreen && !g_cfg.borderless && focused &&
 	                     !m_userWindowed.load(std::memory_order_acquire);
 	const bool curFs0  = m_isExclusiveFs.load(std::memory_order_acquire);

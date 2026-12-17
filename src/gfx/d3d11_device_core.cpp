@@ -583,9 +583,9 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 
 	RECT cr{};
 	if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
-		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom));
+		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), true);
 	else
-		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight);
+		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, true);
 
 	// D3D9 Reset resets all device state to spec defaults; sync both CPU shadow and RenderThread executor.
 	for (int i = 0; i < 8; ++i) m_tex[i] = nullptr;
@@ -977,7 +977,8 @@ void ProxyD3D11Device9::OnWindowRestored()
 			}
 		}
 		m_presenter.NotifyRestored();
-		if (m_presenter.IsHybridGpu() && m_presenter.SwapWidth() >= 64u && m_presenter.SwapHeight() >= 64u)
+		if (!m_presenter.IsUserWindowed() && m_presenter.SwapWidth() >= 64u && m_presenter.SwapHeight() >= 64u &&
+		    (m_presenter.IsHybridGpu() || (g_cfg.allowTearing && m_presenter.HasTearingSwapChain())))
 			m_presenter.ResizeSwapChain(m_presenter.SwapWidth(), m_presenter.SwapHeight(), true);
 	}
 	m_presenter.SetGammaRamp(m_gamma);
