@@ -71,10 +71,6 @@ jobs:
             "This is an **Immutable Release**: binary and tag cannot be modified or swapped after publishing."
             ""
           )
-          if (Test-Path "RELEASE_CHANGELOG.md") {
-            $notes += (Get-Content -Path "RELEASE_CHANGELOG.md" -Encoding UTF8)
-            $notes += ""
-          }
           $notes += @(
             "### Download"
             "- **``$asiName``**"
@@ -89,7 +85,7 @@ jobs:
             "gh attestation verify `"$asiName`" --owner ${{ github.repository_owner }}"
             '```'
             ""
-            "Telegram: https://t.me/softik_inquisitor | YouTube: https://www.youtube.com/@softikq | Discord: https://discord.gg/jhhMMRGEu"
+            "Telegram: https://t.me/softik_inquisitor | YouTube: https://www.youtube.com/@softikq | Discord: https://discord.gg/a9tQ66UfpX"
           )
           $notes | Set-Content -Path "$dir\RELEASE_NOTES.md" -Encoding UTF8
 

@@ -1,0 +1,102 @@
+# Copyright (c) 2026 Softik Inquisitor (@softik_inquisitor) - All Rights Reserved. Proprietary (see LICENSE).
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Check src/ file size limit (<= 1500 LOC)
+        shell: pwsh
+        run: |
+          $limit = 1500
+          $over = @()
+          Get-ChildItem -Path "src" -Recurse -File | ForEach-Object {
+            $lines = (Get-Content -Path $_.FullName).Count
+            if ($lines -gt $limit) {
+              $over += "$($_.FullName): $lines lines (limit $limit)"
+            }
+          }
+          if ($over.Count -gt 0) {
+            Write-Error ("Files exceeding $limit LOC:`n" + ($over -join "`n"))
+            exit 1
+          }
+          Write-Host "OK: all files in src/ are <= $limit LOC."
+
+      - name: Build ASI (MSVC x86 /W4 /WX)
+        shell: cmd
+        run: |
+          call build.bat || exit /b 1
+
+      - name: Build & run unit tests
+        shell: cmd
+        run: |
+          setlocal enabledelayedexpansion
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
+          if not exist build\tests mkdir build\tests
+          set "RAN=0"
+          for %%f in (tests\*.cpp) do (
+            echo [TEST] Building %%f ...
+            cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /DNOMINMAX /Isrc "%%f" /Fo:build\tests\ /Fe:"build\tests\%%~nf.exe" || exit /b 1
+            echo [TEST] Running %%~nf.exe ...
+            "build\tests\%%~nf.exe" || exit /b 1
+            echo [TEST] PASS: %%~nf
+            set /a RAN+=1
+          )
+          echo OK: ran !RAN! unit test suite(s).
+
+      - name: Stage dev build artifact & SHA-256
+        shell: pwsh
+        run: |
+          $dir = "dist"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+          $asiName = "ModernCore(tg @softik_inquisitor).asi"
+          Copy-Item -Force "build\ModernCore.asi" "$dir\$asiName"
+
+          $sha256 = (Get-FileHash "$dir\$asiName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha256  $asiName" | Set-Content -Path "$dir\SHA256SUMS.txt" -Encoding ASCII
+
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          @(
+            "ModernCore dev build (unreleased)"
+            "Commit: ${{ github.sha }}"
+            "Ref:    ${{ github.ref }}"
+            "SHA256: $sha256"
+          ) | Set-Content -Path "$dir\BUILD_INFO.txt" -Encoding ASCII
+
+          @(
+            "### ModernCore Dev Build (``$shortSha``)"
+            ""
+            "- **File:** ``$asiName``"
+            "- **Commit:** ``${{ github.sha }}``"
+            "- **SHA-256:** ``$sha256``"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
+
+      - name: Upload dev build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModernCore-dev
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error

@@ -83,8 +83,9 @@ GTA: San Andreas вышла в 2004 году, работает в одном п�
 
 ## Установка и управление
 
-1. Скачай официальный **`ModernCore(tg @softik_inquisitor).asi`** из GitHub Releases и закинь в папку с GTA:SA 1.0 US / SA-MP (рядом с `gta_sa.exe`).
+1. Скачай официальный **`ModernCore(tg @softik_inquisitor).asi`** из [GitHub Releases](https://github.com/xKumorio/ModernCore/releases) и закинь в папку с GTA:SA 1.0 US / SA-MP (рядом с `gta_sa.exe`).
    Все официальные релизы собираются автоматически на **GitHub Actions** прямо из этого кода с включённым **Immutable Releases**, **SHA-256** и криптографической подписью **SLSA build provenance** (после публикации бинарник невозможно подменить, а происхождение проверяется через `gh attestation verify`).
+   - **Последний dev-билд (unreleased, с последнего коммита в `main`):** [Прямое скачивание (`ModernCore-dev.zip`)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip) или в [GitHub Actions CI](https://github.com/xKumorio/ModernCore/actions/workflows/ci.yml).
 2. Запусти игру. В папке создаются только два файла: `ModernCore.ini` и `ModernCore.log`.
 3. Нажми **`F12`** в игре для открытия меню настроек.
 

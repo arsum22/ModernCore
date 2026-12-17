@@ -83,8 +83,9 @@ Works like Minecraft or CS2:
 
 ## Install & Usage
 
-1. Download the official **`ModernCore(tg @softik_inquisitor).asi`** from GitHub Releases and put it into your GTA:SA 1.0 US / SA-MP folder (next to `gta_sa.exe`).
+1. Download the official **`ModernCore(tg @softik_inquisitor).asi`** from [GitHub Releases](https://github.com/xKumorio/ModernCore/releases) and put it into your GTA:SA 1.0 US / SA-MP folder (next to `gta_sa.exe`).
    All official releases are built automatically on **GitHub Actions** directly from this repository with **Immutable Releases**, **SHA-256 checksums**, and **SLSA build provenance attestations** (binaries can never be swapped after publishing and can be verified with `gh attestation verify`).
+   - **Latest dev build (unreleased, from latest `main` commit):** [Direct download (`ModernCore-dev.zip`)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip) or via [GitHub Actions CI](https://github.com/xKumorio/ModernCore/actions/workflows/ci.yml).
 2. Launch the game. It only creates `ModernCore.ini` and `ModernCore.log` in the game folder.
 3. Press **`F12`** in-game to open the settings overlay.
 
