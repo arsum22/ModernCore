@@ -64,6 +64,14 @@ void RetainedGpuRenderer::ShutdownMotionResources()
 	m_motionCpuCache.clear();
 }
 
+void RetainedGpuRenderer::ResetMotionDeltas()
+{
+	GpuMotionDelta ident{};
+	ident.backQuat[3] = 1.0f;
+	m_motionCpuBase.assign(1u, ident);
+	m_motionCpuCache.assign(1u, ident);
+}
+
 void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *deltas, uint32_t count)
 {
 	if (!m_ctx || !deltas || count == 0) return;

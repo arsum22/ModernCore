@@ -432,6 +432,7 @@ void RetainedGpuRenderer::BeginFrame(uint32_t frameSeq, bool isReplay, float sub
 	if (!isReplay) {
 		++m_cullFrameCnt;
 		m_ringIdx = (m_ringIdx + 1u) % m_ringCount;
+		ResetMotionDeltas();
 		if (!m_deferredEvicts.empty()) { for (uint64_t k : m_deferredEvicts) m_texPool.Evict(k); m_deferredEvicts.clear(); }
 		if (m_deferredTrim) { m_texPool.TrimUnused(); m_deferredTrim = false; }
 		m_texPool.BeginFrame();

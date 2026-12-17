@@ -907,6 +907,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		}
 		case CmdOp::World2DAnchors: break;
 		case CmdOp::SetPassthroughMotion:
+			flushSimDynPrimBatch();
 			++m_nonRhwStateEpoch; m_dirtyFlags |= 0x0002u;
 			ExecuteRetainedOp(hdr->op, pay, buf, isReplay, skipOffscreen, dumping, liveViewOverride, cmdOff);
 			break;

@@ -51,18 +51,20 @@ inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc,
 	if (nextSimAt < nowQpc)
 		nextSimAt = nowQpc;
 
-	int64_t subReserve = gridInterval / 2LL;
-	if (emaSubDurQpc > 0) {
-		const int64_t durGuard = (std::min)(emaSubDurQpc + renderHeadroom, renderInterval);
-		if (durGuard > subReserve)
-			subReserve = durGuard;
-	}
+	int64_t subReserve = (std::min)(gridInterval / 2LL, renderInterval / 4LL);
+	if (emaSubDurQpc > 0)
+		subReserve = (std::min)(emaSubDurQpc + renderHeadroom, renderInterval);
 
 	SubtickStepDecision d{};
-	d.dueForRender  = (nextSimAt + subReserve >= nextRenderQpc) || (simTicksSinceRender >= maxSubticks);
-	d.waitTargetQpc = nextSimAt;
-	if (d.dueForRender && nextRenderQpc > d.waitTargetQpc)
-		d.waitTargetQpc = nextRenderQpc;
+	d.dueForRender = (nextSimAt + subReserve >= nextRenderQpc) || (simTicksSinceRender >= maxSubticks);
+	if (d.dueForRender) {
+		int64_t minRenderAt = nowQpc;
+		if (lastTimerQpc > 0 && minRenderAt < lastTimerQpc + minSafeTicks)
+			minRenderAt = lastTimerQpc + minSafeTicks;
+		d.waitTargetQpc = (nextRenderQpc > minRenderAt) ? nextRenderQpc : minRenderAt;
+	} else {
+		d.waitTargetQpc = nextSimAt;
+	}
 	return d;
 }
 
@@ -100,10 +102,13 @@ inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 	if (!heavySubTick && modePedTick && lastFullIdleDurQpc > renderInterval &&
 	    (targetSimHz > renderSubmitHz || lastFullIdleDurQpc >= (renderInterval * 3LL) / 2LL)) {
 		const int64_t cpuCapWin = (qpcFreq * ((targetSimHz > 100u) ? 12LL : 22LL)) / 1000LL;
-		const int64_t wantWin = (lastFullIdleDurQpc < renderInterval * 2LL)
-			? (std::min)(renderInterval / 2LL, (std::max)(simInterval + minSafeTicks + renderHeadroom, emaSubDurQpc + renderHeadroom))
-			: ((renderInterval >= cpuCapWin) ? renderInterval
-				: (std::min)(cpuCapWin, (std::max)(renderInterval, simInterval * 3LL + minSafeTicks + renderHeadroom)));
+		const int64_t oneSubWin = minSafeTicks + ((emaSubDurQpc > 0) ? emaSubDurQpc : (simInterval / 4LL)) + renderHeadroom * 2LL;
+		const int64_t wantWin = (targetSimHz <= renderSubmitHz)
+			? (std::min)(renderInterval, oneSubWin)
+			: ((lastFullIdleDurQpc < renderInterval * 2LL)
+				? (std::min)(renderInterval / 2LL, (std::max)(simInterval + minSafeTicks + renderHeadroom, emaSubDurQpc + renderHeadroom))
+				: ((renderInterval >= cpuCapWin) ? renderInterval
+					: (std::min)(cpuCapWin, (std::max)(renderInterval, simInterval * 3LL + minSafeTicks + renderHeadroom))));
 		nextRenderQpc = tEnd + wantWin;
 		nextSimQpc    = tEnd + minSafeTicks;
 	} else if (heavySubTick) {

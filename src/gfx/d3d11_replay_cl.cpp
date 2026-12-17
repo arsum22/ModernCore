@@ -96,8 +96,10 @@ D3DMATRIX D3D11Executor::ApplyMotionToWorldMat(const D3DMATRIX &w, const GpuMoti
 void D3D11Executor::InitReplayCl()
 {
 	if (!m_dev) return;
-	for (uint32_t i = 0; i < 128u; ++i)
+	for (uint32_t i = 0; i < kInitVsFrameSlots; ++i)
 		m_cbVsFrameSlots[i] = CreateDynCbCl(m_dev, 1024u);
+	m_clVsFrameSlots.reserve(kInitVsFrameSlots);
+	m_repVsFrameSlots.reserve(kInitVsFrameSlots);
 	for (uint32_t i = 0; i < 256u; ++i)
 		m_cbPassMotionSlots[i] = CreateDynCbCl(m_dev, 256u);
 	m_cbCfFold      = CreateDynCbCl(m_dev, 32u);
@@ -155,7 +157,9 @@ void D3D11Executor::ShutdownReplayCl()
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
 	rel(m_defCtx1);
 	rel(m_defCtx);
-	for (uint32_t i = 0; i < 128u; ++i) rel(m_cbVsFrameSlots[i]);
+	for (uint32_t i = 0; i < kMaxVsFrameSlots; ++i) rel(m_cbVsFrameSlots[i]);
+	m_clVsFrameSlots.clear();
+	m_repVsFrameSlots.clear();
 	for (uint32_t i = 0; i < 1024u; ++i) rel(m_cbPassMotionSlots[i]);
 	for (uint32_t i = 0; i < kMaxClReprojCams; ++i) rel(m_cbVsReprojClSlots[i]);
 	rel(m_cbVsTexIdent); rel(m_cbVsReprojLive); rel(m_cbVsReprojIdent);
@@ -510,10 +514,16 @@ ID3D11Buffer *D3D11Executor::ResolveReplayClVsFrameSlot(bool isRhw, bool useLive
 		}
 		return m_cbVsFrameSlots[i];
 	}
-	if (m_clVsFrameSlotCount >= 128u || !m_cbVsFrameSlots[m_clVsFrameSlotCount]) {
+	if (m_clVsFrameSlotCount >= kMaxVsFrameSlots) {
+		AbortReplayCl("vsFrameSlots"); return nullptr;
+	}
+	if (!m_cbVsFrameSlots[m_clVsFrameSlotCount])
+		m_cbVsFrameSlots[m_clVsFrameSlotCount] = CreateDynCbCl(m_dev, 1024u);
+	if (!m_cbVsFrameSlots[m_clVsFrameSlotCount]) {
 		AbortReplayCl("vsFrameSlots"); return nullptr;
 	}
 	const uint32_t idx = m_clVsFrameSlotCount++;
+	if (idx >= m_clVsFrameSlots.size()) m_clVsFrameSlots.resize(idx + 1u);
 	auto &s = m_clVsFrameSlots[idx];
 	s = VsFrameSlotDesc{};
 	s.isRhw = isRhw; s.useLiveView = useLiveView; s.radarActive = wantRadar; s.vp = m_vp;
@@ -556,7 +566,7 @@ ID3D11Buffer *D3D11Executor::ResolveReplayVsFrameSlot(bool isRhw, bool useLiveVi
 		hashBytes(m_lightEn, sizeof(m_lightEn));
 		for (int l = 0; l < 8; ++l) if (m_lightEn[l]) hashBytes(&m_lights[l], sizeof(D3DLIGHT9));
 	}
-	uint32_t idx = 128u;
+	uint32_t idx = kMaxVsFrameSlots;
 	for (uint32_t i = 0; i < m_repVsFrameSlotCount; ++i) {
 		const auto &s = m_repVsFrameSlots[i];
 		if (s.keyHash != h || s.isRhw != isRhw) continue;
@@ -585,9 +595,13 @@ ID3D11Buffer *D3D11Executor::ResolveReplayVsFrameSlot(bool isRhw, bool useLiveVi
 	float curAim[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 	if (!isRhw) mc::input::Camera1000Hz::Instance().ReadRtLocalAim(curAim);
 	bool needUpload = false;
-	if (idx == 128u) {
-		if (m_repVsFrameSlotCount >= 128u || !m_cbVsFrameSlots[m_repVsFrameSlotCount]) return nullptr;
+	if (idx == kMaxVsFrameSlots) {
+		if (m_repVsFrameSlotCount >= kMaxVsFrameSlots) return nullptr;
+		if (!m_cbVsFrameSlots[m_repVsFrameSlotCount])
+			m_cbVsFrameSlots[m_repVsFrameSlotCount] = CreateDynCbCl(m_dev, 1024u);
+		if (!m_cbVsFrameSlots[m_repVsFrameSlotCount]) return nullptr;
 		idx = m_repVsFrameSlotCount++;
+		if (idx >= m_repVsFrameSlots.size()) m_repVsFrameSlots.resize(idx + 1u);
 		auto &s = m_repVsFrameSlots[idx];
 		s = VsFrameSlotDesc{};
 		s.keyHash = h; s.isRhw = isRhw; s.useLiveView = useLiveView; s.radarActive = wantRadar; s.vp = m_vp;

@@ -480,6 +480,7 @@ public:
 	void InvalidateReplayCl();
 	void ClearBoundTargets();
 	void ResetOnDeviceReset();
+	void MarkBindCacheDirty() { m_needBindReset = true; }
 	void SetAnisoTier(uint8_t tier);
 	void UpdateAdaptiveAniso(float gpuMs);
 	void UpdateGammaLut(const D3DGAMMARAMP &ramp);
@@ -623,8 +624,10 @@ private:
 	LUID                  m_adapterLuid{};
 	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u;
 
+	static constexpr uint32_t kInitVsFrameSlots = 128u;
+	static constexpr uint32_t kMaxVsFrameSlots  = 512u;
 	ID3D11Buffer             *m_cbVsFrame      = nullptr;
-	ID3D11Buffer             *m_cbVsFrameSlots[128] = {};
+	ID3D11Buffer             *m_cbVsFrameSlots[kMaxVsFrameSlots] = {};
 	ID3D11Buffer             *m_cbVsDraw       = nullptr;
 	ID3D11Buffer             *m_cbPassMotionSlots[1024] = {};
 	ID3D11Buffer             *m_cbVsTex        = nullptr;
@@ -970,10 +973,10 @@ private:
 	uint32_t                  m_replayClDrawCalls = 0u, m_replayClHudSaved = 0u;
 	ID3D11RenderTargetView   *m_replayClRtv = nullptr;
 	bool                      m_replayClDirectBb = false, m_replayClUsedMsaa2d = false, m_replayClOverwritesMain = true, m_replayClReusesOffRt = false, m_replayClBindsMain = false, m_curRtIsMsaa = false;
-	VsFrameSlotDesc           m_clVsFrameSlots[128]{};
-	uint32_t                  m_clVsFrameSlotCount = 0u, m_clPassMotionSlotCount = 0u;
-	PassMotionSlotDesc        m_clPassMotionSlots[1024]{};
-	VsFrameSlotDesc           m_repVsFrameSlots[128]{};
+	std::vector<VsFrameSlotDesc> m_clVsFrameSlots;
+	uint32_t                     m_clVsFrameSlotCount = 0u, m_clPassMotionSlotCount = 0u;
+	PassMotionSlotDesc           m_clPassMotionSlots[1024]{};
+	std::vector<VsFrameSlotDesc> m_repVsFrameSlots;
 	uint32_t                  m_repVsFrameSlotCount = 0u, m_repVsFrameSeq = 0u, m_repFrameGen = 0u, m_lastRepVsFrameGen = 0u;
 	ID3D11Buffer             *m_lastRepVsFrameCb = nullptr;
 	bool                      m_lastRepVsFrameIsRhw = false, m_lastRepVsFrameUseLive = false, m_lastRepVsFrameRadar = false, m_lastRepVsFrameValid = false, m_cachedSimCamValid = false;

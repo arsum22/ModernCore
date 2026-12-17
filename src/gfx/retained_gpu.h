@@ -244,6 +244,7 @@ public:
 	void UploadSkinnedVerts(uint32_t baseVert, const CanonicalSkinnedVertex *verts, uint32_t vertCount);
 	void UploadSkinnedIndices(uint32_t startIdx, const uint32_t *indices, uint32_t indexCount);
 	void UploadMotionDeltas(const GpuMotionDelta *deltas, uint32_t count);
+	void ResetMotionDeltas();
 	void ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctxOverride = nullptr, uint32_t frameSeqOverride = 0u);
 	bool GetMotionDelta(uint32_t motionId, GpuMotionDelta &out) const;
 	ID3D11ShaderResourceView *MotionDeltaSrv() const { return m_motionSrv[m_ringIdx]; }

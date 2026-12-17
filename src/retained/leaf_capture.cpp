@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "leaf_capture.h"
+#include "capture_policy.h"
 #include "car_envmap.h"
 #include "geometry_cache.h"
 #include "im3d_capture.h"
@@ -254,7 +255,7 @@ mc::gfx::D11Texture9 *ExtractProxyTexture(const rw::RwTexture *rwTex, bool &outH
 bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isDnPipe, bool isBuildingPipe,
                               bool isCarPipe = false, bool isMatFxPipe = false, const CachedGeometry *preCg = nullptr)
 {
-	if (!g_dev || !g_geomCache || !g_cfg.retainedStatic || SentinelLevel() < DegradeLevel::kL3CoupledRetained) return false;
+	if (!g_dev || !g_geomCache || !ShouldCaptureBuildingStatic(g_cfg.retainedStatic, SentinelLevel())) return false;
 	if (!atomic || !atomic->geometry || !atomic->object.object.parent ||
 	    !g_dev->IsRenderingToMainTarget() || g_dev->HasCustomShadersBound()) return false;
 	if (g_pendingCount == 0u) FlushIm3DBatch();
@@ -728,8 +729,8 @@ void *__cdecl hkRpClumpRender(void *clump)
 
 bool TryCaptureSkinnedSeh(rw::RpAtomic *atomic)
 {
-	if (!g_dev || !g_skinBatch || !g_cfg.retainedDynamic || !atomic ||
-	    SentinelLevel() < DegradeLevel::kL3CoupledRetained || !g_dev->IsRenderingToMainTarget())
+	if (!g_dev || !g_skinBatch || !ShouldCaptureSkinnedPed(g_cfg.retainedDynamic, SentinelLevel()) || !atomic ||
+	    !g_dev->IsRenderingToMainTarget())
 		return false;
 	__try {
 		if (!atomic->geometry) return false;
@@ -752,8 +753,9 @@ bool TryCaptureSkinnedSeh(rw::RpAtomic *atomic)
 
 int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodeParam *params)
 {
-	// Early-intercept rigid Retained atomics ONLY when all pipeline callbacks are vanilla & no custom shaders are bound.
-	if (self && params && params->dataParam && g_dev && g_cfg.retainedStatic &&
+	// Early-intercept rigid Retained atomics when RetainedStatic=1; when RetainedStatic=0,
+	// still wrap external (non-vanilla) rcb pipelines with ScopedPassthroughMotion at SimHz > 1:1.
+	if (self && params && params->dataParam && g_dev &&
 	    SentinelLevel() >= DegradeLevel::kL3CoupledRetained && g_dev->IsRenderingToMainTarget()) {
 		const auto *privData = *reinterpret_cast<const uint8_t *const *>(reinterpret_cast<const uint8_t *>(self) + 0x14);
 		if (privData) {
@@ -764,6 +766,18 @@ int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodePar
 			const uintptr_t lcb  = *reinterpret_cast<const uintptr_t *>(privData + 0x08);
 			const uintptr_t rcb  = *reinterpret_cast<const uintptr_t *>(privData + 0x0C);
 			const bool isCarPid = atomic && atomic->pipeline && atomic->pipeline->pluginId == rw::kCustomCarEnvMapPipeId;
+			if (!g_cfg.retainedStatic) {
+				const bool hasHookedLeaf = (rcb == gta::kBuildingDnRenderCB && g_origBuildingDnCb) ||
+				                           (rcb == gta::kBuildingRenderCB && g_origBuildingCb) ||
+				                           (rcb == gta::kCarEnvMapRenderCB && g_origCarEnvMapCb) ||
+				                           (rcb == gta::kMatFxRenderCB && g_origMatFxCb) ||
+				                           (rcb == gta::kDefaultRenderCB && g_origDefaultCb);
+				if (hasHookedLeaf || !IsSubTickInterpActive())
+					return g_origAllInOneNode(self, params);
+				ScopedPassthroughMotion pm;
+				if (isCarPid || ShouldTrackBuildingPassthroughSeh(atomic)) pm.TrackAtomicIf(atomic, !isCarPid);
+				return g_origAllInOneNode(self, params);
+			}
 			bool matched = false, isDn = false, isBld = false, isCar = false, isMfx = false;
 			// Once repEntry is instanced, RxD3D9AllInOneNode never invokes icb again - so an external icb
 			// (e.g. Arizona core.asi+0x72DB0) with vanilla ricb/lcb/rcb is 100% safe for RetainedGpu after 1st draw.
@@ -818,7 +832,16 @@ int32_t __cdecl hkSkinD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNod
 	auto *atomic = (params && params->dataParam) ? static_cast<rw::RpAtomic *>(params->dataParam) : nullptr;
 	if (atomic && TryCaptureSkinnedSeh(atomic)) return 1;
 	FlushLeafCaptureBatch(); ScopedPassthroughMotion pm;
-	if (atomic) pm.TrackAtomicIf(atomic, false);
+	if (atomic) {
+		pm.TrackAtomicIf(atomic, false);
+		float sph[4];
+		if (pm.mid != 0u && g_dev && IsSubTickInterpActive() && g_dev->IsRenderingToMainTarget() &&
+		    ComputeAtomicWorldSphereSeh(atomic, pm.pad, sph)) {
+			RecordRenderedPedMotion(sph, pm.mid);
+			const float headPos[3] = { sph[0], sph[1], sph[2] };
+			World2DAnchorCollector::Instance().RecordPedAnchor(headPos, 0.95f, pm.mid);
+		}
+	}
 	return g_origSkinNode(self, params);
 }
 
@@ -859,7 +882,7 @@ void ReadLiveRwEnvLights(mc::gfx::RetainedFrameEnv &env)
 
 } // namespace
 
-bool IsBuildingDnRetainedActive() { return g_installed && g_origBuildingDnCb != nullptr; }
+bool IsBuildingDnRetainedActive() { return g_installed && g_cfg.retainedStatic && g_origBuildingDnCb != nullptr; }
 
 void FlushLeafCaptureRigidAndSkinned()
 {
@@ -937,8 +960,7 @@ void OnRetainedDeviceReset()
 
 bool InstallLeafCapture(mc::gfx::ProxyD3D11Device9 *dev)
 {
-	if (g_installed || !dev || !dev->IsRetainedReady() || !g_cfg.retainedStatic ||
-	    SentinelLevel() < DegradeLevel::kL3CoupledRetained || !IsGta10US()) {
+	if (g_installed || !dev || !ShouldInstallLeafCaptureHooks(dev->IsRetainedReady(), SentinelLevel(), IsGta10US())) {
 		return false;
 	}
 
@@ -961,11 +983,11 @@ bool InstallLeafCapture(mc::gfx::ProxyD3D11Device9 *dev)
 	const bool okDest     = PatchTrampoline(gta::kRpGeometryDestroy, 5, kExpectGeomDest, reinterpret_cast<void *>(&hkRpGeometryDestroy), reinterpret_cast<void **>(&g_origGeomDestroy));
 	const bool okDn       = PatchTrampoline(gta::kBuildingDnRenderCB, 6, kExpectBuildingCb, reinterpret_cast<void *>(&hkBuildingDnRenderCB), reinterpret_cast<void **>(&g_origBuildingDnCb));
 	const bool okBld      = PatchTrampoline(gta::kBuildingRenderCB, 6, kExpectBuildingCb, reinterpret_cast<void *>(&hkBuildingRenderCB), reinterpret_cast<void **>(&g_origBuildingCb));
-	const bool okCar      = g_cfg.retainedDynamic && PatchTrampoline(gta::kCarEnvMapRenderCB, 9, kExpectCarCb, reinterpret_cast<void *>(&hkCarEnvMapRenderCB), reinterpret_cast<void **>(&g_origCarEnvMapCb));
+	const bool okCar      = PatchTrampoline(gta::kCarEnvMapRenderCB, 9, kExpectCarCb, reinterpret_cast<void *>(&hkCarEnvMapRenderCB), reinterpret_cast<void **>(&g_origCarEnvMapCb));
 	const bool okMatFx    = PatchTrampoline(gta::kMatFxRenderCB, 8, kExpectMatFxCb, reinterpret_cast<void *>(&hkMatFxRenderCB), reinterpret_cast<void **>(&g_origMatFxCb));
 	const bool okDef      = PatchTrampoline(gta::kDefaultRenderCB, 5, kExpectDefaultCb, reinterpret_cast<void *>(&hkDefaultRenderCB), reinterpret_cast<void **>(&g_origDefaultCb));
 	const bool okAllInOne = PatchTrampoline(gta::kD3D9AtomicAllInOne, 7, kExpectAllInOne, reinterpret_cast<void *>(&hkD3D9AtomicAllInOneNode), reinterpret_cast<void **>(&g_origAllInOneNode));
-	const bool okSkin     = g_cfg.retainedDynamic && PatchTrampoline(gta::kSkinD3D9AtomicAllInOne, 7, kExpectSkinNode, reinterpret_cast<void *>(&hkSkinD3D9AtomicAllInOneNode), reinterpret_cast<void **>(&g_origSkinNode));
+	const bool okSkin     = PatchTrampoline(gta::kSkinD3D9AtomicAllInOne, 7, kExpectSkinNode, reinterpret_cast<void *>(&hkSkinD3D9AtomicAllInOneNode), reinterpret_cast<void **>(&g_origSkinNode));
 	const bool okClump    = PatchTrampoline(gta::kRpClumpRender, 7, kExpectClumpRnd, reinterpret_cast<void *>(&hkRpClumpRender), reinterpret_cast<void **>(&g_origClumpRender));
 	const bool okVeh      = PatchTrampoline(gta::kCVehicleRender, 9, kExpectVehRnd, reinterpret_cast<void *>(&hkCVehicleRender), reinterpret_cast<void **>(&g_origVehicleRender));
 	const bool okIm3D     = InstallIm3DCapture(dev);

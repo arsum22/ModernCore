@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "im3d_capture.h"
+#include "capture_policy.h"
 #include "im3d_shadow_motion.h"
 #include "leaf_capture.h"
 #include "motion_tracker.h"
@@ -137,9 +138,18 @@ bool      g_corValid  = false, g_corRawValid = false;
 void __fastcall hkVehDoHeadLightBeam(void *veh, void *edx, int dummy, void *mat, uint8_t isRight)
 {
 	const uint32_t prev = g_activeIm3DMotionId;
-	if (veh && g_dev && IsSubTickInterpActive())
-		g_activeIm3DMotionId = MotionTracker::Instance().TrackEntity(veh, g_dev->CurrentFrameId());
+	uint32_t prevPass = 0u;
+	bool pushedPass = false;
+	if (veh && g_dev && IsSubTickInterpActive()) {
+		const uint32_t mid = MotionTracker::Instance().TrackEntity(veh, g_dev->CurrentFrameId());
+		g_activeIm3DMotionId = mid;
+		if (mid != 0u && !g_cfg.retainedIm3D && g_dev->IsRenderingToMainTarget()) {
+			prevPass = g_dev->PushPassthroughMotionId(mid);
+			pushedPass = true;
+		}
+	}
 	g_origVehHeadBeam(veh, edx, dummy, mat, isRight);
+	if (pushedPass && g_dev) g_dev->PopPassthroughMotionId(prevPass);
 	g_activeIm3DMotionId = prev;
 }
 
@@ -451,7 +461,7 @@ bool FallbackToOrigIm3D()
 
 void *__cdecl hkRwIm3DTransform(rw::RwIm3DVertex *verts, uint32_t numVerts, rw::RwMatrix *ltm, uint32_t flags)
 {
-	if (!g_dev || !g_cfg.retainedIm3D || SentinelLevel() < DegradeLevel::kL3CoupledRetained ||
+	if (!g_dev || !ShouldCaptureIm3D(g_cfg.retainedIm3D, SentinelLevel()) ||
 	    !verts || numVerts == 0 || numVerts > 65536u ||
 	    g_dev->HasCustomShadersBound() || !g_dev->IsRenderingToMainTarget()) {
 		FlushLeafCaptureBatch();
@@ -737,8 +747,7 @@ void ResetIm3DCapture()
 
 bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 {
-	if (g_installed || !dev || !g_cfg.retainedIm3D || !IsGta10US() ||
-	    SentinelLevel() < DegradeLevel::kL3CoupledRetained) {
+	if (g_installed || !dev || !ShouldInstallIm3DHooks(IsGta10US(), SentinelLevel())) {
 		return false;
 	}
 	g_dev = dev;

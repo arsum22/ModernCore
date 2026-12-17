@@ -629,8 +629,10 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 		if (!copied)
 			m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, gammaActive, false);
 	}
-	if (m_overlayFn && (UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud()))
+	if (m_overlayFn && (UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud())) {
 		m_overlayFn(m_dev, m_ctx, m_bbRtv, m_swapW, m_swapH);
+		m_exec.MarkBindCacheDirty();
+	}
 	if (m_cursorVis.load(std::memory_order_acquire)) {
 		// In windowed/borderless Flip-Model, Windows already draws the native hardware OS cursor when
 		// CURSOR_SHOWING is set; debounce rapid chat/UI hover cursor swaps to avoid software blit flicker (#15).
