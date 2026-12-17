@@ -408,6 +408,9 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
 	struct DepthGuard { int &d; DepthGuard(int &x) : d(x) { ++d; } ~DepthGuard() { --d; } } dg(t_depth);
 
+	if (msg == WM_DESTROY || msg == WM_NCDESTROY)
+		LogMarkShutdown();
+
 	if (msg == kMsgDeferResize && g_mainDevice) {
 		g_mainDevice->OnWindowResized(static_cast<UINT>(wParam), static_cast<UINT>(lParam));
 		return 0;

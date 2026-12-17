@@ -966,9 +966,18 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
 		m_curRtv = nullptr;
 	}
+	uint32_t dbgMsaaCnt = 1u;
+	if (IsDebugSessionActive() && mainColorRes) {
+		ID3D11Texture2D *mTex = nullptr;
+		if (SUCCEEDED(mainColorRes->QueryInterface(IID_PPV_ARGS(&mTex))) && mTex) {
+			D3D11_TEXTURE2D_DESC md{}; mTex->GetDesc(&md); dbgMsaaCnt = md.SampleDesc.Count; mTex->Release();
+		}
+	}
 	if (mainColorRes) mainColorRes->Release();
-	if (IsDebugSessionActive() && !keepReplay)
+	if (IsDebugSessionActive() && !keepReplay) {
 		DebugSessionRecordExecInfo({ buf.FrameSeq(), mtInfo.hudSpanCount, passDrawCnt, m_curRtW, m_curRtH, { mtInfo.cfFold.kRgb[0], mtInfo.cfFold.kRgb[1], mtInfo.cfFold.kRgb[2] }, mtInfo.cfFold.valid ? (useInShaderCf ? 2u : 1u) : 0u, isReplay, mtInfo.cfFold.valid, mtInfo.cfFold.inShaderOk, useInShaderCf, directToBb, effReusesOff, effBindsMain2, mtInfo.overwritesMainFirst, false, false, false });
+		DebugSessionRecordMsaaFrame(dbgMsaaCnt, msaa2dActive, m_curRtW, m_curRtH);
+	}
 	if (m_activeCfMulOn) ApplyActiveCfMul(false, mtInfo.cfFold);
 	m_preserveReplayActive = false; m_inReplayExec = false;
 	m_replayLiveView = nullptr; m_execMainRtv = nullptr;

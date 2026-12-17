@@ -360,6 +360,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID)
 	} else if (reason == DLL_PROCESS_DETACH) {
 		if (g_isDuplicateInst)
 			return TRUE;
+		mc::LogMarkShutdown();
 		mc::LogInfo("DLL_PROCESS_DETACH: shutting down");
 		mc::RecordLifecycle(mc::LifecycleEvent::Shutdown);
 		mc::sim::ShutdownSubtickEngine();

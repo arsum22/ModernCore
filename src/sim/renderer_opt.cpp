@@ -520,6 +520,7 @@ void __cdecl HkScanSectorList(int sx, int sy)
 			}
 			uint8_t *ent = node->item;
 			node = next;
+			if (!ent) continue;
 
 			if (*reinterpret_cast<const uint16_t *>(ent + 0x2C) == scanCode)
 				continue;
@@ -658,6 +659,7 @@ void __cdecl HkScanBigBuildingList(int sx, int sy)
 		}
 		uint8_t *ent = node->item;
 		node = next;
+		if (!ent) continue;
 
 		if (*reinterpret_cast<const uint16_t *>(ent + 0x2C) == scanCode)
 			continue;

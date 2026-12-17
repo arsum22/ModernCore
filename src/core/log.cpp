@@ -2,6 +2,7 @@
 #include "log.h"
 #include "config.h"
 #include "issue_reporter.h"
+#include "patch.h"
 
 #include <atomic>
 #include <stdarg.h>
@@ -126,44 +127,6 @@ void WriteCrashStr(HANDLE hf, const char *s, int len)
 	}
 }
 
-bool IsAddrInNamedMod(uintptr_t addr, const char *modName)
-{
-	HMODULE hm = nullptr;
-	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-	                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-	                        reinterpret_cast<LPCSTR>(addr), &hm) || !hm) {
-		return false;
-	}
-	char mod[MAX_PATH] = {};
-	GetModuleFileNameA(hm, mod, MAX_PATH);
-	const char *base = strrchr(mod, '\\');
-	base = base ? base + 1 : mod;
-	return _stricmp(base, modName) == 0;
-}
-
-// ModLoader's std-asi.dll triggers a handled first-chance AV inside ntdll/KERNELBASE during boot.
-// Skip it so we don't upload false [AUTO-CRASH] reports or consume the 1-shot crash logger.
-bool IsBenignModLoaderFirstChance(const EXCEPTION_POINTERS *ep)
-{
-	if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
-		return false;
-	const uintptr_t eip = ep->ContextRecord->Eip;
-	if (!IsAddrInNamedMod(eip, "ntdll.dll") && !IsAddrInNamedMod(eip, "KERNELBASE.dll"))
-		return false;
-	uintptr_t ebp = ep->ContextRecord->Ebp;
-	for (int step = 0; step < 8; ++step) {
-		if (!IsReadableMem(ebp, 8u)) break;
-		const uintptr_t nextEbp = *reinterpret_cast<const uintptr_t *>(ebp);
-		const uintptr_t retAddr = *reinterpret_cast<const uintptr_t *>(ebp + 4u);
-		if (!IsExecCodeAddr(retAddr)) break;
-		if (IsAddrInNamedMod(retAddr, "modloader.asi") || IsAddrInNamedMod(retAddr, "std-asi.dll"))
-			return true;
-		if (nextEbp <= ebp || (nextEbp - ebp) > 0x100000u) break;
-		ebp = nextEbp;
-	}
-	return false;
-}
-
 void WriteContextStackTrace(HANDLE hf, const CONTEXT &c)
 {
 	char line[384];
@@ -259,26 +222,40 @@ void WriteLifecycleRing(HANDLE hf)
 }
 
 thread_local uint32_t g_sehProbeDepth = 0u;
+std::atomic<bool>     g_processShuttingDown{ false };
+using RtlDllShutdownFn = BOOLEAN(NTAPI *)();
+RtlDllShutdownFn      g_fnRtlDllShutdown = nullptr;
 
-LONG WINAPI PassiveCrashVeh(EXCEPTION_POINTERS *ep)
+bool IsProcessShuttingDown() noexcept
+{
+	if (g_processShuttingDown.load(std::memory_order_relaxed))
+		return true;
+	return g_fnRtlDllShutdown && (g_fnRtlDllShutdown() != 0);
+}
+
+using UnhandledExceptionFilterFn = LONG(WINAPI *)(EXCEPTION_POINTERS *);
+UnhandledExceptionFilterFn   g_origUnhandledExceptionFilter = nullptr;
+LPTOP_LEVEL_EXCEPTION_FILTER g_prevTopLevelFilter           = nullptr;
+
+void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 {
 	if (!ep || !ep->ExceptionRecord || !ep->ContextRecord)
-		return EXCEPTION_CONTINUE_SEARCH;
+		return;
+	if (IsProcessShuttingDown())
+		return;
 
 	const DWORD code = ep->ExceptionRecord->ExceptionCode;
 	if (g_sehProbeDepth > 0u && code == EXCEPTION_ACCESS_VIOLATION)
-		return EXCEPTION_CONTINUE_SEARCH;
+		return;
 	if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
 	    code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
 	    code != EXCEPTION_STACK_OVERFLOW) {
-		return EXCEPTION_CONTINUE_SEARCH;
+		return;
 	}
-	if (IsBenignModLoaderFirstChance(ep))
-		return EXCEPTION_CONTINUE_SEARCH;
 
 	static std::atomic<int> s_logged{0};
 	if (s_logged.fetch_add(1, std::memory_order_relaxed) > 0)
-		return EXCEPTION_CONTINUE_SEARCH;
+		return;
 
 	static char s_summary[256];
 	s_summary[0] = '\0';
@@ -320,8 +297,24 @@ LONG WINAPI PassiveCrashVeh(EXCEPTION_POINTERS *ep)
 		// Best-effort immediate upload on a fresh thread (1 MB clean stack, safe even on 0xC00000FD).
 		IssueReportNotifyCrashImmediate(s_summary);
 	}
-	// Always continue so CrashInfo.SA.asi and system handlers run untouched.
-	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// Intercepts only truly unhandled exceptions (never first-chance __try/__except in third-party
+// ASI plugins like NewConnectFix-ARZRP.asi or ModLoader), then forwards untouched to samp.dll / CrashInfo.
+LONG WINAPI hkUnhandledExceptionFilter(EXCEPTION_POINTERS *ep)
+{
+	RecordUnhandledCrash(ep);
+	return g_origUnhandledExceptionFilter
+		? g_origUnhandledExceptionFilter(ep)
+		: EXCEPTION_CONTINUE_SEARCH;
+}
+
+LONG WINAPI FallbackTopLevelFilter(EXCEPTION_POINTERS *ep)
+{
+	RecordUnhandledCrash(ep);
+	return g_prevTopLevelFilter
+		? g_prevTopLevelFilter(ep)
+		: EXCEPTION_CONTINUE_SEARCH;
 }
 
 // Lightweight background Hang Watchdog: detects SimThread freeze/deadlock (>= 8s without Present)
@@ -440,6 +433,11 @@ void LogInit()
 	ReleaseSRWLockExclusive(&g_logLock);
 }
 
+void LogMarkShutdown() noexcept
+{
+	g_processShuttingDown.store(true, std::memory_order_release);
+}
+
 void LogShutdown()
 {
 	AcquireSRWLockExclusive(&g_logLock);
@@ -487,8 +485,32 @@ void RecordLifecycle(LifecycleEvent ev, uint32_t data0, uint32_t data1)
 
 void InstallPassiveCrashObserver()
 {
-	// Registered at tail (First=0) so ModLoader VEH guard runs first and CrashInfo still sees faults.
-	AddVectoredExceptionHandler(0, PassiveCrashVeh);
+	static bool s_installed = false;
+	if (s_installed)
+		return;
+	s_installed = true;
+
+	if (HMODULE hNt = GetModuleHandleA("ntdll.dll"))
+		g_fnRtlDllShutdown = reinterpret_cast<RtlDllShutdownFn>(GetProcAddress(hNt, "RtlDllShutdownInProgress"));
+
+	// Hook UnhandledExceptionFilter in kernelbase.dll (Win8/10/11) or kernel32.dll (Win7) so we
+	// see real unhandled crashes BEFORE samp.dll / CrashInfo / aggmain replace SetUnhandledExceptionFilter,
+	// while completely ignoring handled first-chance __try/__except in third-party ASI plugins.
+	bool hooked = false;
+	if (HMODULE kb = GetModuleHandleA("kernelbase.dll")) {
+		hooked = PatchExportJump5(kb, "UnhandledExceptionFilter",
+		                          reinterpret_cast<void *>(&hkUnhandledExceptionFilter),
+		                          reinterpret_cast<void **>(&g_origUnhandledExceptionFilter));
+	}
+	if (!hooked) {
+		if (HMODULE k32 = GetModuleHandleA("kernel32.dll")) {
+			hooked = PatchExportJump5(k32, "UnhandledExceptionFilter",
+			                          reinterpret_cast<void *>(&hkUnhandledExceptionFilter),
+			                          reinterpret_cast<void **>(&g_origUnhandledExceptionFilter));
+		}
+	}
+	if (!hooked)
+		g_prevTopLevelFilter = SetUnhandledExceptionFilter(&FallbackTopLevelFilter);
 }
 
 void SehProbeEnter() noexcept { ++g_sehProbeDepth; }

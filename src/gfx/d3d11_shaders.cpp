@@ -473,7 +473,8 @@ float EvalFfpFog(VsToPs inp)
 {
 	float wm = psFogParams.w;
 	if (wm < 0.5f) return saturate(inp.fog);
-	float d = (wm < 4.5f) ? rcp(max(abs(inp.pos.w), 1e-6f)) : saturate(1.0f - inp.pos.z);
+	// D3D11 PS SV_POSITION.w is clip.w (view-space depth), not 1/clip.w.
+	float d = (wm < 4.5f) ? abs(inp.pos.w) : saturate(1.0f - inp.pos.z);
 	float m = (wm < 4.5f) ? wm : (wm - 4.0f);
 	if (m < 1.5f) return (psFogParams.y != 0.0f) ? saturate((psFogParams.x - d) * psFogParams.y) : ((d < psFogParams.x) ? 1.0f : 0.0f);
 	float e = d * psFogParams.z;

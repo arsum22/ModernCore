@@ -32,6 +32,8 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
 
 ProxyD3D11Device9::~ProxyD3D11Device9()
 {
+	if (m_frameId > 0)
+		LogMarkShutdown();
 	m_presenter.Drain();
 	DiscardAsyncUploads();
 	FlushPendingCpuTrims(0);

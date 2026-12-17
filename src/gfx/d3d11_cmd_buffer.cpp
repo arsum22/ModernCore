@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
 #include "../core/debug_diag.h"
+#include "../core/debug_session.h"
 #include "../core/log.h"
 #include <stdlib.h>
 #include <string.h>
@@ -859,6 +860,7 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	m_ctx->VSSetShader(m_shaders.vsBlit, nullptr, 0);
 	const bool useGamma = applyGamma && m_shaders.psBlitGamma && m_gammaLutSrv;
+	if (useGamma && IsDebugSessionActive()) DebugSessionRecordBlitGamma();
 	m_ctx->PSSetShader(useGamma ? m_shaders.psBlitGamma : m_shaders.psBlit, nullptr, 0);
 	ID3D11ShaderResourceView *srvs[2] = { srcSrv, m_gammaLutSrv };
 	ID3D11SamplerState *smps[2] = { (pointSample && m_blitPointSmp) ? m_blitPointSmp : m_blitSmp, m_blitSmp };

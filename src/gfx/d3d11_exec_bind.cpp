@@ -3,6 +3,7 @@
 #include "../core/config.h"
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
+#include "../core/debug_session.h"
 #include "../core/log.h"
 
 #include <algorithm>
@@ -841,6 +842,14 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 	if (!isReplay && !m_preserveReplayActive && m_cbReplayValid && (didAllocNewCb || didRecordCb))
 		m_cbReplayCache.push_back(recCb);
 	if (prepSkip) return;
+	if (!isReplay && IsDebugSessionActive()) {
+		float fS = 0.0f, fE = 0.0f;
+		memcpy(&fS, &m_rs[D3DRS_FOGSTART], 4u); memcpy(&fE, &m_rs[D3DRS_FOGEND], 4u);
+		const uint8_t pk = useCustomPs ? ((m_ps->Compiled().majorVer < 3u) ? 1u : 2u) : 0u;
+		const bool isMsaaAt = !useCustomPs && (m_boundPs == m_shaders.psFfpATMsaa || m_boundPs == m_shaders.psFfpTexModATMsaa);
+		DebugSessionRecordVisualDraw(m_rs[D3DRS_FOGENABLE] != 0u && !isRhw, m_rs[D3DRS_FOGTABLEMODE], m_rs[D3DRS_FOGVERTEXMODE],
+		                             fS, fE, m_rs[D3DRS_FOGCOLOR], pk, isMsaaAt, m_rs[D3DRS_STENCILENABLE] != 0u, false);
+	}
 
 	if (m_dirtySmpMask) {
 		uint8_t mask = m_dirtySmpMask; m_dirtySmpMask = 0; int firstDiff = -1, lastDiff = -1;

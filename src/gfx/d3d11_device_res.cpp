@@ -336,9 +336,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateSurface(IDirect3DSurface9 *sr
 		const uint32_t copyH = (std::min)(static_cast<uint32_t>(sh), d->Desc().Height - static_cast<uint32_t>(dr.top));
 		const uint32_t rows  = fi.isBlockCompressed ? ((copyH + 3u) / 4u) : copyH;
 		const uint32_t rowBytes = fi.isBlockCompressed ? (((copyW + 3u) / 4u) * fi.bytesPerPixel) : (copyW * fi.bytesPerPixel);
-		for (uint32_t y = 0; y < rows; ++y) {
-			memcpy(static_cast<uint8_t *>(dlr.pBits) + static_cast<size_t>(y) * dlr.Pitch,
-			       static_cast<const uint8_t *>(slr.pBits) + static_cast<size_t>(y) * slr.Pitch, rowBytes);
+		if (slr.pBits && dlr.pBits) {
+			for (uint32_t y = 0; y < rows; ++y) {
+				memcpy(static_cast<uint8_t *>(dlr.pBits) + static_cast<size_t>(y) * dlr.Pitch,
+				       static_cast<const uint8_t *>(slr.pBits) + static_cast<size_t>(y) * slr.Pitch, rowBytes);
+			}
 		}
 		d->UnlockRect();
 	}

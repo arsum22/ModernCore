@@ -543,7 +543,7 @@ bool HookModuleSlot(int idx)
 	          WriteAtomicJmp(t.fnSet, reinterpret_cast<const void *>(kHooks[idx].set), 7);
 	bool fastStub = false;
 	if (ok) {
-		if (*t.pUseFcKey == 1 && slot < 1088u) {
+		if (t.pUseFcKey && *t.pUseFcKey == 1 && slot < 1088u) {
 			fastStub = InstallAtomicFastStubs(t.fnReg, t.fnUnreg, slot,
 			                                  reinterpret_cast<const void *>(kHooks[idx].reg),
 			                                  reinterpret_cast<const void *>(kHooks[idx].unreg));

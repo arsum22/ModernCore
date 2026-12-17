@@ -2,6 +2,7 @@
 #include "cpu_opt_gta.h"
 
 #include "../core/config.h"
+#include "../core/debug_session.h"
 #include "../core/gta_addrs.h"
 #include "../core/job_system.h"
 #include "../core/log.h"
@@ -333,6 +334,7 @@ void RefreshBuildingDnExternalMod()
 	if (!g_dnVertColExtMod && g_dnVertColInstalled &&
 	    memcmp(reinterpret_cast<const void *>(kUpdateAtomicDnCols), g_dnHookJmp, 5) != 0) {
 		g_dnVertColExtMod = true;
+		DebugSessionSetDnExtMod(true);
 		LogInfo("BuildingDnVertColOpt: late external hook on 0x5D6850 detected - switching to live preLitLum");
 	}
 }
@@ -350,6 +352,7 @@ bool InstallBuildingDnVertColOpt(bool retainedGpuActive)
 	if (!IsReadableRange(reinterpret_cast<const void *>(kUpdateAtomicDnCols), sizeof(kExpectDn)) ||
 	    memcmp(reinterpret_cast<const void *>(kUpdateAtomicDnCols), kExpectDn, sizeof(kExpectDn)) != 0) {
 		g_dnVertColExtMod = true;
+		DebugSessionSetDnExtMod(true);
 		LogInfo("BuildingDnVertColOpt: 0x5D6850 patched by external mod - using live preLitLum");
 		return false;
 	}

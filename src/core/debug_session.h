@@ -197,4 +197,20 @@ void DebugSessionRecordCamRender(const DebugCamRenderSample &r);
 void DebugSessionCamAppendFlags(std::string &out, int &flags);
 void DebugSessionCamAppendReport(std::string &out);
 
+// Zero-overhead forensic hooks (all hot-path calls gated by IsDebugSessionActive(), relaxed atomics only).
+void DebugSessionSetHwnd(void *hwnd);
+void DebugSessionRecordResetEvent(uint32_t reqW, uint32_t reqH, bool windowed, bool fse,
+                                  uint32_t hr, const char *reason);
+void DebugSessionRecordPresentDetail(uint32_t syncInterval, uint32_t flags, float presMs,
+                                     uint32_t paceDepth, bool gammaActive, uint8_t gammaMid);
+// reason: 0=noSlot, 1=capWait, 2=presSleep, 3=gpuPace, 4=noLiveView, 5=focusLost, 6=execOk
+void DebugSessionRecordReplaySkip(uint8_t reason);
+// psKind: 0=FFP, 1=CustomPS<3.0(SM1/2), 2=CustomPS>=3.0(SM3)
+void DebugSessionRecordVisualDraw(bool fogEn, uint32_t fogTm, uint32_t fogVm, float fogStart,
+                                  float fogEnd, uint32_t fogCol, uint8_t psKind,
+                                  bool msaaAt, bool stencilEn, bool blitGamma);
+void DebugSessionRecordMsaaFrame(uint32_t msaaCount, bool msaa2dActive, uint32_t rtW, uint32_t rtH);
+void DebugSessionSetDnExtMod(bool extMod);
+void DebugSessionRecordBlitGamma();
+
 } // namespace mc

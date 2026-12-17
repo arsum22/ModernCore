@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
 #include "../retained/local_live_pose.h"
+#include "config.h"
 #include "debug_cpu_profiler.h"
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <atomic>
 #include <cstdio>
@@ -118,6 +120,38 @@ struct WeaponScrollSample {
 	int8_t  prevSlot = -1, newSlot = -1;
 	bool    inSub = false, padDis = false, wUp = false, wDn = false, cL = false, cR = false;
 };
+
+struct ResetEventRec {
+	uint64_t tickMs   = 0;
+	uint32_t reqW     = 0;
+	uint32_t reqH     = 0;
+	uint32_t hr       = 0;
+	bool     windowed = false;
+	bool     fse      = false;
+	char     reason[28]{};
+};
+static constexpr uint32_t kMaxResetRecs = 12u;
+SRWLOCK       g_resetLock = SRWLOCK_INIT;
+ResetEventRec g_resetRing[kMaxResetRecs]{};
+uint32_t      g_resetTotal = 0u;
+std::atomic<void *> g_debugHwnd{ nullptr };
+
+// Zero-overhead lock-free forensic counters (reset on DebugSessionExtraReset, updated only while active).
+std::atomic<uint64_t> g_presSync0{ 0 }, g_presSync1{ 0 }, g_presTearOn{ 0 }, g_presTearOff{ 0 };
+std::atomic<uint64_t> g_presHist[6]{}; // <0.5, 0.5-2, 2-6, 6-12, 12-20, >20 ms
+std::atomic<uint64_t> g_presGammaOn{ 0 }, g_presGammaOff{ 0 };
+std::atomic<uint32_t> g_gammaMidLast{ 128u };
+std::atomic<uint32_t> g_paceDepthMin{ 99u }, g_paceDepthMax{ 0u }, g_paceDepthLast{ 0u };
+std::atomic<uint64_t> g_replayGate[7]{}; // 0=noSlot,1=capWait,2=presSleep,3=gpuPace,4=noLiveView,5=focusLost,6=execOk
+
+std::atomic<uint64_t> g_visFogEn{ 0 }, g_visFogOff{ 0 };
+std::atomic<uint32_t> g_visFogTmMask{ 0 }, g_visFogVmMask{ 0 }, g_visFogCol{ 0 };
+std::atomic<uint32_t> g_visFogStartBits{ 0 }, g_visFogEndBits{ 0 };
+std::atomic<uint64_t> g_visPsKind[3]{}; // 0=FFP, 1=SM1/2, 2=SM3
+std::atomic<uint64_t> g_visMsaaAt{ 0 }, g_visStencilEn{ 0 }, g_visBlitGamma{ 0 };
+std::atomic<uint32_t> g_visMsaaCount{ 1u }, g_visRtW{ 0u }, g_visRtH{ 0u };
+std::atomic<uint64_t> g_visMsaa2dOn{ 0 }, g_visMsaa2dOff{ 0 };
+std::atomic<uint32_t> g_visDnExtMod{ 0u };
 struct WeaponScrollAgg {
 	uint32_t           deferCnt = 0, injectCnt = 0, slotOrig = 0, slotSub = 0, padDisCnt = 0;
 	uint32_t           wUpCnt = 0, wDnCnt = 0, cLCnt = 0, cRCnt = 0;
@@ -194,6 +228,131 @@ void DebugSessionExtraReset(bool enableSampler)
 	g_passCust.store(0, std::memory_order_relaxed);
 	g_passOff.store(0, std::memory_order_relaxed);
 	g_passOther.store(0, std::memory_order_relaxed);
+	g_presSync0.store(0, std::memory_order_relaxed);
+	g_presSync1.store(0, std::memory_order_relaxed);
+	g_presTearOn.store(0, std::memory_order_relaxed);
+	g_presTearOff.store(0, std::memory_order_relaxed);
+	for (auto &h : g_presHist) h.store(0, std::memory_order_relaxed);
+	g_presGammaOn.store(0, std::memory_order_relaxed);
+	g_presGammaOff.store(0, std::memory_order_relaxed);
+	g_gammaMidLast.store(128u, std::memory_order_relaxed);
+	g_paceDepthMin.store(99u, std::memory_order_relaxed);
+	g_paceDepthMax.store(0u, std::memory_order_relaxed);
+	g_paceDepthLast.store(0u, std::memory_order_relaxed);
+	for (auto &r : g_replayGate) r.store(0, std::memory_order_relaxed);
+	g_visFogEn.store(0, std::memory_order_relaxed);
+	g_visFogOff.store(0, std::memory_order_relaxed);
+	g_visFogTmMask.store(0, std::memory_order_relaxed);
+	g_visFogVmMask.store(0, std::memory_order_relaxed);
+	g_visFogCol.store(0, std::memory_order_relaxed);
+	g_visFogStartBits.store(0, std::memory_order_relaxed);
+	g_visFogEndBits.store(0, std::memory_order_relaxed);
+	for (auto &p : g_visPsKind) p.store(0, std::memory_order_relaxed);
+	g_visMsaaAt.store(0, std::memory_order_relaxed);
+	g_visStencilEn.store(0, std::memory_order_relaxed);
+	g_visBlitGamma.store(0, std::memory_order_relaxed);
+	g_visMsaaCount.store(1u, std::memory_order_relaxed);
+	g_visRtW.store(0u, std::memory_order_relaxed);
+	g_visRtH.store(0u, std::memory_order_relaxed);
+	g_visMsaa2dOn.store(0, std::memory_order_relaxed);
+	g_visMsaa2dOff.store(0, std::memory_order_relaxed);
+}
+
+void DebugSessionSetHwnd(void *hwnd)
+{
+	g_debugHwnd.store(hwnd, std::memory_order_relaxed);
+}
+
+void DebugSessionRecordResetEvent(uint32_t reqW, uint32_t reqH, bool windowed, bool fse,
+                                  uint32_t hr, const char *reason)
+{
+	AcquireSRWLockExclusive(&g_resetLock);
+	ResetEventRec &r = g_resetRing[g_resetTotal % kMaxResetRecs];
+	r.tickMs   = GetTickCount64();
+	r.reqW     = reqW;
+	r.reqH     = reqH;
+	r.hr       = hr;
+	r.windowed = windowed;
+	r.fse      = fse;
+	_snprintf_s(r.reason, sizeof(r.reason), _TRUNCATE, "%s", reason ? reason : "?");
+	++g_resetTotal;
+	ReleaseSRWLockExclusive(&g_resetLock);
+}
+
+void DebugSessionRecordPresentDetail(uint32_t syncInterval, uint32_t flags, float presMs,
+                                     uint32_t paceDepth, bool gammaActive, uint8_t gammaMid)
+{
+	if (!IsDebugSessionActive()) return;
+	if (syncInterval > 0u) g_presSync1.fetch_add(1u, std::memory_order_relaxed);
+	else                   g_presSync0.fetch_add(1u, std::memory_order_relaxed);
+	if (flags & 0x200u)    g_presTearOn.fetch_add(1u, std::memory_order_relaxed);
+	else                   g_presTearOff.fetch_add(1u, std::memory_order_relaxed);
+	const uint32_t bi = (presMs < 0.5f) ? 0u : (presMs < 2.0f) ? 1u : (presMs < 6.0f) ? 2u
+	                  : (presMs < 12.0f) ? 3u : (presMs < 20.0f) ? 4u : 5u;
+	g_presHist[bi].fetch_add(1u, std::memory_order_relaxed);
+	if (gammaActive) {
+		g_presGammaOn.fetch_add(1u, std::memory_order_relaxed);
+		g_gammaMidLast.store(gammaMid, std::memory_order_relaxed);
+	} else {
+		g_presGammaOff.fetch_add(1u, std::memory_order_relaxed);
+	}
+	if (paceDepth > 0u) {
+		g_paceDepthLast.store(paceDepth, std::memory_order_relaxed);
+		uint32_t curMin = g_paceDepthMin.load(std::memory_order_relaxed);
+		while (paceDepth < curMin && !g_paceDepthMin.compare_exchange_weak(curMin, paceDepth, std::memory_order_relaxed)) {}
+		uint32_t curMax = g_paceDepthMax.load(std::memory_order_relaxed);
+		while (paceDepth > curMax && !g_paceDepthMax.compare_exchange_weak(curMax, paceDepth, std::memory_order_relaxed)) {}
+	}
+}
+
+void DebugSessionRecordReplaySkip(uint8_t reason)
+{
+	if (!IsDebugSessionActive() || reason >= 7u) return;
+	g_replayGate[reason].fetch_add(1u, std::memory_order_relaxed);
+}
+
+void DebugSessionRecordVisualDraw(bool fogEn, uint32_t fogTm, uint32_t fogVm, float fogStart,
+                                  float fogEnd, uint32_t fogCol, uint8_t psKind,
+                                  bool msaaAt, bool stencilEn, bool blitGamma)
+{
+	if (!IsDebugSessionActive()) return;
+	if (fogEn) {
+		g_visFogEn.fetch_add(1u, std::memory_order_relaxed);
+		g_visFogTmMask.fetch_or(1u << (fogTm & 7u), std::memory_order_relaxed);
+		g_visFogVmMask.fetch_or(1u << (fogVm & 7u), std::memory_order_relaxed);
+		uint32_t sb = 0u, eb = 0u;
+		memcpy(&sb, &fogStart, 4u); memcpy(&eb, &fogEnd, 4u);
+		g_visFogStartBits.store(sb, std::memory_order_relaxed);
+		g_visFogEndBits.store(eb, std::memory_order_relaxed);
+		g_visFogCol.store(fogCol, std::memory_order_relaxed);
+	} else {
+		g_visFogOff.fetch_add(1u, std::memory_order_relaxed);
+	}
+	if (psKind < 3u) g_visPsKind[psKind].fetch_add(1u, std::memory_order_relaxed);
+	if (msaaAt)      g_visMsaaAt.fetch_add(1u, std::memory_order_relaxed);
+	if (stencilEn)   g_visStencilEn.fetch_add(1u, std::memory_order_relaxed);
+	if (blitGamma)   g_visBlitGamma.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void DebugSessionRecordMsaaFrame(uint32_t msaaCount, bool msaa2dActive, uint32_t rtW, uint32_t rtH)
+{
+	if (!IsDebugSessionActive()) return;
+	g_visMsaaCount.store(msaaCount, std::memory_order_relaxed);
+	g_visRtW.store(rtW, std::memory_order_relaxed);
+	g_visRtH.store(rtH, std::memory_order_relaxed);
+	if (msaa2dActive) g_visMsaa2dOn.fetch_add(1u, std::memory_order_relaxed);
+	else              g_visMsaa2dOff.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void DebugSessionSetDnExtMod(bool extMod)
+{
+	g_visDnExtMod.store(extMod ? 1u : 0u, std::memory_order_relaxed);
+}
+
+void DebugSessionRecordBlitGamma()
+{
+	if (!IsDebugSessionActive()) return;
+	g_visBlitGamma.fetch_add(1u, std::memory_order_relaxed);
 }
 
 void DebugSessionRecordFontFallback(const char *reason, uint32_t fmtFlags)
@@ -467,6 +626,39 @@ void DebugSessionExtraAppendFlags(std::string &out, int &flags)
 		            static_cast<unsigned long long>(pw.w2dSupHud));
 		out += line; ++flags;
 	}
+	const uint64_t s0 = g_presSync0.load(std::memory_order_relaxed);
+	const uint64_t s1 = g_presSync1.load(std::memory_order_relaxed);
+	const uint64_t tOn = g_presTearOn.load(std::memory_order_relaxed);
+	const uint64_t tOff = g_presTearOff.load(std::memory_order_relaxed);
+	const uint64_t h12 = g_presHist[4].load(std::memory_order_relaxed);
+	const uint64_t totP = s0 + s1;
+	if (s1 > 0u || (totP > 40u && h12 * 100u / totP >= 35u && GetMaxFps() == 0u)) {
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  [VSYNC-LOCK] sync0=%llu sync1=%llu tearOn=%llu tearOff=%llu pres12_20ms=%llu/%llu\n",
+		            static_cast<unsigned long long>(s0), static_cast<unsigned long long>(s1),
+		            static_cast<unsigned long long>(tOn), static_cast<unsigned long long>(tOff),
+		            static_cast<unsigned long long>(h12), static_cast<unsigned long long>(totP));
+		out += line; ++flags;
+	} else if (g_cfg.allowTearing && totP > 40u && tOn == 0u) {
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  [TEARING-INACTIVE] AllowTearing=1 but 0/%llu presents used DXGI_PRESENT_ALLOW_TEARING\n",
+		            static_cast<unsigned long long>(totP));
+		out += line; ++flags;
+	}
+	const uint64_t repOk = g_replayGate[6].load(std::memory_order_relaxed);
+	uint64_t repSkips = 0u; uint32_t topSkip = 0u; uint64_t topSkipVal = 0u;
+	for (uint32_t i = 0u; i < 6u; ++i) {
+		const uint64_t v = g_replayGate[i].load(std::memory_order_relaxed);
+		repSkips += v;
+		if (v > topSkipVal) { topSkipVal = v; topSkip = i; }
+	}
+	if (IsSubTickInterpActive() && repOk == 0u && repSkips > 20u) {
+		static constexpr const char *kSkipNames[6] = { "noSlot", "capWait", "presSleep", "gpuPace", "noLiveView", "focusLost" };
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  [REPLAY-BLOCKED] 0 replays executed while Interp=1 (topSkip=%s=%llu, totalSkips=%llu)\n",
+		            kSkipNames[topSkip], static_cast<unsigned long long>(topSkipVal), static_cast<unsigned long long>(repSkips));
+		out += line; ++flags;
+	}
 }
 
 void DebugSessionExtraAppendReport(std::string &out)
@@ -725,6 +917,158 @@ void DebugSessionExtraAppendReport(std::string &out)
 			            static_cast<int>(e.prevSlot), static_cast<int>(e.newSlot),
 			            e.inSub ? 1 : 0, e.padDis ? 1 : 0, e.wUp ? 1 : 0, e.wDn ? 1 : 0,
 			            e.cL ? 1 : 0, e.cR ? 1 : 0);
+			out += line;
+		}
+	}
+	// [7n] Present / FPS-Cap / Replay-Gate Forensics (zero gameplay cost)
+	{
+		const uint64_t s0 = g_presSync0.load(std::memory_order_relaxed), s1 = g_presSync1.load(std::memory_order_relaxed);
+		const uint64_t tOn = g_presTearOn.load(std::memory_order_relaxed), tOff = g_presTearOff.load(std::memory_order_relaxed);
+		uint32_t effSim = 0u, presStride = 0u;
+		ComputeSimPacing(g_cfg.simHz, GetMaxFps(), effSim, presStride);
+		const uint32_t pdMin = g_paceDepthMin.load(std::memory_order_relaxed);
+		const uint32_t pdMax = g_paceDepthMax.load(std::memory_order_relaxed);
+		const uint32_t pdLast = g_paceDepthLast.load(std::memory_order_relaxed);
+		out += "\n[7n. PRESENT / FPS-CAP / REPLAY-GATE FORENSICS]\n";
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  Present: sync0=%llu sync1=%llu tearOn=%llu tearOff=%llu | Hist(<0.5/0.5-2/2-6/6-12/12-20/>20ms)=%llu/%llu/%llu/%llu/%llu/%llu\n",
+		            static_cast<unsigned long long>(s0), static_cast<unsigned long long>(s1),
+		            static_cast<unsigned long long>(tOn), static_cast<unsigned long long>(tOff),
+		            static_cast<unsigned long long>(g_presHist[0].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_presHist[1].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_presHist[2].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_presHist[3].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_presHist[4].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_presHist[5].load(std::memory_order_relaxed)));
+		out += line;
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  Pacing: cfgSim=%u cap=%u effSim=%u stride=%u interp=%d | GpuPaceDepth(min/max/last)=%u/%u/%u\n",
+		            g_cfg.simHz, GetMaxFps(), effSim, presStride, IsSubTickInterpActive() ? 1 : 0,
+		            (pdMin <= 16u) ? pdMin : 0u, pdMax, pdLast);
+		out += line;
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  ReplayGate: execOk=%llu | skip(noSlot=%llu capWait=%llu presSleep=%llu gpuPace=%llu noLive=%llu focus=%llu)\n",
+		            static_cast<unsigned long long>(g_replayGate[6].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_replayGate[0].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_replayGate[1].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_replayGate[2].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_replayGate[3].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_replayGate[4].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_replayGate[5].load(std::memory_order_relaxed)));
+		out += line;
+	}
+	// [7o] Visual State: Fog / Gamma / MSAA / Stencil / Prelight
+	{
+		float fs = 0.0f, fe = 0.0f;
+		const uint32_t fsb = g_visFogStartBits.load(std::memory_order_relaxed);
+		const uint32_t feb = g_visFogEndBits.load(std::memory_order_relaxed);
+		memcpy(&fs, &fsb, 4u); memcpy(&fe, &feb, 4u);
+		out += "\n[7o. VISUAL STATE: FOG / GAMMA / MSAA / STENCIL / PRELIGHT]\n";
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  Fog: en=%llu off=%llu tmMask=0x%X vmMask=0x%X lastRange=%.1f..%.1f col=0x%08X shaderFogCfg=%d\n",
+		            static_cast<unsigned long long>(g_visFogEn.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_visFogOff.load(std::memory_order_relaxed)),
+		            g_visFogTmMask.load(std::memory_order_relaxed), g_visFogVmMask.load(std::memory_order_relaxed),
+		            fs, fe, g_visFogCol.load(std::memory_order_relaxed), g_cfg.shaderFog ? 1 : 0);
+		out += line;
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  Shaders: FFP=%llu SM1/2=%llu SM3=%llu | MsaaAT=%llu StencilEn(radar)=%llu BlitGamma=%llu\n",
+		            static_cast<unsigned long long>(g_visPsKind[0].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_visPsKind[1].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_visPsKind[2].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_visMsaaAt.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_visStencilEn.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_visBlitGamma.load(std::memory_order_relaxed)));
+		out += line;
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  Gamma: active=%llu off=%llu mid=%u/255 | MSAA=%ux rt=%ux%u msaa2d(on/off)=%llu/%llu | DnExtMod=%u\n",
+		            static_cast<unsigned long long>(g_presGammaOn.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_presGammaOff.load(std::memory_order_relaxed)),
+		            g_gammaMidLast.load(std::memory_order_relaxed),
+		            g_visMsaaCount.load(std::memory_order_relaxed),
+		            g_visRtW.load(std::memory_order_relaxed), g_visRtH.load(std::memory_order_relaxed),
+		            static_cast<unsigned long long>(g_visMsaa2dOn.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_visMsaa2dOff.load(std::memory_order_relaxed)),
+		            g_visDnExtMod.load(std::memory_order_relaxed));
+		out += line;
+	}
+	// [7p] Display / Window / DPI / Reset History (one-shot at report finalize)
+	{
+		out += "\n[7p. DISPLAY / WINDOW / DPI / RESET HISTORY]\n";
+		DEVMODEW dm{}; dm.dmSize = sizeof(dm);
+		const bool hasDm = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) != FALSE;
+		HDC hdc = GetDC(nullptr);
+		const int dpi = hdc ? GetDeviceCaps(hdc, LOGPIXELSX) : 96;
+		if (hdc) ReleaseDC(nullptr, hdc);
+		int dwmEn = -1;
+		if (HMODULE hDwm = LoadLibraryA("dwmapi.dll")) {
+			using DwmIsCompFn = HRESULT(WINAPI *)(BOOL *);
+			if (auto fn = reinterpret_cast<DwmIsCompFn>(GetProcAddress(hDwm, "DwmIsCompositionEnabled"))) {
+				BOOL b = FALSE;
+				if (SUCCEEDED(fn(&b))) dwmEn = b ? 1 : 0;
+			}
+			FreeLibrary(hDwm);
+		}
+		HWND hwnd = static_cast<HWND>(g_debugHwnd.load(std::memory_order_relaxed));
+		RECT cr{}, wr{};
+		LONG style = 0, exStyle = 0;
+		if (hwnd && IsWindow(hwnd)) {
+			GetClientRect(hwnd, &cr);
+			GetWindowRect(hwnd, &wr);
+			style = GetWindowLongA(hwnd, GWL_STYLE);
+			exStyle = GetWindowLongA(hwnd, GWL_EXSTYLE);
+		}
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  Desktop=%ux%u@%uHz DPI=%d(%.0f%%) DWM=%d | Client=%ldx%ld WinRect=(%ld,%ld..%ld,%ld) Style=0x%08lX Ex=0x%08lX\n",
+		            hasDm ? dm.dmPelsWidth : 0u, hasDm ? dm.dmPelsHeight : 0u, hasDm ? dm.dmDisplayFrequency : 0u,
+		            dpi, static_cast<double>(dpi) * 100.0 / 96.0, dwmEn,
+		            cr.right - cr.left, cr.bottom - cr.top, wr.left, wr.top, wr.right, wr.bottom,
+		            static_cast<unsigned long>(style), static_cast<unsigned long>(exStyle));
+		out += line;
+		ResetEventRec recs[kMaxResetRecs]{};
+		uint32_t totRes = 0u;
+		AcquireSRWLockShared(&g_resetLock);
+		totRes = g_resetTotal;
+		const uint32_t cntRes = (totRes < kMaxResetRecs) ? totRes : kMaxResetRecs;
+		const uint32_t startRes = (totRes >= kMaxResetRecs) ? (totRes - kMaxResetRecs) : 0u;
+		for (uint32_t i = 0u; i < cntRes; ++i)
+			recs[i] = g_resetRing[(startRes + i) % kMaxResetRecs];
+		ReleaseSRWLockShared(&g_resetLock);
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "  ResetHistory (total=%u, showing last %u):\n", totRes, cntRes);
+		out += line;
+		for (uint32_t i = 0u; i < cntRes; ++i) {
+			const auto &r = recs[i];
+			_snprintf_s(line, sizeof(line), _TRUNCATE,
+			            "    [%02u] t=%llums %ux%u win=%d fse=%d hr=0x%08X reason=%s\n",
+			            i + 1u, static_cast<unsigned long long>(r.tickMs), r.reqW, r.reqH,
+			            r.windowed ? 1 : 0, r.fse ? 1 : 0, r.hr, r.reason);
+			out += line;
+		}
+	}
+	// [7q] Loaded non-Windows mods (.asi / game-folder .dll) - one-shot snapshot at report finalize
+	{
+		out += "\n[7q. LOADED MODS / ASI / GAME DLL INVENTORY]\n";
+		char winDir[MAX_PATH]{};
+		GetWindowsDirectoryA(winDir, MAX_PATH);
+		const size_t winLen = strlen(winDir);
+		HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+		if (snap != INVALID_HANDLE_VALUE) {
+			MODULEENTRY32 me{}; me.dwSize = sizeof(me);
+			uint32_t listed = 0u, skippedWin = 0u;
+			if (Module32First(snap, &me)) {
+				do {
+					if (winLen > 0u && _strnicmp(me.szExePath, winDir, winLen) == 0) { ++skippedWin; continue; }
+					if (listed < 64u) {
+						_snprintf_s(line, sizeof(line), _TRUNCATE, "  %-34s %6u KB  base=0x%08X\n",
+						            me.szModule, static_cast<unsigned>(me.modBaseSize / 1024u),
+						            static_cast<unsigned>(reinterpret_cast<uintptr_t>(me.modBaseAddr)));
+						out += line;
+					}
+					++listed;
+				} while (Module32Next(snap, &me));
+			}
+			CloseHandle(snap);
+			_snprintf_s(line, sizeof(line), _TRUNCATE, "  (non-Windows modules=%u, Windows system DLLs skipped=%u)\n", listed, skippedWin);
 			out += line;
 		}
 	}

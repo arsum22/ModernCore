@@ -1,0 +1,61 @@
+name: "Баг-репорт / Bug Report"
+description: "Сообщить о баге, краше или просадке FPS в ModernCore"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Заполните форму ниже - чем точнее данные, тем быстрее выйдет фикс.
+        Перед отправкой убедитесь, что проверяете баг на актуальной версии ModernCore.
+
+  - type: dropdown
+    id: project
+    attributes:
+      label: "1. Проект / сборка"
+      description: "Выберите проект или тип сборки, на которой воспроизводится проблема."
+      options:
+        - "Arizona RP"
+        - "Evolve RP"
+        - "Amazing Online"
+        - "Radmir CRMP"
+        - "Обычная сборка (SA-MP / CR-MP)"
+        - "Другое (укажите ниже)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: "2. Суть бага"
+      description: "Кратко опишите, что именно сломалось и когда проявляется."
+      placeholder: "Например: на Amazing Online пропал туман при большой прорисовке / после Alt+Tab лок 60 FPS / краш при входе в интерьер..."
+    validations:
+      required: true
+
+  - type: input
+    id: debug_report
+    attributes:
+      label: "3. Номер дебаг-репорта"
+      description: "Во время бага пропишите в чат `/mc debug 20`, подождите 20 секунд и скопируйте номер репорта из чата (пример: `report #765`)."
+      placeholder: "report #765"
+    validations:
+      required: false
+
+  - type: textarea
+    id: media
+    attributes:
+      label: "4. Видео или скрин"
+      description: "Обязательно прикрепите откат/скрин самого бага (перетащите файл прямо в поле или вставьте ссылку) - так фикс будет в разы быстрее."
+      placeholder: "Вставьте ссылку на видео/скриншот или перетащите файл прямо сюда"
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: "5. Лог (если игра крашнулась или репорт не отправился)"
+      description: "Прикрепите файл `ModernCore.log` из папки с игрой (перетащите файл прямо в поле ниже)."
+      placeholder: "Перетащите ModernCore.log сюда (или оставьте пустым, если уже указали report #...)"
+    validations:
+      required: false

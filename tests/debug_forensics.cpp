@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+// Regression test: zero-overhead forensic debug recorders, auto-anomaly flags
+// ([VSYNC-LOCK], [REPLAY-BLOCKED], [TEARING-INACTIVE]), Reset ring wrap-around,
+// and [7n]/[7o]/[7p]/[7q] report formatting.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+
+#include "core/config.h"
+#include "core/debug_cpu_profiler.h"
+#include "core/debug_session.h"
+#include "retained/local_live_pose.h"
+
+namespace mc {
+
+Config g_cfg{};
+std::atomic<bool> g_debugSessionActive{ false };
+uint32_t GetMaxFps() { return g_cfg.maxFps; }
+void SetMaxFps(uint32_t fps, bool) { g_cfg.maxFps = fps; }
+
+void StartCpuProfiler(uint32_t) {}
+void StopCpuProfiler() {}
+void AppendCpuProfilerReport(std::string &, double) {}
+
+namespace retained {
+LocalLivePoseStats ReadLocalLivePoseStats() { return {}; }
+void ResetLocalLivePoseStats() {}
+} // namespace retained
+} // namespace mc
+
+// Compile the REAL debug_session_extra.cpp directly into the test binary.
+#include "../src/core/debug_session_extra.cpp"
+
+namespace {
+
+int g_fails = 0;
+
+void Check(bool cond, const char *fmt, ...)
+{
+	if (!cond) {
+		++g_fails;
+		va_list ap; va_start(ap, fmt);
+		fprintf(stderr, "[FAIL] "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
+		va_end(ap);
+	}
+}
+
+void TestInactiveZeroOpAndResetRing()
+{
+	mc::g_debugSessionActive.store(false, std::memory_order_relaxed);
+	mc::DebugSessionExtraReset(false);
+
+	// Hot-path calls while inactive must be ignored cleanly.
+	mc::DebugSessionRecordPresentDetail(1u, 0u, 16.6f, 2u, true, 180u);
+	mc::DebugSessionRecordReplaySkip(4u);
+	mc::DebugSessionRecordVisualDraw(true, 3u, 0u, 50.0f, 150.0f, 0xFF6699E6u, 1u, true, true, true);
+	mc::DebugSessionRecordMsaaFrame(8u, true, 1920u, 1080u);
+	mc::DebugSessionRecordBlitGamma();
+
+	std::string flagsOut;
+	int flagCnt = 0;
+	mc::DebugSessionExtraAppendFlags(flagsOut, flagCnt);
+	Check(flagCnt == 0, "Inactive session must emit 0 anomaly flags (got %d: %s)", flagCnt, flagsOut.c_str());
+
+	// Reset events record persistently even before /mc debug starts (16 events -> ring wraps keeping last 12).
+	for (uint32_t i = 0u; i < 16u; ++i)
+		mc::DebugSessionRecordResetEvent(2000u + i, 1111u, (i & 1u) == 0u, (i & 1u) != 0u, 0u, "TestReset");
+	std::string rep;
+	mc::DebugSessionExtraAppendReport(rep);
+	Check(rep.find("ResetHistory (total=16, showing last 12)") != std::string::npos,
+	      "ResetHistory ring wrap header missing");
+	Check(rep.find("2015x1111") != std::string::npos && rep.find("2000x1111") == std::string::npos,
+	      "ResetHistory ring did not evict oldest entries cleanly");
+}
+
+void TestActiveForensicsAndAutoFlags()
+{
+	mc::g_cfg = mc::Config{};
+	mc::g_debugSessionActive.store(true, std::memory_order_relaxed);
+	mc::DebugSessionExtraReset(false);
+	mc::DebugSessionSetDnExtMod(true);
+
+	// Simulate 60Hz VSync lock + blocked Replay (noLiveView) + Amazing fog + MSAA 4x + radar stencil + gamma.
+	for (int i = 0; i < 60; ++i) {
+		mc::DebugSessionRecordPresentDetail(0u, 0u, 16.5f, 1u, true, 165u);
+		mc::DebugSessionRecordReplaySkip(4u); // noLiveView
+	}
+	mc::DebugSessionRecordVisualDraw(true, 3u, 0u, 50.0f, 150.0f, 0xFF6699E6u, 1u, true, true, false);
+	mc::DebugSessionRecordMsaaFrame(4u, true, 1920u, 1080u);
+	mc::DebugSessionRecordBlitGamma();
+
+	std::string flagsOut;
+	int flagCnt = 0;
+	mc::DebugSessionExtraAppendFlags(flagsOut, flagCnt);
+	Check(flagsOut.find("[VSYNC-LOCK]") != std::string::npos, "Expected [VSYNC-LOCK] flag, got: %s", flagsOut.c_str());
+	Check(flagsOut.find("[REPLAY-BLOCKED]") != std::string::npos && flagsOut.find("topSkip=noLiveView=60") != std::string::npos,
+	      "Expected [REPLAY-BLOCKED] with topSkip=noLiveView=60, got: %s", flagsOut.c_str());
+
+	std::string rep;
+	mc::DebugSessionExtraAppendReport(rep);
+	Check(rep.find("[7n. PRESENT / FPS-CAP / REPLAY-GATE FORENSICS]") != std::string::npos, "Missing [7n]");
+	Check(rep.find("[7o. VISUAL STATE: FOG / GAMMA / MSAA / STENCIL / PRELIGHT]") != std::string::npos, "Missing [7o]");
+	Check(rep.find("[7p. DISPLAY / WINDOW / DPI / RESET HISTORY]") != std::string::npos, "Missing [7p]");
+	Check(rep.find("[7q. LOADED MODS / ASI / GAME DLL INVENTORY]") != std::string::npos, "Missing [7q]");
+	Check(rep.find("lastRange=50.0..150.0") != std::string::npos, "Missing fog range in [7o]");
+	Check(rep.find("mid=165/255") != std::string::npos, "Missing gamma mid in [7o]");
+	Check(rep.find("MSAA=4x rt=1920x1080") != std::string::npos, "Missing MSAA state in [7o]");
+	Check(rep.find("DnExtMod=1") != std::string::npos, "Missing DnExtMod=1 in [7o]");
+	Check(rep.find("BlitGamma=1") != std::string::npos, "Missing BlitGamma=1 in [7o]");
+	Check(rep.find("StencilEn(radar)=1") != std::string::npos, "Missing StencilEn(radar)=1 in [7o]");
+	mc::g_debugSessionActive.store(false, std::memory_order_relaxed);
+}
+
+} // namespace
+
+int main()
+{
+	TestInactiveZeroOpAndResetRing();
+	TestActiveForensicsAndAutoFlags();
+	if (g_fails != 0) {
+		fprintf(stderr, "debug_forensics: FAILED (%d errors)\n", g_fails);
+		return 1;
+	}
+	printf("debug_forensics: PASS (zero-op inactive guard, ResetHistory ring, [VSYNC-LOCK]/[REPLAY-BLOCKED] flags, [7n]-[7q] sections)\n");
+	return 0;
+}

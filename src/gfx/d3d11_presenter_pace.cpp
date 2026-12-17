@@ -200,14 +200,18 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 
 bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 {
-	if (m_replaySlot < 0 || !m_replayColorSrv || !m_replayMainRtv)
+	if (m_replaySlot < 0 || !m_replayColorSrv || !m_replayMainRtv) {
+		DebugSessionRecordReplaySkip(0u);
 		return false;
+	}
 
 	const uint32_t cap = GetMaxFps();
 	if (cap > 0u) {
 		m_presPaceDelayMs = 0.0f;
-		if (!WaitForPresentSlot(cap, true))
+		if (!WaitForPresentSlot(cap, true)) {
+			DebugSessionRecordReplaySkip(1u);
 			return false;
+		}
 	} else if (sleepIfIdle && m_presPaceDelayMs >= 0.30f && m_lastPresentQpc > 0 && m_paceTimer) {
 		// Pre-render Present-cadence sleep on Optimus/Present-bound GPUs: wakes immediately on NEW_SIM,
 		// keeps RawInput camera fresh (<0.5ms before Present), and avoids blocking inside Present().
@@ -223,6 +227,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 			if (WaitForMultipleObjects(2, hs, FALSE, 8) == WAIT_OBJECT_0 ||
 			    m_hasPendingWork.load(std::memory_order_acquire) || m_stop.load(std::memory_order_acquire)) {
 				m_presPaceDelayMs *= 0.5f;
+				DebugSessionRecordReplaySkip(2u);
 				return false;
 			}
 		}
@@ -230,8 +235,10 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	// Adaptive GPU pipeline depth: 1-in-flight when GPU-bound (cuts queue lag 50% at 1440p/AO), 3-4 on >=1000-2000 FPS GPUs.
 	if (sleepIfIdle) {
 		const float fps = m_measuredRenderFps.load(std::memory_order_relaxed);
-		if (!ShouldBypassGpuPaceQuery(cap, fps) && !WaitForGpuPaceSlot(ComputeGpuPaceDepth(cap, fps), true))
+		if (!ShouldBypassGpuPaceQuery(cap, fps) && !WaitForGpuPaceSlot(ComputeGpuPaceDepth(cap, fps), true)) {
+			DebugSessionRecordReplaySkip(3u);
 			return false;
+		}
 	}
 	LARGE_INTEGER now{};
 	QueryPerformanceCounter(&now);
@@ -252,9 +259,11 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	const bool hasLive = g_cfg.cameraInterp && m_liveViewFn &&
 	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, repEvalQpc, m_replayFrameId);
 	if (!hasLive) {
+		DebugSessionRecordReplaySkip(4u);
 		if (sleepIfIdle) WaitForSingleObject(m_evWake, 8);
 		return false;
 	}
+	DebugSessionRecordReplaySkip(6u);
 	const bool doRepDiag = ((++m_repDiagTick & 127u) == 0u);
 	bool doRepTs = false;
 	if (doRepDiag) {
@@ -323,10 +332,11 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	}
 
 	const bool isFsPres = m_isExclusiveFs.load(std::memory_order_acquire);
+	const UINT syncInt = (isFsPres && !g_cfg.allowTearing) ? 1u : 0u;
 	LARGE_INTEGER tp0{}, tp1{};
 	QueryPerformanceCounter(&tp0);
 	m_inPresent.store(true, std::memory_order_release);
-	HRESULT hr = m_swapChain->Present((isFsPres && !g_cfg.allowTearing) ? 1u : 0u, flags);
+	HRESULT hr = m_swapChain->Present(syncInt, flags);
 	if (hr == DXGI_ERROR_INVALID_CALL) {
 		const bool isFs = m_isExclusiveFs.load(std::memory_order_acquire);
 		if (isFs) m_fseSyncDue.store(true, std::memory_order_release);
@@ -358,6 +368,11 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	QueryPerformanceCounter(&tp1);
 	outEndQpc = tp1.QuadPart;
 	outPresMs = static_cast<float>(static_cast<double>(tp1.QuadPart - tp0.QuadPart) * m_qpcToMs);
+	if (IsDebugSessionActive()) {
+		const bool gAct = m_gammaActive.load(std::memory_order_relaxed);
+		const uint8_t gMid = gAct ? static_cast<uint8_t>(m_gammaRamp.red[128] >> 8u) : 128u;
+		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct, gMid);
+	}
 	const bool hasCefPres = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
 	if (hasCefPres && fromReplay && outPresMs >= 4.0f) {
 		m_paceDepthState = 1u; m_paceHoldFrames = 0u; m_wsdCooldownFrames = 128u;
@@ -752,6 +767,7 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 	IssueReportNotifyDeviceReset();
 	if (GetCurrentThreadId() == m_hwndThreadId && PauseForMainThreadSwapOp()) {
 		const HRESULT hr = m_swapChain->ResizeBuffers(SwapBufferCount(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
+		DebugSessionRecordResetEvent(w, h, !m_isExclusiveFs.load(std::memory_order_relaxed), m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeMain");
 		if (SUCCEEDED(hr)) { m_swapW = w; m_swapH = h; m_noTearFrames.store(4, std::memory_order_release); RecordLifecycle(LifecycleEvent::Resize, w, h); }
 		else { Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed); LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X) -> recovering backbuffer", w, h, static_cast<unsigned>(hr)); }
 		ResumeFromMainThreadSwapOp();
@@ -764,6 +780,7 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 		if (!s->m_swapChain || (!c->force && c->w == s->m_swapW && c->h == s->m_swapH)) return;
 		s->ReleaseBackbuffer();
 		const HRESULT hr = s->m_swapChain->ResizeBuffers(s->SwapBufferCount(), c->w, c->h, DXGI_FORMAT_B8G8R8A8_UNORM, s->m_swapChainFlags);
+		DebugSessionRecordResetEvent(c->w, c->h, !s->m_isExclusiveFs.load(std::memory_order_relaxed), s->m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeSync");
 		if (SUCCEEDED(hr)) { s->m_swapW = c->w; s->m_swapH = c->h; s->m_noTearFrames.store(4, std::memory_order_release); RecordLifecycle(LifecycleEvent::Resize, c->w, c->h); }
 		else { Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed); LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X) -> recovering backbuffer", c->w, c->h, static_cast<unsigned>(hr)); }
 		s->AcquireBackbuffer();
@@ -878,6 +895,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				if (!isNativeRes) { enteredNonNativeFse = true; fseTargetW = m_swapW; fseTargetH = m_swapH; }
 				m_isExclusiveFs.store(true, std::memory_order_release); m_noTearFrames.store(0, std::memory_order_release);
 				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, true, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
+				DebugSessionRecordResetEvent(m_swapW, m_swapH, false, true, static_cast<uint32_t>(hrRb), "EnterFSE");
 				LogInfo("D3D11Presenter: True Exclusive Fullscreen ACTIVE (%ux%u@%uHz, native=%d, rb=0x%08X)", m_swapW, m_swapH, m_displayRefreshHz, isNativeRes ? 1 : 0, static_cast<unsigned>(hrRb));
 			} else {
 				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + 1500ull;
@@ -891,6 +909,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 			RefreshDisplayHz();
 			m_isExclusiveFs.store(false, std::memory_order_release); m_noTearFrames.store(4, std::memory_order_release);
 			DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, false, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
+			DebugSessionRecordResetEvent(m_swapW, m_swapH, true, false, 0u, "ExitFSE");
 			m_fseRetryAfterMs = forceExit ? 0ull : (nowMs + 500ull); exitedFse = true;
 			LogInfo("D3D11Presenter: exited True Exclusive Fullscreen -> Borderless Flip (MainThread)");
 		}

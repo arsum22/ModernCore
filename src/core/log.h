@@ -22,6 +22,7 @@ enum class LifecycleEvent : uint8_t {
 };
 
 void LogInit();
+void LogMarkShutdown() noexcept;
 void LogShutdown();
 void LogInfo(const char *fmt, ...);
 void LogWarn(const char *fmt, ...);

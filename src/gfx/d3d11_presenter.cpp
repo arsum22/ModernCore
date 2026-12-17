@@ -236,8 +236,11 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
 		return false;
 	hr = m_dev->CreateRenderTargetView(m_bbTex, nullptr, &m_bbRtv);
 	IssueReportRecordGpuInfo(m_dev);
+	DebugSessionSetHwnd(m_hwnd);
 	DebugSessionRecordSwapMeta(w, h, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing,
 	                           m_isExclusiveFs.load(std::memory_order_relaxed), m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
+	DebugSessionRecordResetEvent(w, h, !m_isExclusiveFs.load(std::memory_order_relaxed),
+	                             m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "SwapInit");
 	return SUCCEEDED(hr) && m_bbRtv != nullptr;
 }
 
