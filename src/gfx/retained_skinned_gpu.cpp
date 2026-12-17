@@ -565,6 +565,7 @@ void RetainedGpuRenderer::ExecuteSkinnedBatch(const RetainedFrameEnv &env, const
 				gd.worldRow0[0] = in.ambientRgb[0];  gd.worldRow0[1] = in.ambientRgb[1];  gd.worldRow0[2] = in.ambientRgb[2];
 				gd.worldRow1[0] = in.sunColorRgb[0]; gd.worldRow1[1] = in.sunColorRgb[1]; gd.worldRow1[2] = in.sunColorRgb[2];
 				gd.worldRow2[0] = in.sunDir[0];      gd.worldRow2[1] = in.sunDir[1];      gd.worldRow2[2] = in.sunDir[2];
+				gd.worldRow0[3] = in.extraLight[0];  gd.worldRow1[3] = in.extraLight[1];  gd.worldRow2[3] = in.extraLight[2];
 				gd.texSlice    = r.texSlice;
 				gd.matColor    = in.matColor;
 				gd.flags       = in.flags & ~0x00100000u;

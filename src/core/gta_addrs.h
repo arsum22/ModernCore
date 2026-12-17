@@ -61,6 +61,7 @@ constexpr uintptr_t kWeaponFireInstantHit      = 0x0073FB10u;
 // RenderWare global lighting (gtasa-pc-matching: src/Game/RwStuff/lights.cpp, verified in exe)
 constexpr uintptr_t kLightAmbient              = 0x00C886E8u; // RpLight *pAmbient
 constexpr uintptr_t kLightDirect               = 0x00C886ECu; // RpLight *pDirect
+constexpr uintptr_t kLightExtraDirs            = 0x00C886F0u; // RpLight *pExtraDirectionals[6] (point lights near an entity)
 
 // RenderWare leaf pipelines & geometry lifecycle
 constexpr uintptr_t kEntityCreateRwObject      = 0x00533D30u;

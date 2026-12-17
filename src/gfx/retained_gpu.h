@@ -58,6 +58,7 @@ struct SkinnedDrawSubmit {
 	float                     ambientRgb[3];
 	float                     sunColorRgb[3];
 	float                     sunDir[3];
+	float                     extraLight[3]; // packed nearby point light: x=rgb 7:7:7 in [0,2], y=dir.xy 11:11, z=dir.z (0 = none)
 	uint8_t                   alphaBlend;
 	uint8_t                   zWrite;
 	uint8_t                   cullMode;  // 0=CCW, 1=NONE, 2=CW
