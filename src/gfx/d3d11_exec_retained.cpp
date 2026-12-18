@@ -241,7 +241,8 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 				reinterpret_cast<const WorldTextAnchor *>(buf.ArenaPtr(c.anchorArenaOff)), c.anchorCount,
 				m_subTickBackAlpha, static_cast<uint64_t>(buf.FrameSeq()),
 				m_recordingReplayCl, m_recordingReplayCl ? &wtUsed : nullptr,
-				m_recordingReplayCl ? &wtAbort : nullptr);
+				m_recordingReplayCl ? &wtAbort : nullptr,
+				reinterpret_cast<const char *>(buf.ArenaPtr(c.labelTextArenaOff)));
 			if (m_recordingReplayCl) {
 				if (wtAbort) {
 					AbortReplayCl("wtAbort");

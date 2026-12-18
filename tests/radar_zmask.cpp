@@ -118,7 +118,7 @@ void RetainedGpuRenderer::ExecuteIm3DBatch(const RetainedFrameEnv &, const World
 bool WorldTextGpuRenderer::Init(ID3D11Device *, bool) { return false; }
 void WorldTextGpuRenderer::Shutdown() {}
 void WorldTextGpuRenderer::Draw(ID3D11DeviceContext *, const D3DMATRIX &, const D3DMATRIX &, uint32_t, uint32_t,
-                                const WorldTextAnchor *, uint32_t, float, uint64_t, bool, bool *, bool *) {}
+	                            const WorldTextAnchor *, uint32_t, float, uint64_t, bool, bool *, bool *, const char *) {}
 void WorldTextGpuRenderer::UpdateReplayClCb(ID3D11DeviceContext *, const D3DMATRIX &, const D3DMATRIX &,
                                             uint32_t, uint32_t, float, uint32_t *) {}
 

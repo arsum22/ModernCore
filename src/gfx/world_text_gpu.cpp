@@ -179,7 +179,7 @@ bool WorldTextGpuRenderer::Init(ID3D11Device *dev, bool isVirtualGpu)
 	                  SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts, sizeof(opts))) &&
 	                  opts.MapNoOverwriteOnDynamicBufferSRV;
 	m_maxGlyphInsts     = isVirtualGpu ? kMaxGlyphInstsVirt : kMaxGlyphInsts;
-	m_insts.reserve(2048);
+	m_insts.reserve(m_maxGlyphInsts);
 	return dev != nullptr;
 }
 
@@ -603,7 +603,7 @@ void WorldTextGpuRenderer::UploadAtlas(ID3D11DeviceContext *ctx)
 	m_dirtyY1    = 0u;
 }
 
-void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a)
+void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a, const char *text)
 {
 	if ((a.flags & kWorldTextFlagHealthBar) != 0u) {
 		if (!IsValidHealthBarValue(a.health)) return;
@@ -640,43 +640,14 @@ void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a)
 		return;
 	}
 
-	wchar_t wbuf[168]{};
-	const int wlen = MultiByteToWideChar(CP_ACP, 0, a.text, -1, wbuf, 167);
+	auto &wbuf = m_labelScratch;
+	const int wlen = MultiByteToWideChar(CP_ACP, 0, text, -1, wbuf, static_cast<int>(kWorldLabelTextCapacity));
 	if (wlen <= 1) return;
 	const int nChars = wlen - 1;
 
-	// Pass 1: count lines & measure pixel width of each line (ignoring {RRGGBB} tags).
-	static constexpr int kMaxLines = 12;
-	float lineWidths[kMaxLines]{};
-	int   lineStarts[kMaxLines]{};
-	int   lineEnds[kMaxLines]{};
-	int   numLines = 0;
-
-	bool dirty = false;
-	int curStart = 0;
-	float curW = 0.0f;
-	for (int i = 0; i <= nChars; ++i) {
-		if (i == nChars || wbuf[i] == L'\n') {
-			if (numLines < kMaxLines) {
-				lineStarts[numLines] = curStart;
-				lineEnds[numLines]   = i;
-				lineWidths[numLines] = curW;
-				++numLines;
-			}
-			curStart = i + 1;
-			curW = 0.0f;
-			continue;
-		}
-		if (wbuf[i] == L'\r') continue;
-		uint32_t dummyCol = 0;
-		if (wbuf[i] == L'{' && ParseInlineColor(wbuf + i, nChars - i, 255u, dummyCol)) {
-			i += 7;
-			continue;
-		}
-		const GlyphInfo &g = GetOrRasterizeGlyph(wbuf[i], dirty);
-		curW += g.advance;
-	}
-	if (numLines == 0) return;
+	int numLines = 1;
+	for (int i = 0; i < nChars; ++i)
+		numLines += wbuf[i] == L'\n';
 
 	const uint32_t baseRgba  = ArgbToRgba(a.color);
 	const uint32_t alphaByte = (baseRgba >> 24) & 0xFFu;
@@ -690,13 +661,27 @@ void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a)
 		? floorf(15.0f - totalH)
 		: -floorf(totalH * 0.5f);
 
+	bool dirty = false;
+	int lineStart = 0;
 	for (int li = 0; li < numLines; ++li) {
-		float penX = -floorf(lineWidths[li] * 0.5f);
+		float lineWidth = 0.0f;
+		int lineEnd = lineStart;
+		for (; lineEnd < nChars && wbuf[lineEnd] != L'\n'; ++lineEnd) {
+			if (wbuf[lineEnd] == L'\r') continue;
+			uint32_t ignoredColor = 0u;
+			if (wbuf[lineEnd] == L'{' && ParseInlineColor(wbuf + lineEnd, nChars - lineEnd, alphaByte, ignoredColor)) {
+				lineEnd += 7;
+				continue;
+			}
+			lineWidth += GetOrRasterizeGlyph(wbuf[lineEnd], dirty).advance;
+		}
+
+		float penX = -floorf(lineWidth * 0.5f);
 		const float penY = startY + static_cast<float>(li) * m_lineHeight;
-		for (int i = lineStarts[li]; i < lineEnds[li]; ++i) {
+		for (int i = lineStart; i < lineEnd; ++i) {
 			if (wbuf[i] == L'\r') continue;
 			uint32_t nextCol = 0;
-			if (wbuf[i] == L'{' && ParseInlineColor(wbuf + i, lineEnds[li] - i, alphaByte, nextCol)) {
+			if (wbuf[i] == L'{' && ParseInlineColor(wbuf + i, lineEnd - i, alphaByte, nextCol)) {
 				curRgba = nextCol;
 				i += 7;
 				continue;
@@ -720,6 +705,7 @@ void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a)
 			}
 			penX += g.advance;
 		}
+		lineStart = lineEnd + 1;
 	}
 }
 
@@ -748,7 +734,7 @@ void WorldTextGpuRenderer::Draw(ID3D11DeviceContext *ctx, const D3DMATRIX &view,
                                 const WorldTextAnchor *anchors, uint32_t anchorCount,
                                 float subTickBackAlpha,
                                 uint64_t frameSeq, bool recordingCl,
-                                bool *outClUsed, bool *outClAbort)
+	                            bool *outClUsed, bool *outClAbort, const char *labelText)
 {
 	if (!ctx || !anchors || anchorCount == 0u || vpW == 0u || vpH == 0u) return;
 
@@ -808,7 +794,8 @@ void WorldTextGpuRenderer::Draw(ID3D11DeviceContext *ctx, const D3DMATRIX &view,
 			}
 			const uint32_t startInst = static_cast<uint32_t>(m_insts.size());
 			for (uint32_t i = 0u; i < anchorCount; ++i) {
-				AppendAnchorInstances(anchors[i]);
+				const auto &a = anchors[i];
+				AppendAnchorInstances(a, labelText ? labelText + a.labelTextOffset : a.text);
 				if (m_insts.size() >= m_maxGlyphInsts) break;
 			}
 			const uint32_t batchCount = static_cast<uint32_t>(m_insts.size()) - startInst;

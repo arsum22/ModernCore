@@ -365,7 +365,26 @@ struct CmdWorldTextBatch {
 	D3DMATRIX proj;
 	uint32_t  anchorArenaOff;
 	uint32_t  anchorCount;
+	uint32_t  labelTextArenaOff;
 };
+
+inline bool PackWorldTextBatch(auto &cmd, CmdWorldTextBatch &batch, const WorldTextAnchor *items, uint32_t count,
+                               const char *text, uint32_t textBytes)
+{
+	if (!items || count == 0 || (textBytes && !text) ||
+	    count > (UINT32_MAX - textBytes) / sizeof(WorldTextAnchor)) return false;
+	const uint32_t bytes = count * static_cast<uint32_t>(sizeof(WorldTextAnchor));
+	// The strings and anchors must survive replay together, including when the arena cannot grow.
+	const uint32_t off = cmd.AllocArena(nullptr, bytes + textBytes);
+	if (off == FrameCmdBuffer::kInvalidArenaOff) return false;
+	auto *dst = cmd.ArenaPtrMut(off);
+	memcpy(dst, items, bytes);
+	if (textBytes) memcpy(dst + bytes, text, textBytes);
+	batch.anchorArenaOff = off;
+	batch.anchorCount = count;
+	batch.labelTextArenaOff = textBytes ? off + bytes : FrameCmdBuffer::kInvalidArenaOff;
+	return true;
+}
 
 // Pure-POD D3D9 state snapshot (ZERO COM pointers -> zero UAF) for bit-exact Sim/Replay/Readback parity.
 struct PodExecState {

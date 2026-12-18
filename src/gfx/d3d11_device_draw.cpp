@@ -266,25 +266,22 @@ bool ProxyD3D11Device9::GetLast3DEyePos(float outEye[3])
 	return m_hasLast3DView;
 }
 
-uint32_t ProxyD3D11Device9::SubmitWorldTextBatch(const WorldTextAnchor *items, uint32_t count)
+uint32_t ProxyD3D11Device9::SubmitWorldTextBatch(const WorldTextAnchor *items, uint32_t count,
+                                              const char *labelText, uint32_t labelTextBytes)
 {
 	if (!items || count == 0) return UINT32_MAX;
 	FlushRetainedIfPending();
 	if (!m_hasLast3DView) return UINT32_MAX;
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
 	auto &cmd = Cmd();
-	const uint32_t bytes = count * static_cast<uint32_t>(sizeof(WorldTextAnchor));
-	const uint32_t off   = cmd.AllocArena(items, bytes);
-	if (off == FrameCmdBuffer::kInvalidArenaOff) return UINT32_MAX;
-	m_curStats.worldText += count;
 	CmdWorldTextBatch c{};
-	c.view           = m_last3DView;
-	c.proj           = m_last3DProj;
-	c.anchorArenaOff = off;
-	c.anchorCount    = count;
+	c.view = m_last3DView;
+	c.proj = m_last3DProj;
+	if (!PackWorldTextBatch(cmd, c, items, count, labelText, labelTextBytes)) return UINT32_MAX;
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	m_curStats.worldText += count;
 	cmd.Emit(CmdOp::WorldTextBatch, c);
 	const uint32_t sliceIdx = static_cast<uint32_t>(m_worldTextArenaSlices.size());
-	m_worldTextArenaSlices.push_back({ cmd.FrameSeq(), off, count });
+	m_worldTextArenaSlices.push_back({ cmd.FrameSeq(), c.anchorArenaOff, count });
 	return sliceIdx;
 }
 
