@@ -78,11 +78,24 @@ void EnsureShaderCacheLoaded()
 	}
 	HANDLE hf = CreateFileW(g_shCachePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
 	                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (hf == INVALID_HANDLE_VALUE) return;
+	const bool writable = hf != INVALID_HANDLE_VALUE;
+	if (!writable) {
+		const DWORD err = GetLastError();
+		if (err == ERROR_FILE_NOT_FOUND) return;
+		// A concurrent append can only expose a partial tail. Only its writer may truncate it.
+		hf = CreateFileW(g_shCachePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		g_shCachePath[0] = L'\0';
+		if (hf == INVALID_HANDLE_VALUE) {
+			LogWarn("ShaderCache: disk lookup failed (open=%lu read=%lu)", err, GetLastError());
+			return;
+		}
+		LogInfo("ShaderCache: read-only disk cache (open=%lu)", err);
+	}
 	LARGE_INTEGER fsz{};
 	if (!GetFileSizeEx(hf, &fsz)) { CloseHandle(hf); return; }
 	if (fsz.QuadPart < 8LL || fsz.QuadPart > kMaxShaderCacheBytes) {
-		TrimShaderCache(hf, 0);
+		if (writable) TrimShaderCache(hf, 0);
 		CloseHandle(hf);
 		return;
 	}
@@ -94,7 +107,7 @@ void EnsureShaderCacheLoaded()
 	memcpy(&magic, raw.data(), 4);
 	memcpy(&ver, raw.data() + 4, 4);
 	if (magic != kShaderCacheMagic || ver != kShaderCacheVer) {
-		TrimShaderCache(hf, 0);
+		if (writable) TrimShaderCache(hf, 0);
 		CloseHandle(hf);
 		return;
 	}
@@ -126,7 +139,7 @@ void EnsureShaderCacheLoaded()
 		g_shCache[h.hash] = std::move(b);
 	}
 	// Appending past a partial record makes every later shader unreachable at the next launch.
-	if (off < rd) TrimShaderCache(hf, off);
+	if (writable && off < rd) TrimShaderCache(hf, off);
 	CloseHandle(hf);
 	if (!g_shCache.empty())
 		LogInfo("ShaderCache: loaded %zu precompiled D3D11 shaders from disk", g_shCache.size());

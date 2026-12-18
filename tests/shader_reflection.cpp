@@ -364,6 +364,19 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 	load();
 	Check(mc::g_compiles == cold, "Recompiled cached pixel shaders on restart without a writable game folder");
 
+	// A second reader or a read-only file must not turn a complete cache into a cold start.
+	HANDLE reader = CreateFileA(cache.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	Check(reader != INVALID_HANDLE_VALUE, "Open cache with write sharing denied");
+	restart();
+	load();
+	Check(mc::g_compiles == cold, "Recompiled a valid cache while another reader held the file");
+	if (reader != INVALID_HANDLE_VALUE) CloseHandle(reader);
+	Check(SetFileAttributesA(cache.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE, "Make DXBC fixture read-only");
+	restart();
+	load();
+	Check(mc::g_compiles == cold, "Recompiled a valid read-only DXBC cache");
+	Check(SetFileAttributesA(cache.c_str(), FILE_ATTRIBUTE_NORMAL) != FALSE, "Restore writable DXBC fixture");
+
 	// A partial header after the last complete record must not hide the next saved shader.
 	CreateDirectoryA(mc::g_fixtureDir.c_str(), nullptr);
 	restart();
