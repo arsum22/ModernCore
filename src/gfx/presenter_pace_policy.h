@@ -7,6 +7,28 @@
 
 namespace mc::gfx {
 
+struct PresentSchedule {
+	int64_t nextQpc = 0;
+	uint32_t capFps = 0;
+
+	bool SetCap(uint32_t cap)
+	{
+		if (capFps == cap) return false;
+		capFps = cap;
+		nextQpc = 0;
+		return true;
+	}
+
+	bool TryAdvance(int64_t now, int64_t period)
+	{
+		if (nextQpc > now) return false;
+		if (nextQpc == 0) nextQpc = now;
+		nextQpc += period;
+		if (now - nextQpc > period) nextQpc = now + period;
+		return true;
+	}
+};
+
 struct GpuBoundNoReplayState {
 	uint32_t noReplaySimStreak = 0u;
 	uint32_t gpuRecoverStreak  = 0u;

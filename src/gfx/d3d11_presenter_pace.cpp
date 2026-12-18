@@ -166,9 +166,12 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	}
 
 	const uint32_t cap = GetMaxFps();
+	// A GPU wait interrupted by new Sim work or a missing live view must leave this slot available.
+	PresentSchedule replaySchedule = m_presentSchedule;
 	if (cap > 0u) {
 		m_presPaceDelayMs = 0.0f;
-		if (!WaitForPresentSlot(cap, true)) {
+		replaySchedule.SetCap(cap);
+		if (!WaitForPresentSlot(replaySchedule, true)) {
 			DebugSessionRecordReplaySkip(1u);
 			return false;
 		}
@@ -223,6 +226,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 		if (sleepIfIdle) WaitForSingleObject(m_evWake, 8);
 		return false;
 	}
+	if (cap > 0u) m_presentSchedule = replaySchedule;
 	DebugSessionRecordReplaySkip(6u);
 	const bool doRepDiag = ((++m_repDiagTick & 127u) == 0u);
 	bool doRepTs = false;
@@ -546,29 +550,17 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 	}
 }
 
-bool D3D11Presenter::WaitForPresentSlot(uint32_t cap, bool yieldOnWake)
+bool D3D11Presenter::WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake)
 {
-	if (cap == 0u)
-		return true;
-	if (cap != m_lastCapFps) {
-		m_lastCapFps     = cap;
-		m_nextPresentQpc = 0;
-	}
-	const int64_t minPeriod  = m_qpcFreq / static_cast<int64_t>(cap);
+	if (schedule.capFps == 0u) return true;
+	const int64_t minPeriod  = m_qpcFreq / static_cast<int64_t>(schedule.capFps);
 	const int64_t spinMargin = m_qpcFreq / 2000LL; // 0.5 ms spin tail for microsecond pacing
 
 	for (;;) {
 		LARGE_INTEGER now{};
 		QueryPerformanceCounter(&now);
-		if (m_nextPresentQpc == 0)
-			m_nextPresentQpc = now.QuadPart;
-		const int64_t rem = m_nextPresentQpc - now.QuadPart;
-		if (rem <= 0) {
-			m_nextPresentQpc += minPeriod;
-			if (now.QuadPart - m_nextPresentQpc > minPeriod)
-				m_nextPresentQpc = now.QuadPart + minPeriod;
-			return true;
-		}
+		if (schedule.TryAdvance(now.QuadPart, minPeriod)) return true;
+		const int64_t rem = schedule.nextQpc - now.QuadPart;
 		if (rem > spinMargin && m_paceTimer) {
 			const int64_t wait100ns = ((rem - spinMargin) * 10000000LL) / m_qpcFreq;
 			if (wait100ns > 1000LL) {
