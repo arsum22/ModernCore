@@ -35,6 +35,7 @@ public:
 
 private:
 	World2DAnchorCollector();
+	void ClearCapturedAnchors();
 
 	struct RawCalcAnchor {
 		float    worldPos[3];

@@ -176,6 +176,11 @@ void World2DReproj::ClearFrame()
 	m_active      = false;
 	m_anchorCount = 0u;
 	m_tagWritePos = 0u;
+	m_hasPrevFrame = false;
+	m_hasCalcScreenAnchors = false;
+	m_prevClusters.clear();
+	m_currClusters.clear();
+	m_matchedRects.clear();
 }
 
 void World2DReproj::BeginSimFrame(const CmdWorld2DAnchors *cmd, const World2DAnchor *anchors, uint32_t count)
@@ -186,6 +191,8 @@ void World2DReproj::BeginSimFrame(const CmdWorld2DAnchors *cmd, const World2DAnc
 		ClearFrame();
 		return;
 	}
+	if (m_active && (cmd->vpW != m_vpW || cmd->vpH != m_vpH))
+		ClearFrame();
 	if (m_active) {
 		m_prevClusters.swap(m_currClusters);
 		m_prevSimView = m_simView;

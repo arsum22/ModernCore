@@ -157,8 +157,8 @@ World2DAnchorCollector &World2DAnchorCollector::Instance()
 World2DAnchorCollector::World2DAnchorCollector()
 {
 	m_calcAnchors.reserve(mc::gfx::kMaxWorld2DAnchors);
-	m_pedAnchors.reserve(256u);
-	m_vehAnchors.reserve(256u);
+	m_pedAnchors.reserve(mc::gfx::kMaxWorld2DAnchors);
+	m_vehAnchors.reserve(mc::gfx::kMaxWorld2DAnchors);
 	m_prevCalcAnchors.reserve(mc::gfx::kMaxWorld2DAnchors);
 	m_nextPrevCalcAnchors.reserve(mc::gfx::kMaxWorld2DAnchors);
 	m_outAnchors.reserve(mc::gfx::kMaxWorld2DAnchors);
@@ -188,18 +188,21 @@ void World2DAnchorCollector::Shutdown()
 {
 	g_collectorActive = false;
 	m_installed       = false;
-	m_calcAnchors.clear();
-	m_pedAnchors.clear();
-	m_vehAnchors.clear();
-	m_prevCalcAnchors.clear();
-	m_nextPrevCalcAnchors.clear();
-	m_outAnchors.clear();
+	ResetFrame();
 }
 
 void World2DAnchorCollector::ResetFrame()
 {
+	ClearCapturedAnchors();
+	m_prevCalcAnchors.clear();
+	m_nextPrevCalcAnchors.clear();
+}
+
+void World2DAnchorCollector::ClearCapturedAnchors()
+{
 	m_calcAnchors.clear();
 	m_pedAnchors.clear();
+	// Vehicle grid indices are valid only for the lifetime of this frame's vector contents.
 	m_vehAnchors.clear();
 	m_outAnchors.clear();
 	m_calcScreenGrid.Reset();
@@ -352,6 +355,8 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 	}
 
 	const auto &mt = MotionTracker::Instance();
+	if (vpW != m_lastVpW || vpH != m_lastVpH)
+		m_prevCalcAnchors.clear();
 	m_lastVpW = vpW;
 	m_lastVpH = vpH;
 	const float fVpW = static_cast<float>(vpW);
@@ -512,10 +517,7 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 		                          m_outAnchors.data(), static_cast<uint32_t>(m_outAnchors.size()));
 	}
 
-	m_calcAnchors.clear();
-	m_pedAnchors.clear();
-	m_vehAnchors.clear();
-	m_calcScreenGrid.Reset();
+	ClearCapturedAnchors();
 }
 
 } // namespace mc::retained
