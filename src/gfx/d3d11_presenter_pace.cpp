@@ -730,7 +730,7 @@ void D3D11Presenter::PauseRenderTask(void *user, ID3D11Device *, ID3D11DeviceCon
 	s->ReleaseBackbuffer();
 	SetEvent(s->m_evMainPaused);
 	while (WaitForSingleObject(s->m_evMainResume, 250) == WAIT_TIMEOUT) {
-		s->m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
+		s->RenderHeartbeat();
 		if (s->m_stop.load(std::memory_order_acquire))
 			break;
 	}

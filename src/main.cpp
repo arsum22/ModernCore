@@ -2,6 +2,7 @@
 #include "core/config.h"
 #include "core/debug_diag.h"
 #include "core/sim_tick_diagnostics.h"
+#include "core/stall_progress.h"
 #include "core/debug_session.h"
 #include "core/gta_addrs.h"
 #include "core/issue_reporter.h"
@@ -45,6 +46,7 @@ bool                        g_isDuplicateInst    = false;
 mc::gfx::ProxyD3D11Device9 *g_activeDev  = nullptr;
 DWORD                       g_lastStatMs = 0;
 DWORD                       g_lastTelMs  = 0;
+mc::SimTickWindow           g_simWindow{}; // [SimThread]
 
 bool ProvideLiveView1000Hz(D3DMATRIX &outView, float &outSubTickAlpha, float &outProjScale, float &outRadarDYaw, int64_t nowQpc, uint64_t frameId)
 {
@@ -106,13 +108,18 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	mc::ui::TickOverlayController();
 
 	static LARGE_INTEGER s_qpcFreq{};
-	static mc::SimTickWindow s_simWindow{};
 	static float s_maxSimGapMs = 0.0f;
 	static DWORD s_lastSimSpikeLogMs = 0;
 	if (s_qpcFreq.QuadPart == 0) QueryPerformanceFrequency(&s_qpcFreq);
 	const DWORD now = GetTickCount();
-	const auto tick = s_simWindow.Advance(mc::Diag(), presentStartQpc, s_qpcFreq.QuadPart,
-	                                      g_activeDev && g_activeDev->LastFocused());
+	const bool focused = g_activeDev && g_activeDev->LastFocused();
+	const auto tick = g_simWindow.Advance(mc::Diag(), presentStartQpc, s_qpcFreq.QuadPart, focused);
+	if (tick.longGap && (tick.wasFocused || focused)) {
+		const auto progress = mc::g_stallProgress.Sample(now);
+		mc::LogInfo("SIM_GAP: dt=%.1fms frame=%llu focus=%d->%d has3D=%d rtAgeMs=%d returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d",
+		            tick.gapMs, static_cast<unsigned long long>(frameId), tick.wasFocused, focused, has3DView,
+		            progress.renderAge, progress.attemptAge, progress.acceptedAge, progress.acceptedFrame, progress.replay);
+	}
 	if (tick.active && g_activeDev) {
 		const float simGapMs = tick.gapMs;
 		if (simGapMs > s_maxSimGapMs) s_maxSimGapMs = simGapMs;
@@ -255,6 +262,7 @@ bool IsD3DCursorVisibleBridge()
 void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 {
 	g_activeDev  = dev;
+	g_simWindow = {};
 	g_lastStatMs = GetTickCount();
 	g_lastTelMs  = 0;
 	mc::IssueReportUploadPendingCrashAsync();

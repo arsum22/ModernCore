@@ -7,6 +7,7 @@ namespace mc {
 
 struct SimTickSample {
 	bool active;
+	bool longGap, wasFocused;
 	float gapMs;
 	uint64_t texCrQpc, texUpQpc, presQpc;
 	uint32_t texCrCnt, readbacks, fonts;
@@ -27,7 +28,7 @@ struct SimTickWindow {
 			? static_cast<float>(static_cast<double>(startQpc - lastQpc) * 1000.0 / static_cast<double>(freq))
 			: 0.0f;
 		const SimTickSample sample{
-			valid && wasFocused && focused && gapMs < 500.0f, gapMs,
+			valid && wasFocused && focused && gapMs < 500.0f, valid && gapMs >= 500.0f, wasFocused, gapMs,
 			dg.simTexCrQpc, dg.simTexUpQpc, dg.simPresQpc, dg.simTexCrCnt, rb - prevRb, fnt - prevFnt
 		};
 		// Filtering the sample must never move its costs into the next tick.

@@ -2,6 +2,7 @@
 #include "d3d11_presenter.h"
 #include "d3d11_formats.h"
 #include "../core/config.h"
+#include "../core/stall_progress.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_cpu_profiler.h"
 #include "../core/debug_session.h"
@@ -491,7 +492,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 				YieldProcessor();
 				continue;
 			}
-			m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
+			RenderHeartbeat();
 			if (m_stop.load(std::memory_order_acquire) || !ExecuteDecoupledReplay(false)) {
 				hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
 				break;
@@ -707,6 +708,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	int64_t endQpc = 0;
 	if (m_needSwapRecreate.load(std::memory_order_acquire)) { UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, 0.0f, endQpc, fromReplay, E_FAIL); return; }
 	const HRESULT hr = PresentSwapChain(flags, fromReplay && (noTear == 0), true, presMs, endQpc);
+	g_stallProgress.Present(static_cast<uint32_t>(GetTickCount64()), static_cast<uint32_t>(m_lastFrameId),
+	                        fromReplay, IsSubmittedPresent(hr));
 	if (curCap != 0u || !IsHybridGpu() || m_isExclusiveFs.load(std::memory_order_relaxed)) {
 		m_presPaceDelayMs = 0.0f;
 	} else if (fromReplay && noTear == 0) {
@@ -927,6 +930,13 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	}
 }
 
+void D3D11Presenter::RenderHeartbeat()
+{
+	const uint64_t now = GetTickCount64();
+	m_heartbeatMs.store(now, std::memory_order_release);
+	g_stallProgress.RenderBeat(static_cast<uint32_t>(now));
+}
+
 void D3D11Presenter::ThreadLoop()
 {
 	LARGE_INTEGER freq{};
@@ -935,8 +945,7 @@ void D3D11Presenter::ThreadLoop()
 	m_qpcToMs = 1000.0 / static_cast<double>(m_qpcFreq);
 
 	for (;;) {
-		if ((++m_hbCounter & 63u) == 0u)
-			m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
+		if ((++m_hbCounter & 63u) == 0u) RenderHeartbeat();
 
 		// Resource creation can observe removal before the next Present, or prevent that Present entirely.
 		const HRESULT textureLoss = m_textureLoss.Reason();
@@ -970,7 +979,7 @@ void D3D11Presenter::ThreadLoop()
 		}
 
 		if (hasWork) {
-			m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
+			RenderHeartbeat();
 			DrainStaticTexUploads(0, !syncWaiting);
 			ExecutePresent(wi);
 			// During heavy streaming bursts (preserveReplay), interleave a live Replay frame
@@ -1036,7 +1045,7 @@ void D3D11Presenter::ThreadLoop()
 			}
 			if (m_hasPendingWork.load(std::memory_order_acquire) || m_stop.load(std::memory_order_acquire))
 				continue;
-			m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
+			RenderHeartbeat();
 			WaitForSingleObject(m_evWake, 33);
 			continue;
 		}
@@ -1046,7 +1055,7 @@ void D3D11Presenter::ThreadLoop()
 		}
 		if (m_hasPendingWork.load(std::memory_order_acquire) || m_stop.load(std::memory_order_acquire))
 			continue;
-		m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
+		RenderHeartbeat();
 		WaitForSingleObject(m_evWake, 16);
 	}
 }

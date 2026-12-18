@@ -139,6 +139,7 @@ private:
 
 	static DWORD WINAPI ThreadEntry(LPVOID param);
 	void ThreadLoop();
+	void RenderHeartbeat();
 	bool CreateSwapChainAndBackbuffer(UINT w, UINT h);
 	void ReleaseBackbuffer();
 	void AcquireBackbuffer();

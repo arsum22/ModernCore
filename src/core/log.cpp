@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "log.h"
+#include "stall_progress.h"
 #include "config.h"
 #include "issue_reporter.h"
 #include "patch.h"
@@ -372,6 +373,8 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 
 		reportedCurrentHang = true;
 		lastReportedBeat = beat;
+		const bool foreground = g_wdHwnd && GetForegroundWindow() == g_wdHwnd;
+		const auto progress = g_stallProgress.Sample(static_cast<uint32_t>(now));
 
 		CONTEXT simCtx{};
 		CONTEXT renCtx{};
@@ -393,11 +396,14 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 		                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (hf != INVALID_HANDLE_VALUE) {
 			SetFilePointer(hf, 0, nullptr, FILE_END);
-			char hdr[512];
+			char hdr[768];
 			const int hl = _snprintf_s(hdr, sizeof(hdr), _TRUNCATE,
 			                           "ModernCore 1.3 beta unstable by Softik Inquisitor | tg: @softik_inquisitor - Hang Watchdog\r\n"
-			                           "Build=%s %s\r\n%s\r\n\r\n=== SimThread (Main) ===\r\n",
-			                           __DATE__, __TIME__, summary);
+			                           "Build=%s %s\r\n%s\r\n"
+			                           "Progress started=%d fg=%d rtAgeMs=%d returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d\r\n"
+			                           "\r\n=== SimThread (Main) ===\r\n",
+			                           __DATE__, __TIME__, summary, progress.started, foreground, progress.renderAge,
+			                           progress.attemptAge, progress.acceptedAge, progress.acceptedFrame, progress.replay);
 			WriteCrashStr({hf}, hdr, hl);
 			if (gotSim)
 				WriteContextStackTrace({hf}, simCtx);
@@ -530,6 +536,7 @@ void HangWatchdogStart(void *hwnd, void *renderThread)
 {
 	if (g_wdThread)
 		return;
+	g_stallProgress.Reset();
 	g_wdHwnd = static_cast<HWND>(hwnd);
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
 	                &g_wdSimThread, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
@@ -546,6 +553,7 @@ void HangWatchdogStart(void *hwnd, void *renderThread)
 
 void HangWatchdogBeat()
 {
+	g_stallProgress.SimBeat();
 	g_simBeatMs.store(GetTickCount64(), std::memory_order_release);
 }
 
