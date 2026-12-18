@@ -25,10 +25,26 @@ constexpr int64_t kPub = 1000000, kPeriod = 10000;
 constexpr uint32_t kSeq = 17;
 
 struct Fixture {
+	friend void SeedRecovery(Fixture, int16_t, int64_t, int64_t, float);
 	friend void Seed(Fixture, int16_t, int64_t, float, float);
 };
 template<auto Slots, auto Sub, auto Cached>
 struct Access {
+	friend void SeedRecovery(Fixture, int16_t mode, int64_t pub, int64_t period, float travel)
+	{
+		auto &cam = Camera1000Hz::Instance();
+		cam.*Cached = UINT64_MAX;
+		auto &s = (cam.*Slots)[2];
+		s.frameId = 2;
+		s.mode = mode;
+		s.hasTarget = s.subTickAllowed = s.mouseIgnored = true;
+		s.snapped = false;
+		s.publishQpc = pub;
+		s.simPeriodQpc = period;
+		s.prevTargetPos[0] = 0;
+		s.currTargetPos[0] = travel;
+		(cam.*Sub).valid = false;
+	}
 	friend void Seed(Fixture, int16_t mode, int64_t pub, float start, float end)
 	{
 		auto &cam = Camera1000Hz::Instance();
@@ -143,6 +159,75 @@ bool CheckOccupant(float carStep, float pedStep, bool pedFirst, bool sameTick, b
 	return fabsf(root[0] - expected) < 0.0001f && fabsf(skinned[3] - expected) < 0.0001f;
 }
 
+bool CheckStalledScene(Fixture f, int16_t mode, int64_t sceneUs, int64_t recoveryUs, float travel)
+{
+	g_rtSnapValid = false;
+	g_snap.boneCount = g_reg.boneCount = 1;
+	g_snap.hasPrev = g_snap.hasPrevVeh = g_snap.hasVeh = true;
+	g_snap.vehPublishQpc = g_snap.publishQpc = kPub;
+	g_snap.vehPeriodQpc = g_snap.periodQpc = kPeriod;
+	RigidPose base{};
+	base.quat[3] = base.scale[0] = base.scale[1] = base.scale[2] = 1;
+	g_snap.prevVeh = g_snap.currVeh = g_snap.prevNode[0] = g_snap.currNode[0] = base;
+	g_snap.prevVeh.pos[0] = g_snap.prevNode[0].pos[0] = -1;
+	g_reg.invBind[0].right.x = g_reg.invBind[0].up.y = g_reg.invBind[0].at.z = 1;
+	g_reg.hasCapBones = g_mreg.hasCapVeh = true;
+	g_reg.capBones[0] = g_mreg.capVeh = base;
+	g_mreg.vehCount = 1;
+	g_mreg.vehIds[0] = 11;
+	g_preSyncedPed = g_preSyncedVeh = true;
+	const int64_t cut = kPub + sceneUs;
+	// PreRender already published both roots. At Present the full camera cuts on an expired interval.
+	SyncLocalLivePoseFrameSeq(kSeq, cut, 0, true);
+
+	constexpr int64_t period = 32000;
+	const int64_t next = cut + recoveryUs;
+	g_reg.capBones[0].pos[0] = g_mreg.capVeh.pos[0] = travel;
+	// The game normally samples the hierarchy here. Supply the same one-bone pose without a GTA process.
+	AdvancePedSnapLocked(g_reg.capBones, 1, next, period, true);
+	g_preSyncedPed = true;
+	SyncLocalLivePoseFrameSeq(kSeq + 1, next, period, false);
+	SeedRecovery(f, mode, next, period, travel);
+	bool ok = true;
+	for (int64_t us : { 0, 4096, 16000, 32000, 42000 }) {
+		const int64_t now = next + us;
+		D3DMATRIX view{};
+		float alpha{}, scale{}, radar{}, pos[3]{}, root[3]{}, bone[3]{};
+		if (!Camera1000Hz::Instance().BuildLiveView(view, alpha, scale, radar, now, 2)) return false;
+		mc::input::ExtractViewCamPos(view, pos);
+		LiveRigidDelta d{};
+		if (!ReadRtLocalVehRootPos(root, now) || !ReadLocalVehicleLiveDeltaOnly(kSeq + 1, d, now) ||
+		    !ReadLocalPedLiveBoneDeltaOnly(kSeq + 1, 0, bone, now)) return false;
+		const float expected = travel * (std::min)(1.0f, float(us) / float(period));
+		if (fabsf(pos[0] - expected) > 0.001f || fabsf(root[0] - expected) > 0.001f ||
+		    fabsf(d.deltaPos[0] + travel - expected) > 0.001f || fabsf(bone[0] + travel - expected) > 0.001f) {
+			std::printf("mode=%d gap=%lld offset=%lld camera=%.4f car=%.4f driver=%.4f error=%.4fm\n",
+			            mode, sceneUs, us, pos[0], root[0], bone[0] + travel, fabsf(pos[0] - root[0]));
+			ok = false;
+		}
+	}
+	return ok;
+}
+
+bool CheckSceneCut(bool forceSnap)
+{
+	g_preSyncedPed = g_preSyncedVeh = true;
+	g_snap.hasPrev = g_snap.hasPrevVeh = g_snap.hasVeh = true;
+	g_snap.vehPublishQpc = g_snap.publishQpc = kPub;
+	g_snap.vehPeriodQpc = g_snap.periodQpc = kPeriod;
+	g_reg.hasCapBones = g_mreg.hasCapVeh = true;
+	g_reg.boneCount = g_snap.boneCount = g_mreg.vehCount = 1;
+	g_snap.currVeh.pos[0] = g_snap.currNode[0].pos[0] = 2;
+	g_reg.capBones[0].pos[0] = g_mreg.capVeh.pos[0] = 3;
+	const int64_t present = kPub + 6000;
+	SyncLocalLivePoseFrameSeq(kSeq, present, kPeriod, forceSnap);
+	const auto expectedTime = forceSnap ? present : kPub;
+	const float expectedX = forceSnap ? 3.0f : 2.0f;
+	return g_snap.publishQpc == expectedTime && g_snap.vehPublishQpc == expectedTime &&
+	       g_snap.currVeh.pos[0] == expectedX && g_snap.currNode[0].pos[0] == expectedX &&
+	       g_snap.hasPrev == !forceSnap && g_snap.hasPrevVeh == !forceSnap;
+}
+
 }
 
 int main()
@@ -165,6 +250,13 @@ int main()
 		errors += !CheckOccupant(6, 6, pedFirst, false, false);
 		errors += !CheckOccupant(13, 13, pedFirst, true, false);
 		errors += !CheckOccupant(2, 2, pedFirst, true, true);
+	}
+	errors += !CheckSceneCut(false);
+	errors += !CheckSceneCut(true);
+	for (const int16_t mode : modes) {
+		errors += !CheckStalledScene(Fixture{}, mode, 639500, 62800, 10.52f);
+		errors += !CheckStalledScene(Fixture{}, mode, 385900, 10000, -1.27f);
+		errors += !CheckStalledScene(Fixture{}, mode, 252900, 10000, 1.85f);
 	}
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;

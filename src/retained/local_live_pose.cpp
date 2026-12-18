@@ -574,6 +574,10 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 	anc.frameSeq = frameSeq; anc.capQpc = nowQpc; anc.hasAttach = false; anc.attachBoneCount = 0u; anc.attachCount = 0u; anc.hasVeh = false; anc.vehCount = 0u; anc.hasPed = false; anc.pedBoneCount = 0u;
 	if (subAct && !prePed && hasCurNodes) AdvancePedSnapLocked(curNodes, g_reg.boneCount, nowQpc, overridePeriodQpc, overridePubQpc > 0 && overridePeriodQpc > 0, forceSnap);
 	if (g_reg.hasCapBones && g_reg.boneCount > 0u && g_reg.boneCount <= kMaxLocalLiveBones) {
+		// A camera cut discards the pre-render timeline. Rebase both captured poses at Present
+		// so a slow scene cannot expire only the vehicle history on the next ordinary tick.
+		if (subAct && prePed && forceSnap && g_mreg.hasCapVeh && g_mreg.vehCount > 0u)
+			AdvancePedSnapLocked(g_reg.capBones, g_reg.boneCount, nowQpc, overridePeriodQpc, true, true);
 		anc.hasPed = true; anc.pedBoneCount = static_cast<uint8_t>(g_reg.boneCount);
 		for (uint32_t b = 0; b < g_reg.boneCount; ++b) memcpy(anc.capPedBonePos[b], g_reg.capBones[b].pos, 12u);
 	}
@@ -596,7 +600,8 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 		anc.capVeh = g_mreg.capVeh; anc.vehCount = g_mreg.vehCount;
 		memcpy(anc.vehIds, g_mreg.vehIds, g_mreg.vehCount * sizeof(uint32_t));
 		anc.hasVeh = true;
-		if (subAct && !preVeh) AdvanceVehSnapLocked(g_mreg.capVeh, nowQpc, overridePeriodQpc, overridePubQpc > 0 && overridePeriodQpc > 0, forceSnap);
+		if (subAct && (!preVeh || forceSnap))
+			AdvanceVehSnapLocked(g_mreg.capVeh, nowQpc, overridePeriodQpc, overridePubQpc > 0 && overridePeriodQpc > 0, forceSnap);
 		AtomicMaxU32(g_stVehSlotsMax, g_mreg.vehCount);
 	} else { g_snap.hasVeh = false; }
 	g_seq.store(s + 2u, std::memory_order_release);
