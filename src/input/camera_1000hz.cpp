@@ -455,6 +455,7 @@ void Camera1000Hz::OnPadUpdateMouse()
 void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc)
 {
 	if (!g_cfg.cameraInterp) {
+		m_worldHandoff = {};
 		m_hasPrev = m_lastAllowed = false; m_emaPeriodQpc = m_prevSpanQpc = m_prevPublishQpc = m_interpOriginQpc = 0;
 		m_nomLockStreak = m_slowStreak = 0;
 		return;
@@ -472,8 +473,8 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	// Lock to exact nomPeriod when Sim keeps up; fast-attack + 4-tick return hysteresis when CPU-bound.
 	const int64_t onTargetHi = (nomPeriod * 27LL) / 25LL;
 	const int64_t maxValidDt = (std::max)(nomPeriod * 6LL, freqLi.QuadPart / 4LL);
-	if (m_hasPrev && m_prevPublishQpc > 0) {
-		const int64_t dt = nowLi.QuadPart - m_prevPublishQpc;
+	const int64_t dt = (m_hasPrev && m_prevPublishQpc > 0) ? nowLi.QuadPart - m_prevPublishQpc : 0;
+	if (dt > 0) {
 		if (dt >= nomPeriod / 2 && dt <= onTargetHi) {
 			m_slowStreak = 0;
 			if (m_emaPeriodQpc <= 0 || m_emaPeriodQpc == nomPeriod) m_emaPeriodQpc = nomPeriod;
@@ -495,8 +496,8 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		if (originQpc > nowLi.QuadPart) originQpc = nowLi.QuadPart;
 	}
 	const int64_t prevPubQpc = m_prevPublishQpc;
-	const float simDtMs = (m_hasPrev && prevPubQpc > 0 && freqLi.QuadPart > 0)
-		? static_cast<float>(static_cast<double>(nowLi.QuadPart - prevPubQpc) * 1000.0 / static_cast<double>(freqLi.QuadPart))
+	const float simDtMs = (freqLi.QuadPart > 0)
+		? static_cast<float>(static_cast<double>(dt) * 1000.0 / static_cast<double>(freqLi.QuadPart))
 		: 0.0f;
 	m_prevPublishQpc  = nowLi.QuadPart;
 	m_interpOriginQpc = originQpc;
@@ -604,7 +605,7 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		}
 	}
 	m_prevSpanQpc = spanQpc;
-	m_lastHandoffUPrev = next.snapped ? 0.0f : uPrev;
+	m_worldHandoff.Update(uPrev, dt, onTargetHi, freqLi.QuadPart);
 	if (!next.snapped && fabsf(uPrev) > 1e-4f) {
 		for (int i = 0; i < 3; ++i)
 			next.prevPos[i] = m_prevSnap.currPos[i] + uPrev * (m_prevSnap.prevPos[i] - m_prevSnap.currPos[i]);
@@ -616,7 +617,8 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 
 	if (next.hasTarget) {
 		if (!next.snapped && m_prevSnap.hasTarget) {
-			InterpolateCameraTarget(m_prevSnap.mode, m_prevSnap.prevTargetPos, m_prevSnap.currTargetPos, uPrev, next.prevTargetPos);
+			const float targetU = m_worldHandoff.TargetU(m_prevSnap.mode, uPrev);
+			InterpolateCameraTarget(m_prevSnap.mode, m_prevSnap.prevTargetPos, m_prevSnap.currTargetPos, targetU, next.prevTargetPos);
 			const float uPrevLoc = (std::clamp)(uPrev, -0.25f, 0.98f);
 			for (int i = 0; i < 3; ++i)
 				next.localOffPrev[i]  = m_prevSnap.localOffCurr[i]  + uPrevLoc * (m_prevSnap.localOffPrev[i]  - m_prevSnap.localOffCurr[i]);

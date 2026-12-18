@@ -18,11 +18,33 @@ inline float MapSmoothAlpha(float rawA)
 	return 1.0f + kMaxExtrap * (1.0f - expf(-ex / kMaxExtrap));
 }
 
+inline bool IsVehicleTarget(int16_t mode)
+{
+	return mode == 3 || mode == 18 || mode == 22;
+}
+
+struct WorldHandoff {
+	float u = 0.0f;
+	bool clearHistory = false;
+
+	void Update(float raw, int64_t dt, int64_t onTargetHi, int64_t freq)
+	{
+		// A 40 ms stall can disappear in the telemetry average. A scheduled 20 Hz tick is still on time.
+		const bool stalled = freq > 0 && dt > onTargetHi && dt > freq / 25;
+		// MotionTracker cannot carry a delta on the tick following a history reset.
+		u = (stalled || clearHistory || raw <= 0.0f) ? 0.0f : (raw > 0.98f ? 0.98f : raw);
+		clearHistory = stalled;
+	}
+
+	float EntityU() const { return clearHistory ? -1.0f : u; }
+	float TargetU(int16_t mode, float raw) const { return IsVehicleTarget(mode) ? u : raw; }
+};
+
 // Vehicle motion stops at the current pose on late frames. Use the same limit for
 // the camera target and its next handoff, independently of aim and orbit smoothing.
 inline void InterpolateCameraTarget(int16_t mode, const float prev[3], const float curr[3], float u, float out[3])
 {
-	if (u < 0.0f && (mode == 3 || mode == 18 || mode == 22)) u = 0.0f;
+	if (u < 0.0f && IsVehicleTarget(mode)) u = 0.0f;
 	for (int i = 0; i < 3; ++i)
 		out[i] = curr[i] + (prev[i] - curr[i]) * u;
 }
@@ -93,7 +115,7 @@ public:
 	bool    LastMouseIgnored() const { return m_prevSnap.mouseIgnored; }
 	bool    IsPadMouseBlocked() const { return m_padMouseBlocked.load(std::memory_order_relaxed); }
 	int16_t LastMode() const { return m_lastMode; }
-	float   LastHandoffUPrev() const { return m_lastHandoffUPrev; }
+	WorldHandoff LastWorldHandoff() const { return m_worldHandoff; }
 	static bool  IsAimingYawLockMode(int16_t m) { return m == 53 || m == 55 || m == 7 || m == 8 || m == 51; }
 	static float ComputeTransitionMouseGain(const uint8_t *camBase, const uint8_t *cam, float stepMs, float *outPitchGain = nullptr);
 	struct TransEvalParams {
@@ -320,7 +342,7 @@ private:
 	uint8_t               m_subSlowStreak    = 0;
 	uint8_t               m_nomLockStreak    = 0;
 	uint8_t               m_slowStreak       = 0;
-	float                 m_lastHandoffUPrev = 0.0f;
+	WorldHandoff          m_worldHandoff{}; // [SimThread]
 	volatile long         m_simTickId        = 0;
 	volatile long         m_lastMouseTickId = -1;
 	mutable float         m_rtLocalAim[4]    = { 0.0f, 0.0f, 0.0f, 1.0f };

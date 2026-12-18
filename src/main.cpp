@@ -78,13 +78,9 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			} else {
 				mc::retained::SyncLocalLivePoseFrameSeq(g_activeDev->CurrentFrameSeq(), simPubQpc, subPerQpc, cam.LastSimSnapped());
 			}
-			const float simDtMs = mc::TelemetryGetSimMs();
-			const float rawUPrev = cam.LastHandoffUPrev();
-			const bool isSimSpike = (simDtMs > 40.0f);
-			// World entities never extrapolate past alpha=1.0 (u=0.0): clamp uPrev to [0, 0.98] and clear carry (-1.0f)
-			// on SIM_SPIKEs (>40ms) so multi-frame stall jumps never whip peds/cars back-and-forth (#49077).
-			const float uPrevClamped = (isSimSpike || rawUPrev <= 0.0f) ? 0.0f : ((rawUPrev > 0.98f) ? 0.98f : rawUPrev);
-			const float uPrevEnt     = isSimSpike ? -1.0f : uPrevClamped;
+			const auto handoff = cam.LastWorldHandoff();
+			const float uPrevClamped = handoff.u;
+			const float uPrevEnt = handoff.EntityU();
 			mc::retained::MotionTracker::Instance().PatchHandoffUPrev(g_activeDev, uPrevEnt);
 			mc::retained::PedSkinBatcher::Instance().PatchHandoffUPrev(g_activeDev, uPrevEnt);
 			mc::retained::PedAttachLock::Instance().PatchHandoffUPrev(uPrevEnt);
