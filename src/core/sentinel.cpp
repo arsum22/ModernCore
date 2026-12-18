@@ -33,6 +33,7 @@ uint32_t                  g_tdrCount         = 0;
 DWORD                     g_lastVaTrimMs     = 0;
 char                      g_phase[32]        = "BOOT";
 char                      g_buildStamp[32]   = {};
+char                      g_bootReason[160]  = {}; // [SimThread] immutable after DLL attach
 
 const char *GetCurrentBuildStamp()
 {
@@ -132,6 +133,8 @@ void SentinelBootBegin()
 	int prevBoot  = 0;
 	int prevFails = 0;
 	int prevLvl   = static_cast<int>(target);
+	const char *prevPhase = "unknown";
+	g_bootReason[0] = '\0';
 	const char *curBuild = GetCurrentBuildStamp();
 	if (GetFileAttributesA(StatePath()) != INVALID_FILE_ATTRIBUTES) {
 		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
@@ -146,6 +149,13 @@ void SentinelBootBegin()
 			prevBoot  = GetPrivateProfileIntA("State", "BootInProgress", 0, StatePath());
 			prevFails = GetPrivateProfileIntA("State", "ConsecutiveFails", 0, StatePath());
 			prevLvl   = GetPrivateProfileIntA("State", "AutoDemoteLevel", static_cast<int>(target), StatePath());
+			if (prevBoot != 0) {
+				char saved[32]{};
+				GetPrivateProfileStringA("State", "LastPhase", "", saved, sizeof(saved), StatePath());
+				// Never copy arbitrary contents of the state file into an automatic report.
+				if (strcmp(saved, "INIT_D3D11") == 0) prevPhase = "INIT_D3D11";
+				if (strcmp(saved, "RUNNING_M4") == 0) prevPhase = "RUNNING_M4";
+			}
 			if (prevBoot == 0) {
 				WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
 				DeleteFileA(StatePath());
@@ -157,12 +167,8 @@ void SentinelBootBegin()
 		g_consecutiveFails = static_cast<uint32_t>(prevFails) + 1u;
 		if (g_consecutiveFails >= 3u) {
 			target = static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe);
-			LogWarn("Boot Sentinel: %u consecutive boot failures -> entering L1 Passive Safe-Mode", g_consecutiveFails);
 		} else if (g_consecutiveFails >= 2u) {
 			target = (prevLvl > 1) ? static_cast<uint32_t>(prevLvl - 1) : 1u;
-			LogWarn("Boot Sentinel: %u consecutive boot failures -> auto-demoting to L%u", g_consecutiveFails, target);
-		} else {
-			LogInfo("Boot Sentinel: single interrupted boot (e.g. modloader/Alt+F4) -> keeping full L%u", target);
 		}
 	} else {
 		g_consecutiveFails = 0;
@@ -176,6 +182,15 @@ void SentinelBootBegin()
 
 	if (!g_cfg.enabled) {
 		target = static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe);
+		LogInfo("Boot Sentinel: disabled by config, overlay unavailable");
+	} else if (prevBoot != 0) {
+		const bool passive = target == static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe);
+		_snprintf_s(g_bootReason, sizeof(g_bootReason), _TRUNCATE,
+		            "interrupted boots=%u prevPhase=%s prevLevel=L%d -> L%u%s",
+		            g_consecutiveFails, prevPhase, prevLvl, target,
+		            passive ? " Passive Safe-Mode, overlay unavailable for this launch" : "");
+		if (g_consecutiveFails > 1u) LogWarn("Boot Sentinel: %s", g_bootReason);
+		else LogInfo("Boot Sentinel: %s", g_bootReason);
 	}
 	if (localD3d9AlreadyLoaded && target > static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe)) {
 		LogInfo("Non-system d3d9.dll already loaded in memory -> bypassing automatically via system d3d9.dll");
@@ -294,6 +309,11 @@ DegradeLevel SentinelLevel()
 bool SentinelHadPrevBootFail()
 {
 	return g_consecutiveFails > 0u;
+}
+
+const char *SentinelBootReason()
+{
+	return g_bootReason;
 }
 
 const EnvInfo &SentinelEnv()

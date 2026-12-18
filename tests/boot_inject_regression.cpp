@@ -88,7 +88,11 @@ void IssueReportNotifyBootOrDegradeAsync(const char *, const char *)
 
 #include "../src/core/config.cpp"
 #include "../src/core/patch.cpp"
+static bool g_simulateGta10US = false;
+static bool TestGta10US() { return g_simulateGta10US || mc::IsGta10US(); }
+#define IsGta10US TestGta10US
 #include "../src/core/sentinel.cpp"
+#undef IsGta10US
 
 namespace {
 
@@ -292,6 +296,51 @@ void Test3_BootSentinelMultiLaunchRecovery()
 	DeleteFileA(mc::StatePath());
 }
 
+void TestAmazingInterruptedBoot()
+{
+	g_simulateGta10US = true;
+	mc::InitPaths(GetModuleHandleA(nullptr));
+	DeleteFileA(mc::StatePath());
+	mc::g_cfg = mc::Config{};
+	mc::g_cfg.enabled = true;
+	const unsigned levels[] = {4, 4, 3, 1, 4};
+	for (unsigned i = 0; i < 5; ++i) {
+		ResetSentinelGlobalsForTest();
+		mc::SentinelBootBegin();
+		Check(static_cast<unsigned>(mc::SentinelLevel()) == levels[i],
+		      "Amazing: unexpected level on launch %u", i + 1u);
+		Check(mc::SentinelHadPrevBootFail() == (i > 0 && i < 4),
+		      "Amazing: wrong interrupted-boot flag on launch %u", i + 1u);
+		const auto &log = mc::g_capturedLogs;
+		if (i > 0 && i < 4) {
+			Check(log.find(i == 1 ? "prevPhase=INIT_D3D11" : "prevPhase=RUNNING_M4") != std::string::npos,
+			      "Amazing: missing previous phase on launch %u", i + 1u);
+			const std::string reason = mc::SentinelBootReason();
+			Check(!reason.empty() && log.find(reason) != std::string::npos &&
+			      reason.find("-> L" + std::to_string(levels[i])) != std::string::npos,
+			      "Amazing: diagnostic reason differs from log on launch %u", i + 1u);
+		} else {
+			Check(!mc::SentinelBootReason()[0], "Amazing: stale diagnostic reason");
+		}
+		Check((log.find("overlay unavailable") != std::string::npos) == (i == 3),
+		      "Amazing: explain unavailable overlay only during passive boot");
+		if (i < 3) {
+			mc::SentinelSetPhase("INIT_D3D11");
+			if (i != 0) mc::SentinelSetPhase("RUNNING_M4");
+		}
+	}
+	Check(GetFileAttributesA(mc::StatePath()) == INVALID_FILE_ATTRIBUTES,
+	      "Amazing: stale boot guard after passive recovery");
+	mc::SentinelSetPhase("INIT_D3D11");
+	mc::SentinelSetPhase("UNRECOGNIZED");
+	ResetSentinelGlobalsForTest();
+	mc::SentinelBootBegin();
+	Check(strstr(mc::SentinelBootReason(), "prevPhase=unknown") != nullptr &&
+	      !strstr(mc::SentinelBootReason(), "UNRECOGNIZED"), "Amazing: unvalidated phase in boot report");
+	DeleteFileA(mc::StatePath());
+	g_simulateGta10US = false;
+}
+
 int RunE2eChild(const char *asiSrcPath, const char *dirArg, bool loadNonSysAfterMc)
 {
 	const std::string dir(dirArg);
@@ -470,6 +519,7 @@ int main(int argc, char **argv)
 	Test1_InitPathsDoesNotRenameModule();
 	Test2_SentinelDoesNotDropToL1WithNonSystemD3D9();
 	Test3_BootSentinelMultiLaunchRecovery();
+	TestAmazingInterruptedBoot();
 	TestSupersededPluginNames();
 	Test4_LiveModernCoreEndToEnd();
 

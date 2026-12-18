@@ -267,7 +267,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	g_lastTelMs  = 0;
 	mc::IssueReportUploadPendingCrashAsync();
 	if (mc::SentinelHadPrevBootFail())
-		mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-FAIL]", "Previous session failed during boot (Sentinel demoted)");
+		mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-FAIL]", mc::SentinelBootReason());
 	mc::JobSystem::Instance().InitLazy();
 	mc::ui::InitOverlayController();
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
@@ -342,7 +342,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID)
 		if (mc::SentinelLevel() == mc::DegradeLevel::kL1PassiveSafe) {
 			mc::IssueReportUploadPendingCrashAsync();
 			if (mc::g_cfg.enabled)
-				mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-L1]", "Entered L1 Passive Safe-Mode (local d3d9 or repeated boot fail)");
+				mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-L1]", mc::SentinelBootReason());
 		} else {
 			mc::InstallSupersededPluginGuard();
 			mc::gfx::SetDeviceReadyCallback(&OnMainDeviceReady);

@@ -38,6 +38,7 @@ void         SentinelOnTdr();
 bool         SentinelCheckVaPressure(uint32_t &outFreeVaMB);
 DegradeLevel SentinelLevel();
 bool         SentinelHadPrevBootFail();
+const char  *SentinelBootReason();
 const EnvInfo &SentinelEnv();
 void         SentinelShutdown();
 
