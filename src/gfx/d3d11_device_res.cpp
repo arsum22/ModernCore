@@ -943,10 +943,11 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	surf->EnsureCpuBuf();
 	const uint32_t w = surf->Desc().Width;
 	const uint32_t h = surf->Desc().Height;
+	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());
 	std::vector<uint8_t> convTmp;
 	uint8_t *rbDst = surf->CpuBuf().data();
 	uint32_t rbPitch = static_cast<uint32_t>(surf->CpuPitch());
-	if (surf->NeedsCpuConv()) {
+	if (convertReadback) {
 		convTmp.resize(static_cast<size_t>(w) * h * 4u);
 		rbDst   = convTmp.data();
 		rbPitch = w * 4u;
@@ -991,7 +992,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		ok = m_presenter.ReadbackTexToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, canPreserve, isMain);
 	}
 
-	if (ok && surf->NeedsCpuConv()) {
+	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
 		                 surf->CpuBuf().data(), surf->CpuPitch(), w, h);
 	}

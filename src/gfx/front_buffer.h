@@ -8,6 +8,12 @@
 
 namespace mc::gfx {
 
+inline bool NeedsReadbackConversion(D3DFORMAT format, bool needsCpuConversion)
+{
+	// XRGB needs opaque alpha on upload, but its readback already has the CPU buffer's byte layout.
+	return needsCpuConversion && format != D3DFMT_X8R8G8B8;
+}
+
 inline bool UsePresentedColor(bool frontBuffer, bool mainTarget, bool writtenThisFrame, bool replaySuppressed)
 {
 	// Present queues device state immediately. Flushing it before the first color write discards the resolved HUD.

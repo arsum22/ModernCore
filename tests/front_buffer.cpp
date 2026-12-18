@@ -45,5 +45,9 @@ int main()
 	to = {reinterpret_cast<uint8_t *>(dst), sizeof(dst), 2, 2, 8};
 	check(CopyFrontBuffer(from, to, {0, 0, 2, 2}) && dst[0] == 1 && dst[1] == 2 && dst[2] == 3 && dst[3] == 4,
 	      "game-size capture stays pixel exact");
+	check(!NeedsReadbackConversion(D3DFMT_X8R8G8B8, true), "XRGB textures can read back directly into their CPU buffer");
+	check(!NeedsReadbackConversion(D3DFMT_A8R8G8B8, false), "native BGRA textures read back directly");
+	check(NeedsReadbackConversion(D3DFMT_R5G6B5, true) &&
+	      NeedsReadbackConversion(D3DFMT_R8G8B8, true), "packed textures retain their conversion path");
 	return failures;
 }
