@@ -36,6 +36,30 @@
 #include "gfx/shader_cache.h"
 #include "gfx/world_text_gpu.h"
 
+static unsigned g_discards, g_appends, g_boxBytes;
+static bool g_legacySrv, g_hideMapData;
+static D3D11_FEATURE_DATA_D3D11_OPTIONS g_ignoredOptions{};
+static D3D11_MAPPED_SUBRESOURCE g_hiddenMapping{};
+
+static D3D11_MAP ObserveMap(ID3D11Buffer *buf, D3D11_MAP mode)
+{
+	D3D11_BUFFER_DESC desc{};
+	buf->GetDesc(&desc);
+	if (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) {
+		g_discards += mode == D3D11_MAP_WRITE_DISCARD;
+		g_appends += mode == D3D11_MAP_WRITE_NO_OVERWRITE;
+	}
+	return mode;
+}
+
+static const D3D11_BOX *ObserveBox(ID3D11Resource *res, const D3D11_BOX *box)
+{
+	D3D11_RESOURCE_DIMENSION dim{};
+	res->GetType(&dim);
+	if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) g_boxBytes += box->right - box->left;
+	return box;
+}
+
 namespace mc {
 
 void LogInfo(const char *, ...) {}
@@ -111,7 +135,13 @@ const D3D11_SAMPLER_DESC *ProbeSampler(const D3D11_SAMPLER_DESC *desc, ID3D11Tex
 
 #define CreateSamplerState(desc, out) CreateSamplerState(ProbeSampler(desc, m_atlasTex, m_instBuf), out)
 #define CreateDIBSection(...) (g_failDib ? nullptr : CreateDIBSection(__VA_ARGS__))
+#define CheckFeatureSupport(f, out, size) CheckFeatureSupport(f, g_legacySrv ? &g_ignoredOptions : (out), size)
+#define Map(buf, sub, mode, flags, out) Map(buf, sub, ObserveMap(buf, mode), flags, g_hideMapData ? &g_hiddenMapping : (out))
+#define UpdateSubresource(res, sub, box, data, row, depth) UpdateSubresource(res, sub, ObserveBox(res, box), data, row, depth)
 #include "../src/gfx/world_text_gpu.cpp"
+#undef UpdateSubresource
+#undef Map
+#undef CheckFeatureSupport
 #undef CreateDIBSection
 #undef CreateSamplerState
 
@@ -366,6 +396,61 @@ int main()
 		      "Case6: world_text_bridge.cpp must not contain legacy health <= 0.0f drop");
 	}
 
+	D3D11_FEATURE_DATA_D3D11_OPTIONS opts{};
+	const bool append = SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts, sizeof(opts))) &&
+	                    opts.MapNoOverwriteOnDynamicBufferSRV;
+	for (int path : { 0, 1, 2 }) {
+		const bool virt = path == 2;
+		g_legacySrv = path == 1;
+		const bool useAppend = append && !g_legacySrv;
+		wt.Shutdown();
+		Check(wt.Init(dev, virt), "Init for multi-batch draw");
+		mc::gfx::WorldTextAnchor bars[4]{};
+		g_discards = g_appends = g_boxBytes = 0;
+		auto checkBar = [&](int i) {
+			auto &bar = bars[i];
+			bar.pos[2] = 0.5f;
+			bar.flags = mc::gfx::kWorldTextFlagHealthBar;
+			bar.color = 0xFFFFFFFFu;
+			bar.health = i >= 2 ? 100.0f : i * 50.0f;
+			const float clear[4]{};
+			ctx->ClearRenderTargetView(rtv, clear);
+			ctx->OMSetRenderTargets(1, &rtv, nullptr);
+			ctx->RSSetViewports(1, &vp);
+			wt.Draw(ctx, view, proj, kW, kH, &bar, 1u, 0.0f, frameSeq, false);
+			std::vector<Rgba8> px;
+			ReadbackTex2D(dev, ctx, rtTex, kW, kH, px);
+			for (int x : { 50, 75 }) {
+				const Rgba8 p = at(px, x, 84);
+				if (g_hideMapData) {
+					Check(NearCol(p, 0, 0, 0), "An incomplete upload reached the draw");
+					continue;
+				}
+				const bool filled = i >= 2 || (i == 1 && x == 50);
+				Check(filled ? NearCol(p, 185, 34, 40) : NearCol(p, 75, 11, 20),
+				      "Wrong HP pixels for batch %d at x=%d (virtual=%d)", i, x, virt);
+			}
+		};
+		for (int i : { 0, 1, 2, 0 }) checkBar(i);
+		if (virt) {
+			Check(g_boxBytes == (2u + 3u + 3u) * 64u, "Expected 8 instances, uploaded %u bytes", g_boxBytes);
+		} else {
+			Check(g_discards == (useAppend ? 1u : 3u) && g_appends == (useAppend ? 2u : 0u),
+			      "Unexpected uploads: %u discards, %u appends", g_discards, g_appends);
+			// Let WARP actually discard the storage, then hide pData from the renderer.
+			g_hideMapData = true;
+			checkBar(3);
+			g_hideMapData = false;
+			const unsigned before = g_discards + g_appends;
+			checkBar(0);
+			Check(g_discards + g_appends == before + (useAppend ? 0u : 1u),
+			      "Only a discarded buffer must reupload the earlier batch");
+			const unsigned beforeRetry = g_discards + g_appends;
+			checkBar(3);
+			Check(g_discards + g_appends == beforeRetry + 1u,
+			      "Failed batch was cached instead of retried");
+		}
+	}
 	wt.Shutdown();
 	rtv->Release();
 	rtTex->Release();
