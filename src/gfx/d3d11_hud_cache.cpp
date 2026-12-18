@@ -844,8 +844,8 @@ void D3D11Executor::ExecuteClippedClear(const CmdClear &c)
 	if (!doCol && !doZ && !doS)
 		return;
 
-	ID3D11ShaderResourceView *nullSrvs[8] = {};
-	m_ctx->PSSetShaderResources(0, 8, nullSrvs);
+	ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
+	m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
 	m_ctx->OMSetRenderTargets(c.rtv ? 1u : 0u, c.rtv ? &c.rtv : nullptr, (doZ || doS) ? c.dsv : nullptr);
 
 	D3D11_VIEWPORT vp{
@@ -920,8 +920,8 @@ void D3D11Executor::ExecuteScaledStretch(const CmdStretchRect &c)
 		blitCb = m_cbBlitRect;
 	}
 
-	ID3D11ShaderResourceView *nullSrvs[8] = {};
-	m_ctx->PSSetShaderResources(0, 8, nullSrvs);
+	ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
+	m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
 	m_ctx->OMSetRenderTargets(1, &c.dstRtv, nullptr);
 
 	D3D11_VIEWPORT vp{

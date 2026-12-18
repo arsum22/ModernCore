@@ -149,6 +149,10 @@ struct D3D9VsInputDecl {
 	uint8_t usageIndex;
 };
 
+// SM2/3 pixel samplers have 16 slots. FFP stages, interpolators and hardware lights have separate limits.
+inline constexpr int kPixelSamplerCount = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
+inline constexpr uint16_t kPixelSamplerMask = (1u << kPixelSamplerCount) - 1u;
+
 struct TranspiledShader {
 	bool                         isPixelShader = false;
 	uint8_t                      majorVer      = 0;

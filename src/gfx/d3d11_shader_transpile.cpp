@@ -402,12 +402,30 @@ std::string FormatDstBase(DWORD tok, bool isPs, uint8_t majorVer,
 	return buf;
 }
 
+bool UsesUpperPixelSamplers(const DWORD *p, size_t n)
+{
+	if (!n || (p[0] >> 16) != 0xffffu || ((p[0] >> 8) & 0xffu) < 2u) return false;
+	for (size_t i = 1; i < n;) {
+		const DWORD token = p[i++];
+		const DWORD op = token & D3DSI_OPCODE_MASK;
+		if (op == D3DSIO_END) break;
+		const size_t count = op == D3DSIO_COMMENT ? ((token >> 16) & 0x7fffu) : ((token >> 24) & 0xfu);
+		if (count > n - i) break;
+		if (op == D3DSIO_DCL && count >= 2 && RegType(p[i + 1]) == D3DSPR_SAMPLER &&
+		    (p[i + 1] & D3DSP_REGNUM_MASK) >= 8u) return true;
+		i += count;
+	}
+	return false;
+}
+
 uint64_t HashBytecode(const DWORD *p, size_t n)
 {
 	uint64_t h = 14695981039346656037ull;
 	const auto *b = reinterpret_cast<const uint8_t *>(p);
 	for (size_t i = 0; i < n * 4u; ++i)
 		h = (h ^ b[i]) * 1099511628211ull;
+	// Only recompile v16 entries that could have folded s8..s15 onto s0..s7.
+	if (UsesUpperPixelSamplers(p, n)) h = (h ^ kPixelSamplerCount) * 1099511628211ull;
 	return h;
 }
 
@@ -462,7 +480,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		"o.col1", "oPts", "oPts", "oPts"
 	};
 	bool     vsOutputScalar[16] = {};
-	bool     samplerIsCube[8]   = {};
+	bool     samplerIsCube[kPixelSamplerCount]   = {};
 	int32_t  intConsts[16][4]   = {};
 	bool     intConstUsed[16]   = {};
 	bool     usesVFace          = false;
@@ -590,7 +608,8 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 				else if (u == D3DDECLUSAGE_TANGENT)    { psInputMap[rIdx] = "inp.tex7"; }
 				else if (u == D3DDECLUSAGE_BINORMAL)   { psInputMap[rIdx] = "inp.tex6"; }
 			} else if (isPs && rt == D3DSPR_SAMPLER) {
-				const uint32_t sIdx = rIdx & 7u;
+				const uint32_t sIdx = rIdx;
+				if (sIdx >= kPixelSamplerCount) return false;
 				out.samplerMask |= (1u << sIdx);
 				const uint32_t texType = (usageTok >> D3DSP_TEXTURETYPE_SHIFT) & 0xFu;
 				if (texType == 3u) // D3DSTT_CUBE
@@ -783,7 +802,8 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		else if (op == D3DSIO_DSY && isPs) expr = "ddy(" + src[0] + ")" + wm;
 		else if (op == D3DSIO_MOVA) expr = "round(" + src[0] + ")" + wm;
 		else if (op == D3DSIO_TEX && isPs) {
-			const uint32_t sIdx = (nSrc >= 2) ? (srcToks[1] & 7u) : (dstTok & 7u);
+			const uint32_t sIdx = (nSrc >= 2) ? (srcToks[1] & D3DSP_REGNUM_MASK) : (dstTok & 7u);
+			if (sIdx >= kPixelSamplerCount) return false;
 			out.samplerMask |= (1u << sIdx);
 			const uint32_t texMod = (tok >> 16) & 0xFFu;
 			char tb[256];
@@ -802,7 +822,8 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			}
 			expr = tb;
 		} else if (op == D3DSIO_TEXLDL && isPs && nSrc >= 2) {
-			const uint32_t sIdx = srcToks[1] & 7u;
+			const uint32_t sIdx = srcToks[1] & D3DSP_REGNUM_MASK;
+			if (sIdx >= kPixelSamplerCount) return false;
 			out.samplerMask |= (1u << sIdx);
 			char tb[300];
 			if (samplerIsCube[sIdx])
@@ -811,7 +832,8 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 				_snprintf_s(tb, sizeof(tb), _TRUNCATE, "_mcTexFix(g_tex%u.SampleLevel(g_smp%u, (%s).xy, (%s).w), %uu)%s", sIdx, sIdx, src[0].c_str(), src[0].c_str(), 1u << sIdx, wm.c_str());
 			expr = tb;
 		} else if (op == D3DSIO_TEXLDD && isPs && nSrc >= 4) {
-			const uint32_t sIdx = srcToks[1] & 7u;
+			const uint32_t sIdx = srcToks[1] & D3DSP_REGNUM_MASK;
+			if (sIdx >= kPixelSamplerCount) return false;
 			out.samplerMask |= (1u << sIdx);
 			char tb[360];
 			if (samplerIsCube[sIdx])
@@ -952,7 +974,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		        "\toPos.xy += asfloat(vsMeta.zw) * oPos.w;\n"
 		        "\to.pos = float4(oPos.x, oPos.y, oPos.w - oPos.z, oPos.w);\n\treturn o;\n}\n";
 	} else {
-		for (int s = 0; s < 8; ++s) {
+		for (int s = 0; s < kPixelSamplerCount; ++s) {
 			if ((out.samplerMask & (1u << s)) == 0u) continue;
 			char tline[96];
 			_snprintf_s(tline, sizeof(tline), _TRUNCATE, "%s g_tex%d:register(t%d); SamplerState g_smp%d:register(s%d);\n",

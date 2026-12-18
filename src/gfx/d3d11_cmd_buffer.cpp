@@ -631,7 +631,7 @@ void D3D11Executor::BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint3
 void D3D11Executor::InvalidateBindCache()
 {
 	m_dirtyFlags      = 0xFFFFFFFFu;
-	m_dirtySmpMask    = 0xFFu;
+	m_dirtySmpMask    = kPixelSamplerMask;
 	m_boundFfpVsCbs   = false;
 	m_boundFfpPsCb    = false;
 	m_boundPsIsFfp    = false;
@@ -652,6 +652,7 @@ void D3D11Executor::InvalidateBindCache()
 	m_boundRs         = nullptr;
 	memset(m_boundSmp, 0, sizeof(m_boundSmp));
 	memset(m_boundTex, 0, sizeof(m_boundTex));
+	m_highSrvBound = false;
 	memset(m_boundVbs, 0, sizeof(m_boundVbs));
 	memset(m_boundVbStr, 0, sizeof(m_boundVbStr));
 	memset(m_boundVbOff, 0, sizeof(m_boundVbOff));
@@ -680,8 +681,8 @@ void D3D11Executor::InvalidateBindCache()
 	m_boundPsRingFirst    = 0xFFFFFFFFu;
 	m_boundPsRingCount    = 0u;
 	if (m_ctx) {
-		ID3D11ShaderResourceView *nullSrvs[8] = {};
-		m_ctx->PSSetShaderResources(0, 8, nullSrvs);
+		ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
+		m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
 		m_ctx->VSSetShaderResources(7, 1, nullSrvs);
 	}
 }
@@ -805,7 +806,7 @@ void D3D11Executor::ResetDefaultState()
 		m_tss[s][D3DTSS_TEXTURETRANSFORMFLAGS] = D3DTTFF_DISABLE;
 	}
 	memset(m_smp, 0, sizeof(m_smp));
-	for (int s = 0; s < 8; ++s) {
+	for (int s = 0; s < kPixelSamplerCount; ++s) {
 		m_smp[s][D3DSAMP_ADDRESSU]      = D3DTADDRESS_WRAP;
 		m_smp[s][D3DSAMP_ADDRESSV]      = D3DTADDRESS_WRAP;
 		m_smp[s][D3DSAMP_ADDRESSW]      = D3DTADDRESS_WRAP;
@@ -859,8 +860,8 @@ void D3D11Executor::ResetOnDeviceReset()
 {
 	ClearBoundTargets();
 	if (m_ctx) {
-		ID3D11ShaderResourceView *nullSrvs[8] = {};
-		m_ctx->PSSetShaderResources(0, 8, nullSrvs);
+		ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
+		m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
 		m_ctx->VSSetShader(nullptr, nullptr, 0);
 		m_ctx->PSSetShader(nullptr, nullptr, 0);
 	}
@@ -901,8 +902,8 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
                                      ID3D11ShaderResourceView *srcSrv, bool applyGamma, bool pointSample)
 {
 	if (!dstRtv || !srcSrv) return;
-	ID3D11ShaderResourceView *nullSrv[8] = {};
-	m_ctx->PSSetShaderResources(0, 8, nullSrv);
+	ID3D11ShaderResourceView *nullSrv[kPixelSamplerCount] = {};
+	m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrv);
 	m_ctx->OMSetRenderTargets(1, &dstRtv, nullptr);
 	D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(dstW), static_cast<float>(dstH), 0.0f, 1.0f };
 	m_ctx->RSSetViewports(1, &vp);

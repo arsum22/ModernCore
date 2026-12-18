@@ -185,7 +185,7 @@ void D3D11Executor::Shutdown()
 	m_lastBsKey = UINT64_MAX; m_lastBsObj = nullptr;
 	m_lastDsKey = UINT64_MAX; m_lastDsObj = nullptr;
 	m_lastRsKey = UINT64_MAX; m_lastRsObj = nullptr;
-	for (int s = 0; s < 8; ++s) { m_lastSmpKey[s] = UINT64_MAX; m_lastSmpObj[s] = nullptr; }
+	for (int s = 0; s < kPixelSamplerCount; ++s) { m_lastSmpKey[s] = UINT64_MAX; m_lastSmpObj[s] = nullptr; }
 
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
 	rel(m_cbVsFrame); rel(m_cbVsDraw); rel(m_cbVsTex); rel(m_cbPsFfp);
@@ -402,7 +402,7 @@ void D3D11Executor::SetAnisoTier(uint8_t tier)
 {
 	if (m_anisoTier == tier) return;
 	m_anisoTier = tier;
-	m_dirtySmpMask = 0xFFu;
+	m_dirtySmpMask = kPixelSamplerMask;
 	if (m_retainedReady)
 		m_retained.SetAnisoTier(tier);
 	InvalidateReplayCl();

@@ -413,6 +413,14 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 	RemoveDirectoryA(root);
 }
 
+uint64_t LegacyShaderHash(const std::vector<DWORD> &bc)
+{
+	uint64_t hash = 14695981039346656037ull;
+	const auto *bytes = reinterpret_cast<const uint8_t *>(bc.data());
+	for (size_t i = 0; i < bc.size() * sizeof(DWORD); ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+	return hash;
+}
+
 void TestD3D9TranspilerOnWarp()
 {
 	ID3D11Device *dev = nullptr;
@@ -515,10 +523,48 @@ void TestD3D9TranspilerOnWarp()
 		mc::gfx::TranspiledShader ts{};
 		Check(mc::gfx::TranspileD3D9Shader(dev, bc.data(), bc.size(), ts), "Transpile SM 3.0 2-sampler VFACE PS");
 		Check(ts.ps != nullptr && ts.psAlphaTest != nullptr, "SM 3.0 PS + AlphaTest variant created");
+		Check(ts.hash == LegacyShaderHash(bc), "Keep the warm cache for shaders using only s0..s7");
 		Check((ts.samplerMask & 3u) == 3u, "SM 3.0 PS samplerMask=0x%X (expected bits 0+1)", ts.samplerMask);
 		ReleaseTranspiled(ts);
 	}
 
+	// SM3 pixel samplers are independent of the eight legacy texture coordinate registers.
+	{
+		static const char source[] = R"(
+			sampler2D baseColor : register(s0);
+			sampler2D flakes : register(s8);
+			sampler2D mask : register(s15);
+			float4 main(float2 uv : TEXCOORD0) : COLOR0 {
+				return tex2D(baseColor, uv) + tex2D(flakes, uv) * tex2Dlod(mask, float4(uv, 0, 1));
+			}
+		)";
+		std::vector<DWORD> bc;
+		Check(CompileD3D9Bytecode(source, "ps_3_0", bc), "Compile independent SM3 s0, s8 and s15");
+		mc::gfx::TranspiledShader ts{};
+		Check(mc::gfx::TranspileD3D9Shader(dev, bc.data(), bc.size(), ts), "Transpile high sampler indices");
+		Check(ts.samplerMask == 0x8101u, "s0/s8/s15 sampler mask was 0x%X", ts.samplerMask);
+		Check(ts.hash != LegacyShaderHash(bc), "High sampler indices cannot reuse aliased DXBC from v16");
+		for (const auto *binary : {&ts.dxbc, &ts.dxbcAlphaTest}) {
+			ID3D11ShaderReflection *ref = nullptr;
+			const HRESULT reflect = D3DReflect(binary->data(), binary->size(), IID_ID3D11ShaderReflection,
+			                                   reinterpret_cast<void **>(&ref));
+			Check(SUCCEEDED(reflect) && ref, "Reflect full and alpha-tested sampler bindings");
+			if (!ref) continue;
+			for (unsigned slot : {0u, 8u, 15u}) {
+				char name[24]{};
+				D3D11_SHADER_INPUT_BIND_DESC desc{};
+				sprintf_s(name, "g_tex%u", slot);
+				Check(SUCCEEDED(ref->GetResourceBindingDescByName(name, &desc)) && desc.BindPoint == slot &&
+				      desc.Type == D3D_SIT_TEXTURE, "Missing texture t%u", slot);
+				sprintf_s(name, "g_smp%u", slot);
+				Check(SUCCEEDED(ref->GetResourceBindingDescByName(name, &desc)) && desc.BindPoint == slot &&
+				      desc.Type == D3D_SIT_SAMPLER, "Missing sampler s%u", slot);
+			}
+			ref->Release();
+		}
+		ReleaseTranspiled(ts);
+		TestShaderCacheRestart(dev, bc);
+	}
 	ctx->Release();
 	dev->Release();
 }
@@ -533,6 +579,6 @@ int main()
 		fprintf(stderr, "shader_reflection: FAILED (%d errors)\n", g_fails);
 		return 1;
 	}
-	printf("shader_reflection: PASS (62 built-in shaders reflected + 4 D3D9 SM2/SM3 transpiler WARP cases)\n");
+	printf("shader_reflection: PASS (62 built-in shaders reflected + 5 D3D9 SM2/SM3 transpiler WARP cases)\n");
 	return 0;
 }

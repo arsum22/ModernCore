@@ -186,7 +186,7 @@ void ProxyD3D11Device9::InitDefaultState()
 		m_tss[s][D3DTSS_TEXTURETRANSFORMFLAGS] = D3DTTFF_DISABLE;
 	}
 	memset(m_smp, 0, sizeof(m_smp));
-	for (int s = 0; s < 8; ++s) {
+	for (int s = 0; s < kPixelSamplerCount; ++s) {
 		m_smp[s][D3DSAMP_ADDRESSU]      = D3DTADDRESS_WRAP;
 		m_smp[s][D3DSAMP_ADDRESSV]      = D3DTADDRESS_WRAP;
 		m_smp[s][D3DSAMP_ADDRESSW]      = D3DTADDRESS_WRAP;
@@ -243,7 +243,7 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 	}
 	cmd.Emit(CmdOp::SetViewport, CmdSetViewport{ m_vp });
 	cmd.Emit(CmdOp::SetScissor,  CmdSetScissor{ m_scissor });
-	for (uint32_t s = 0; s < 8u; ++s) {
+	for (uint32_t s = 0; s < kPixelSamplerCount; ++s) {
 		if (m_tex[s] && m_tex[s]->GetType() == D3DRTYPE_TEXTURE)
 			cmd.Retain(static_cast<D11Texture9 *>(m_tex[s]));
 		else if (m_tex[s] && m_tex[s]->GetType() == D3DRTYPE_CUBETEXTURE)
@@ -529,14 +529,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTexture(DWORD stage, IDirect3DBa
 		m_resolvedTex = tex;
 		return D3D_OK;
 	}
-	if (stage >= 8u) return D3D_OK;
+	if (stage >= kPixelSamplerCount) return D3D_OK;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
 		AddRefTexPrivate(tex);
 		ReleaseTexPrivate(sn.tex[stage]);
 		sn.tex[stage] = tex;
-		sn.texMask   |= static_cast<uint8_t>(1u << stage);
+		sn.texMask   |= static_cast<uint16_t>(1u << stage);
 		return D3D_OK;
 	}
 	if (m_tex[stage] == tex) return D3D_OK;
@@ -567,7 +567,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTexture(DWORD stage, IDirect3DBa
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	*pp = (stage < 8u) ? m_tex[stage] : nullptr;
+	*pp = (stage < kPixelSamplerCount) ? m_tex[stage] : nullptr;
 	if (*pp) (*pp)->AddRef();
 	return D3D_OK;
 }
@@ -601,7 +601,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTextureStageState(DWORD stage, D
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD val)
 {
 	const uint32_t t = static_cast<uint32_t>(type);
-	if (stage >= 8u || t >= 16u) return D3D_OK;
+	if (stage >= kPixelSamplerCount || t >= 16u) return D3D_OK;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().smp[stage][t] = val;
@@ -620,7 +620,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetSamplerState(DWORD stage, D3DSAM
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t t = static_cast<uint32_t>(type);
 	ApiLockGuard lock(&m_apiLock);
-	*val = (stage < 8u && t < 16u) ? m_smp[stage][t] : 0u;
+	*val = (stage < kPixelSamplerCount && t < 16u) ? m_smp[stage][t] : 0u;
 	return D3D_OK;
 }
 
@@ -976,7 +976,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetIndices(IDirect3DIndexBuffer9 *i
 
 void ProxyD3D11Device9::SyncHeldDeviceRefs()
 {
-	for (int i = 0; i < 8; ++i) if (m_heldTex[i] != m_tex[i]) { AddRefTexPrivate(m_tex[i]); ReleaseTexPrivate(m_heldTex[i]); m_heldTex[i] = m_tex[i]; }
+	for (int i = 0; i < kPixelSamplerCount; ++i) if (m_heldTex[i] != m_tex[i]) { AddRefTexPrivate(m_tex[i]); ReleaseTexPrivate(m_heldTex[i]); m_heldTex[i] = m_tex[i]; }
 	for (int i = 0; i < 4; ++i) if (m_heldVb[i] != m_vb[i]) { if (m_vb[i]) m_vb[i]->AddRefPrivate(); if (m_heldVb[i]) m_heldVb[i]->ReleasePrivate(); m_heldVb[i] = m_vb[i]; }
 	if (m_heldIb != m_ib) { if (m_ib) m_ib->AddRefPrivate(); if (m_heldIb) m_heldIb->ReleasePrivate(); m_heldIb = m_ib; }
 }

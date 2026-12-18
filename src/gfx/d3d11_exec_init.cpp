@@ -311,7 +311,11 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		if (offTrackCnt < 32u) offTracks[offTrackCnt++] = { rtv, w, h, 1u, false };
 		else { info.reusesOffscreenRt = true; offOverflow = true; }
 	};
-	ID3D11Resource *scanTexRes[8]; memcpy(scanTexRes, m_texRes, sizeof(scanTexRes));
+	ID3D11Resource *scanTexRes[kPixelSamplerCount]; memcpy(scanTexRes, m_texRes, sizeof(scanTexRes));
+	int scanSlotCount = 8;
+	for (int s = 8; s < kPixelSamplerCount; ++s)
+		if (scanTexRes[s]) scanSlotCount = kPixelSamplerCount;
+
 	struct ScanStretch {
 		uint32_t cmdOff = 0, srcW = 0, srcH = 0, dstW = 0, dstH = 0, cfQuadOffs[2] = {}, cfQuadCount = 0;
 		ID3D11Texture2D *srcTex = nullptr, *dstTex = nullptr;
@@ -330,7 +334,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 	};
 	auto markBoundStretchLive = [&]() {
-		for (int s = 0; s < 8; ++s) {
+		for (int s = 0; s < scanSlotCount; ++s) {
 			if (!scanTexRes[s]) continue;
 			if (scanOnMain && mainColorRes && scanTexRes[s] == mainColorRes) info.replayBindsMainAsSrv = true;
 			for (int j = static_cast<int>(scanStretchCnt) - 1; j >= 0; --j) {
@@ -340,7 +344,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 	};
 	auto rejectCfUsingBoundTex = [&]() {
 		if (openCfCount == 0u) return;
-		for (int s = 0; s < 8; ++s) {
+		for (int s = 0; s < scanSlotCount; ++s) {
 			if (!scanTexRes[s]) continue;
 			for (int j = static_cast<int>(scanStretchCnt) - 1; j >= 0; --j) {
 				if (scanStretches[j].dstTex == scanTexRes[s]) {
@@ -424,7 +428,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 	auto resetMsaa2d = [&](uint32_t cOff) { msaa2dCand = UINT32_MAX; if (cOff > lastMsaaBarrierOff) lastMsaaBarrierOff = cOff; };
 	auto noteMsaa2dDraw = [&](uint32_t cOff, bool force2d, bool flatRhw2d) {
 		if (!scanOnMain) return;
-		if (mainColorRes) { for (int s = 0; s < 8; ++s) if (scanTexRes[s] == mainColorRes) { resetMsaa2d(cOff); return; } }
+		if (mainColorRes) { for (int s = 0; s < scanSlotCount; ++s) if (scanTexRes[s] == mainColorRes) { resetMsaa2d(cOff); return; } }
 		if (force2d) { if (msaa2dCand == UINT32_MAX) msaa2dCand = cOff; return; }
 		const bool isRhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
 		const bool persp = !isRhw && isPersp3d(scanProj);
@@ -576,7 +580,10 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 		case CmdOp::SetTexture: {
 			const auto &c = *static_cast<const CmdSetTexture *>(pay);
-			if (c.stage < 8u) scanTexRes[c.stage] = c.res;
+			if (c.stage < kPixelSamplerCount) {
+				scanTexRes[c.stage] = c.res;
+				if (c.stage >= 8u && c.res) scanSlotCount = kPixelSamplerCount;
+			}
 			if (mainColorRes && c.res == mainColorRes) { info.bindsMainAsSrv = true; resetMsaa2d(cmdOff); }
 			break;
 		}
@@ -738,7 +745,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 				for (int j = static_cast<int>(scanStretchCnt) - 1; j >= 0; --j) {
 					if (!scanStretches[j].cfEligible || scanStretches[j].cfClosed || scanStretches[j].cfRejected) continue;
 					bool usesThis = false;
-					for (int s = 0; s < 8; ++s) {
+					for (int s = 0; s < scanSlotCount; ++s) {
 						if (scanTexRes[s] == scanStretches[j].dstTex) { usesThis = true; break; }
 					}
 					if (usesThis) { cfStretchIdx = j; break; }
@@ -758,7 +765,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 				if (scanVp.X != 0u || scanVp.Y != 0u || scanVp.Width != st.srcW || scanVp.Height != st.srcH || scanRtW != st.srcW || scanRtH != st.srcH) failMask |= 0x040u;
 				if (!scanAlphaBlend || (scanSrcBlend != D3DBLEND_SRCALPHA && scanSrcBlend != D3DBLEND_ONE) || scanDestBlend != D3DBLEND_ONE || scanBlendOp != D3DBLENDOP_ADD || (scanCwe & 0x7u) != 0x7u) failMask |= 0x080u;
 				if (((scanTss1Cop & 0xFFu) > 1u && scanTexRes[1] != nullptr) || scanTss0Ttf != 0u || (scanTss0Tci & 0xFFFF0007u) != 0u) failMask |= 0x100u;
-				for (int s = 1; s < 8; ++s) if (scanTexRes[s] == st.dstTex) { failMask |= 0x200u; break; }
+				for (int s = 1; s < scanSlotCount; ++s) if (scanTexRes[s] == st.dstTex) { failMask |= 0x200u; break; }
 				if (failMask == 0u) {
 					const bool isRhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
 					auto isDiffOrCur = [](uint32_t a) { return a == D3DTA_DIFFUSE || a == D3DTA_CURRENT; };

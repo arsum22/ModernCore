@@ -146,6 +146,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 
 	const bool useCustomVs = !isRhw && (m_vs && m_vs->Compiled().vs); // D3D9: XYZRHW always bypasses custom VS
 	const bool useCustomPs = (m_ps && m_ps->Compiled().ps);
+	const uint32_t psSamplers = useCustomPs ? m_ps->Compiled().samplerMask & kPixelSamplerMask : 0u;
 
 	// Replay CB ring cache lookup (O(1) cursor): 0-Map/0-memcpy Replay for BOTH custom VS/PS AND FFP VsDrawCB/PsFfpCB!
 	const CbReplayEntry *cbHit = nullptr;
@@ -578,10 +579,14 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 	}
 	if (m_dirtyFlags & 0x0100u) {
 		const uint32_t usedTexMask = useCustomPs
-			? (m_ps->Compiled().samplerMask & 0xFFu)
+			? psSamplers
 			: (ffpStageCnt > 0 ? ((1u << ffpStageCnt) - 1u) : 0u);
-		ID3D11ShaderResourceView *bindTex[8] = {};
-		for (int s = 0; s < 8; ++s) {
+		// A switch back to low slots must unbind the preceding shader's upper SRVs once.
+		const bool high = (usedTexMask & 0xff00u) != 0;
+		const int bindCount = high || m_highSrvBound ? kPixelSamplerCount : 8;
+		m_highSrvBound = high;
+		ID3D11ShaderResourceView *bindTex[kPixelSamplerCount] = {};
+		for (int s = 0; s < bindCount; ++s) {
 			if ((usedTexMask & (1u << s)) == 0) continue;
 			if (!m_tex[s]) { if (useCustomPs && m_unboundTexSrv) bindTex[s] = m_unboundTexSrv; continue; }
 			if (m_curRtRes && m_texRes[s] == m_curRtRes) {
@@ -596,9 +601,9 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		int firstDiff = -1, lastDiff = -1;
 		bool wantRoDsv = false;
 		if (m_curRoDsv && m_curDsSrv) {
-			for (int s = 0; s < 8; ++s) if (bindTex[s] == m_curDsSrv) { wantRoDsv = true; break; }
+			for (int s = 0; s < bindCount; ++s) if (bindTex[s] == m_curDsSrv) { wantRoDsv = true; break; }
 		}
-		for (int s = 0; s < 8; ++s) {
+		for (int s = 0; s < bindCount; ++s) {
 			if (m_boundTex[s] != bindTex[s]) {
 				if (firstDiff < 0) firstDiff = s;
 				lastDiff = s;
@@ -672,8 +677,9 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			const uint32_t effPsBool = pc.usesBoolConst ? ((m_psConstB & ~pc.defBoolMask) | pc.defBoolVal) : 0u;
 			const uint32_t effAtRef  = m_rs[D3DRS_ALPHAREF] & 0xFFu, effAtKey = (effAtFunc << 8u) | effAtRef;
 			uint32_t effDepthMask = 0u;
-			for (int s = 0; s < 8; ++s)
-				if ((pc.samplerMask & (1u << s)) && m_texIsDepth[s] && m_boundTex[s]) effDepthMask |= (1u << s);
+			const int depthSlots = (psSamplers & 0xff00u) ? kPixelSamplerCount : 8;
+			for (int s = 0; s < depthSlots; ++s)
+				if ((psSamplers & (1u << s)) && m_texIsDepth[s] && m_boundTex[s]) effDepthMask |= (1u << s);
 			if (effPsBool != m_boundPsBool || effAtKey != m_boundPsAtState || effDepthMask != m_boundPsDepthMask || !m_boundPsMetaCb) {
 				if (ID3D11Buffer *imm = GetImmutableMetaCb(effPsBool, effAtFunc, effAtRef, effDepthMask)) {
 					if (m_boundPsMetaObj != imm || !m_boundPsMetaCb) { m_ctx->PSSetConstantBuffers(1, 1, &imm); m_boundPsMetaObj = imm; m_boundPsMetaCb = true; }
@@ -853,11 +859,13 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		                             fS, fE, m_rs[D3DRS_FOGCOLOR], pk, isMsaaAt, m_rs[D3DRS_STENCILENABLE] != 0u, false);
 	}
 
-	if (m_dirtySmpMask) {
-		uint8_t mask = m_dirtySmpMask; m_dirtySmpMask = 0; int firstDiff = -1, lastDiff = -1;
-		for (uint32_t s = 0; s < 8u && mask; ++s) {
+	// Defer unused upper slots until a shader references them, including after a state restore.
+	if (uint16_t mask = static_cast<uint16_t>(m_dirtySmpMask & (0xffu | psSamplers))) {
+		m_dirtySmpMask &= static_cast<uint16_t>(~mask);
+		int firstDiff = -1, lastDiff = -1;
+		for (uint32_t s = 0; s < kPixelSamplerCount && mask; ++s) {
 			if ((mask & (1u << s)) == 0u) continue;
-			mask &= static_cast<uint8_t>(~(1u << s));
+			mask &= static_cast<uint16_t>(~(1u << s));
 			ID3D11SamplerState *smp = GetSamplerState(s);
 			if (smp != m_boundSmp[s]) { m_boundSmp[s] = smp; if (firstDiff < 0) firstDiff = static_cast<int>(s); lastDiff = static_cast<int>(s); }
 		}

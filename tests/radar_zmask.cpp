@@ -168,6 +168,19 @@ void D3D11Executor::UnbindW2dTagVb() {}
 #undef MapTopology
 #include "../src/gfx/d3d11_replay_cl.cpp"
 
+#include <wrl/client.h>
+
+namespace mc::gfx {
+D11PixelShader9::D11PixelShader9(ProxyD3D11Device9 *, const DWORD *, size_t, TranspiledShader &&compiled)
+	: m_dev(nullptr), m_compiled(std::move(compiled)) {}
+D11PixelShader9::~D11PixelShader9() { if (m_compiled.ps) m_compiled.ps->Release(); }
+HRESULT STDMETHODCALLTYPE D11PixelShader9::QueryInterface(REFIID, void **) { return E_NOINTERFACE; }
+ULONG STDMETHODCALLTYPE D11PixelShader9::AddRef() { return 1; }
+ULONG STDMETHODCALLTYPE D11PixelShader9::Release() { return 1; }
+HRESULT STDMETHODCALLTYPE D11PixelShader9::GetDevice(IDirect3DDevice9 **) { return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE D11PixelShader9::GetFunction(void *, UINT *) { return E_NOTIMPL; }
+} // namespace mc::gfx
+
 namespace {
 
 int g_fails = 0;
@@ -605,6 +618,80 @@ void TestDepthAfterStretch(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx:
 	scene.Release();
 }
 
+void TestPixelSamplerSlots(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec)
+{
+	using namespace mc::gfx;
+	using Microsoft::WRL::ComPtr;
+	static const char source[] = R"(
+		Texture2D base : register(t0); SamplerState baseS : register(s0);
+		Texture2D detail : register(t7); SamplerState detailS : register(s7);
+		Texture2D flakes : register(t8); SamplerState flakesS : register(s8);
+		Texture2D mask : register(t15); SamplerState maskS : register(s15);
+		float4 main() : SV_Target {
+			float2 uv = float2(1.25, 0.25);
+			return base.Sample(baseS, uv) + detail.Sample(detailS, uv) + flakes.Sample(flakesS, uv) + mask.Sample(maskS, uv);
+		}
+	)";
+	ComPtr<ID3DBlob> dxbc;
+	TranspiledShader compiled{};
+	compiled.isPixelShader = true;
+	compiled.majorVer = 3;
+	compiled.samplerMask = 0x8181u;
+	if (FAILED(D3DCompile(source, sizeof(source) - 1, nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &dxbc, nullptr)) ||
+	    FAILED(dev->CreatePixelShader(dxbc->GetBufferPointer(), dxbc->GetBufferSize(), nullptr, &compiled.ps))) {
+		Check(false, "Create independent high-slot pixel shader");
+		return;
+	}
+	D11PixelShader9 shader(nullptr, nullptr, 0, std::move(compiled));
+	const uint32_t colors[5][2] = {{0x00000030u, 0u}, {0u, 0x00008000u}, {0xffc00000u, 0u}, {0x00000010u, 0u}, {0u, 0x00002000u}};
+	const uint32_t slots[5] = {0u, 8u, 15u, 7u, 8u};
+	ComPtr<ID3D11Texture2D> tex[5];
+	ComPtr<ID3D11ShaderResourceView> srv[5];
+	const D3D11_TEXTURE2D_DESC td{ 2, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE,
+	                               D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	for (unsigned i = 0; i < 5; ++i) {
+		const D3D11_SUBRESOURCE_DATA data{ colors[i], 8, 0 };
+		if (FAILED(dev->CreateTexture2D(&td, &data, &tex[i])) || FAILED(dev->CreateShaderResourceView(tex[i].Get(), nullptr, &srv[i]))) {
+			Check(false, "Create t%u", slots[i]);
+			return;
+		}
+	}
+	TargetPair target{};
+	if (!target.Create(dev, 1u)) { Check(false, "High-slot target"); return; }
+	FrameCmdBuffer buf;
+	buf.Reset(71u);
+	EmitFramePrologue(buf, target);
+	buf.Emit(CmdOp::SetSampler, CmdSetStageU32{ 8u, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP });
+	EmitDrawQuadUP(buf, 0, 0, 1, 1, 0.5f, 1, 0xffffffffu);
+	buf.Emit(CmdOp::SetPS, CmdSetPS{ &shader });
+	for (unsigned i = 0; i < 4; ++i)
+		buf.Emit(CmdOp::SetTexture, CmdSetTexture{ slots[i], srv[i].Get(), tex[i].Get(), 0u });
+	buf.Emit(CmdOp::SetTexture, CmdSetTexture{ 16u, srv[4].Get(), tex[4].Get(), 0u });
+	buf.Emit(CmdOp::SetSampler, CmdSetStageU32{ 16u, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP });
+	EmitDrawQuadUP(buf, 0, 0, kW / 2, kH, 0.5f, 1, 0xffffffffu);
+	buf.Emit(CmdOp::SetTexture, CmdSetTexture{ 8u, srv[4].Get(), tex[4].Get(), 0u });
+	EmitDrawQuadUP(buf, kW / 2, 0, kW, kH, 0.5f, 1, 0xffffffffu);
+	buf.Emit(CmdOp::SetPS, CmdSetPS{ nullptr });
+	EmitDrawQuadUP(buf, 0, 0, 1, 1, 0.5f, 1, 0xffffffffu);
+	for (unsigned i = 0; i < 4; ++i) buf.Emit(CmdOp::SetTexture, CmdSetTexture{ slots[i], nullptr, nullptr, 0u });
+	for (bool replay : {false, true}) {
+		exec.Execute(buf, replay, nullptr, target.rtv);
+		ComPtr<ID3D11ShaderResourceView> bound8, bound15;
+		ctx->PSGetShaderResources(8, 1, &bound8);
+		ctx->PSGetShaderResources(15, 1, &bound15);
+		Check(!bound8 && !bound15, "FFP kept upper shader resources replay=%d", replay);
+		std::vector<Bgra8> px;
+		Check(ReadbackBgra(dev, ctx, target.colorTex, px), "High-slot readback");
+		if (!px.empty()) {
+			const Bgra8 p = px[kW * kH / 2 + kW / 4];
+			const Bgra8 q = px[kW * kH / 2 + 3 * kW / 4];
+			Check(q.r == 64 && q.g == 32 && q.b == 192, "only s8 changed replay=%d pixel=%u,%u,%u", replay, q.r, q.g, q.b);
+			Check(p.r == 64 && p.g == 128 && p.b == 192, "s0/s8/s15 replay=%d pixel=%u,%u,%u", replay, p.r, p.g, p.b);
+		}
+	}
+	target.Release();
+}
+
 } // namespace
 
 int main()
@@ -627,6 +714,7 @@ int main()
 	}
 
 	Test1_ReplayTurningRadarMask(dev, ctx, exec);
+	TestPixelSamplerSlots(dev, ctx, exec);
 	Test2_Msaa4xDrawUpRadarMask(dev, ctx, exec);
 	Test3_TightDeltaRhwCoplanarBias(dev, ctx, exec);
 	TestDepthAfterStretch(dev, ctx, exec);

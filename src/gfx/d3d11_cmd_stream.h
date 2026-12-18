@@ -397,7 +397,7 @@ inline bool PackWorldTextBatch(auto &cmd, CmdWorldTextBatch &batch, const WorldT
 struct PodExecState {
 	uint32_t     rs[256];
 	uint32_t     tss[4][33];
-	uint32_t     smp[8][16];
+	uint32_t     smp[kPixelSamplerCount][16];
 	D3DMATRIX    world;
 	D3DMATRIX    view;
 	D3DMATRIX    proj;
@@ -733,7 +733,8 @@ private:
 
 	// Dirty flags & bound-state cache for passthrough draws (kills redundant Map/OM/RS/IA/COM binds).
 	uint32_t                  m_dirtyFlags      = 0xFFFFFFFFu;
-	uint8_t                   m_dirtySmpMask    = 0xFFu;
+	uint16_t                  m_dirtySmpMask    = kPixelSamplerMask;
+	bool                      m_highSrvBound    = false; // [RenderThread]
 	bool                      m_boundFfpVsCbs   = false;
 	bool                      m_boundFfpPsCb    = false;
 	bool                      m_boundPsIsFfp    = false;
@@ -760,9 +761,9 @@ private:
 	ID3D11DepthStencilState  *m_boundDs         = nullptr;
 	uint32_t                  m_boundStencilRef = 0xFFFFFFFFu;
 	ID3D11RasterizerState    *m_boundRs         = nullptr;
-	ID3D11SamplerState       *m_boundSmp[8]     = {};
-	ID3D11ShaderResourceView *m_boundTex[8]     = {};
-	uint8_t                   m_texIsDepth[8]   = {};
+	ID3D11SamplerState       *m_boundSmp[kPixelSamplerCount]     = {};
+	ID3D11ShaderResourceView *m_boundTex[kPixelSamplerCount]     = {};
+	uint8_t                   m_texIsDepth[kPixelSamplerCount]   = {};
 	ID3D11DepthStencilView   *m_curRoDsv        = nullptr;
 	bool                      m_dsvBoundRo      = false;
 	ID3D11Buffer             *m_boundVbs[4]     = {};
@@ -831,9 +832,9 @@ private:
 
 	uint32_t                  m_rs[256]      = {};
 	uint32_t                  m_tss[4][33]   = {};
-	uint32_t                  m_smp[8][16]   = {};
-	ID3D11ShaderResourceView *m_tex[8]       = {};
-	ID3D11Resource           *m_texRes[8]    = {};
+	uint32_t                  m_smp[kPixelSamplerCount][16]   = {};
+	ID3D11ShaderResourceView *m_tex[kPixelSamplerCount]       = {};
+	ID3D11Resource           *m_texRes[kPixelSamplerCount]    = {};
 	D3DMATRIX                 m_world{};
 	D3DMATRIX                 m_view{};
 	D3DMATRIX                 m_proj{};
@@ -1021,9 +1022,8 @@ private:
 	uint64_t                 m_lastBsKey = UINT64_MAX; ID3D11BlendState        *m_lastBsObj = nullptr;
 	uint64_t                 m_lastDsKey = UINT64_MAX; ID3D11DepthStencilState *m_lastDsObj = nullptr;
 	uint64_t                 m_lastRsKey = UINT64_MAX; ID3D11RasterizerState   *m_lastRsObj = nullptr;
-	uint64_t                 m_lastSmpKey[8] = { UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX,
-	                                             UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX };
-	ID3D11SamplerState      *m_lastSmpObj[8] = {};
+	uint64_t                 m_lastSmpKey[kPixelSamplerCount] = {};
+	ID3D11SamplerState      *m_lastSmpObj[kPixelSamplerCount] = {};
 };
 
 inline uint8_t ComputeAdaptiveAnisoTarget(uint8_t curTier, float emaMs, bool isDiscreteGpu, uint32_t vramMb)
