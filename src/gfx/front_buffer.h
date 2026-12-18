@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "xrgb_pixels.h"
+
 #include <algorithm>
 #include <d3d9.h>
 #include <stdint.h>
@@ -11,7 +13,14 @@ namespace mc::gfx {
 inline bool NeedsReadbackConversion(D3DFORMAT format, bool needsCpuConversion)
 {
 	// XRGB needs opaque alpha on upload, but its readback already has the CPU buffer's byte layout.
-	return needsCpuConversion && format != D3DFMT_X8R8G8B8;
+	return needsCpuConversion && !IsXrgbFormat(format);
+}
+
+inline bool CanReadFrontBufferDirect(D3DFORMAT src, D3DFORMAT dst, UINT srcW, UINT srcH, UINT dstW, UINT dstH)
+{
+	const bool srcBgra = src == D3DFMT_A8R8G8B8 || src == D3DFMT_X8R8G8B8;
+	const bool dstBgra = dst == D3DFMT_A8R8G8B8 || dst == D3DFMT_X8R8G8B8;
+	return srcBgra && dstBgra && srcW == dstW && srcH == dstH;
 }
 
 inline bool UsePresentedColor(bool frontBuffer, bool mainTarget, bool writtenThisFrame, bool replaySuppressed)

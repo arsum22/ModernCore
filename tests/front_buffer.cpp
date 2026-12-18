@@ -46,6 +46,22 @@ int main()
 	check(CopyFrontBuffer(from, to, {0, 0, 2, 2}) && dst[0] == 1 && dst[1] == 2 && dst[2] == 3 && dst[3] == 4,
 	      "game-size capture stays pixel exact");
 	check(!NeedsReadbackConversion(D3DFMT_X8R8G8B8, true), "XRGB textures can read back directly into their CPU buffer");
+	check(!NeedsReadbackConversion(D3DFMT_X8B8G8R8, true), "XBGR textures preserve their native GPU channel order");
+	check(CanReadFrontBufferDirect(D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8, 4, 3, 4, 3) &&
+	      !CanReadFrontBufferDirect(D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8, 4, 3, 4, 3) &&
+	      !CanReadFrontBufferDirect(D3DFMT_X8R8G8B8, D3DFMT_X8R8G8B8, 4, 3, 5, 3),
+	      "only matching BGRA layouts and dimensions can bypass the front buffer copy");
+	uint8_t xbgr[20]{ 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 11, 0, 13, 14, 15, 0, 17, 18, 19, 0 };
+	uint8_t dib[20]{};
+	TransferXrgbGdiRow(dib, xbgr, 5, true);
+	check(dib[0] == 3 && dib[2] == 1 && dib[3] == 255 && dib[16] == 19 && dib[18] == 17 &&
+	      dib[19] == 255 && xbgr[0] == 1, "XBGR to GDI swaps red and blue for vector and tail pixels");
+	TransferXrgbGdiRow(dib, dib, 5, true);
+	check(dib[0] == 1 && dib[2] == 3 && dib[3] == 255 && dib[16] == 17 && dib[18] == 19,
+	      "GDI to XBGR supports in-place channel conversion");
+	TransferXrgbGdiRow(dib, xbgr, 5, false);
+	check(dib[0] == 1 && dib[2] == 3 && dib[3] == 255 && dib[19] == 255,
+	      "XRGB keeps native channel order and forces opaque alpha at the GDI boundary");
 	check(!NeedsReadbackConversion(D3DFMT_A8R8G8B8, false), "native BGRA textures read back directly");
 	check(NeedsReadbackConversion(D3DFMT_R5G6B5, true) &&
 	      NeedsReadbackConversion(D3DFMT_R8G8B8, true), "packed textures retain their conversion path");

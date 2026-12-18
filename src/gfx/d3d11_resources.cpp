@@ -2,6 +2,7 @@
 #include "d3d11_resources.h"
 #include "d3d11_device9.h"
 #include "d3d11_formats.h"
+#include "xrgb_pixels.h"
 #include "../core/debug_diag.h"
 
 #include <algorithm>
@@ -684,10 +685,16 @@ HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 	// Preserve existing surface pixels into the GDI DIB before returning HDC.
 	if ((m_gpuWritten || m_uploadedOnce) && m_dev && m_tex) {
 		if (HasInflightUploads()) m_dev->DrainStaticTexUploads();
-		if (m_gpuWritten || m_cpuBuf.empty())
-			m_dev->ReadbackSurfaceToCpu(this, "GetDC");
+		if ((m_gpuWritten || m_cpuBuf.empty()) && !m_dev->ReadbackSurfaceToCpu(this, "GetDC"))
+			return E_FAIL;
 		if (!m_cpuBuf.empty()) {
-			if (m_needsCpuConv) {
+			if (IsXrgbFormat(m_desc.Format)) {
+				auto *dst = static_cast<uint8_t *>(m_dcBits);
+				const size_t dstPitch = static_cast<size_t>(m_desc.Width) * 4u;
+				for (uint32_t y = 0; y < m_desc.Height; ++y)
+					TransferXrgbGdiRow(dst + y * dstPitch, m_cpuBuf.data() + y * static_cast<size_t>(m_cpuPitch),
+					                   m_desc.Width, m_desc.Format == D3DFMT_X8B8G8R8);
+			} else if (m_needsCpuConv) {
 				ConvertToBgra8(m_desc.Format, m_cpuBuf.data(), m_cpuPitch,
 				               static_cast<uint8_t *>(m_dcBits), static_cast<int>(m_desc.Width * 4u),
 				               m_desc.Width, m_desc.Height);
@@ -708,10 +715,12 @@ HRESULT STDMETHODCALLTYPE D11Surface9::ReleaseDC(HDC hdc)
 	if (!hdc || hdc != m_dc || !m_dcBits || !m_dev || !m_tex)
 		return D3D_OK;
 	// Win32 GDI clears the alpha byte of 32bpp DIBs to 0; force opaque alpha for X*/opaque formats.
-	const bool forceOpaque = (m_desc.Format == D3DFMT_X8R8G8B8 || m_desc.Format == D3DFMT_X8B8G8R8 ||
-	                          m_desc.Format == D3DFMT_R5G6B5   || m_desc.Format == D3DFMT_X1R5G5B5 ||
+	const bool forceOpaque = (m_desc.Format == D3DFMT_R5G6B5   || m_desc.Format == D3DFMT_X1R5G5B5 ||
 	                          m_desc.Format == D3DFMT_X4R4G4B4 || m_desc.Format == D3DFMT_R8G8B8);
-	if (forceOpaque) {
+	if (IsXrgbFormat(m_desc.Format)) {
+		auto *px = static_cast<uint8_t *>(m_dcBits);
+		TransferXrgbGdiRow(px, px, m_desc.Width * m_desc.Height, m_desc.Format == D3DFMT_X8B8G8R8);
+	} else if (forceOpaque) {
 		auto *px = static_cast<uint8_t *>(m_dcBits);
 		const size_t n = static_cast<size_t>(m_desc.Width) * m_desc.Height;
 		for (size_t i = 0; i < n; ++i) px[i * 4 + 3] = 255u;

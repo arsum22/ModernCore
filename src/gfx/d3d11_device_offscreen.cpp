@@ -468,6 +468,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetFrontBufferData(UINT swapChain, 
 	if (d->Desc().Pool != D3DPOOL_SYSTEMMEM && d->Desc().Pool != D3DPOOL_SCRATCH) return D3DERR_INVALIDCALL;
 	if (d->Desc().Format != D3DFMT_A8R8G8B8 && d->Desc().Format != D3DFMT_X8R8G8B8) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
+	const auto &srcDesc = m_mainColor->Desc();
+	const auto &dstDesc = d->Desc();
+	if (CanReadFrontBufferDirect(srcDesc.Format, dstDesc.Format, srcDesc.Width, srcDesc.Height,
+	                             dstDesc.Width, dstDesc.Height)) {
+		if (!ReadbackSurfaceToCpu(m_mainColor, "GetFrontBuf", true, d)) return E_FAIL;
+		d->ClearGpuWritten();
+		return D3D_OK;
+	}
 	if (!ReadbackSurfaceToCpu(m_mainColor, "GetFrontBuf", true)) return E_FAIL;
 	d->EnsureCpuBuf();
 	d->CpuBuf().ensureWritable(false);
