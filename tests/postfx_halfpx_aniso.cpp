@@ -302,9 +302,9 @@ void SuiteB_AdaptiveAnisoAndExecutorInvariants()
 	// 1. Transpiler must apply vsMeta.zw half-pixel offset and bump cache version >= 15.
 	Check(transSrc.find("asfloat(vsMeta.zw)") != std::string::npos,
 	      "d3d11_shader_transpile.cpp must apply asfloat(vsMeta.zw) * oPos.w");
-	Check(transSrc.find("kShaderCacheVer   = 15u") != std::string::npos ||
-	      transSrc.find("kShaderCacheVer = 15u") != std::string::npos,
-	      "kShaderCacheVer must be bumped to >= 15u so stale disk caches regenerate");
+	Check(transSrc.find("kShaderCacheVer   = 16u") != std::string::npos ||
+	      transSrc.find("kShaderCacheVer = 16u") != std::string::npos,
+	      "Cache v16 must invalidate shaders missing half-pixel offsets or SM3 sampler swizzles");
 
 	// 2. GetImmutableMetaCb must NOT truncate c/d to 8 bits (0xFFu), which collides 1/2560 vs 1/1280 float bits.
 	Check(replaySrc.find("(static_cast<uint64_t>(c) & 0xFFu)") == std::string::npos,

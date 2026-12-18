@@ -640,6 +640,71 @@ void TestSuiteDE_RadarStencilAndGamma(ID3D11Device *dev, ID3D11DeviceContext *ct
 	rtv->Release(); rtTex->Release();
 }
 
+// SM3 can store a material's opacity in a color channel and select it on the sampler operand.
+void TestSamplerChannels(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *rt, ID3D11RenderTargetView *rtv)
+{
+	const Rgba8 sample{ 212, 91, 74, 20 };
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width = td.Height = td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA data{ &sample, sizeof(sample), 0 };
+	ID3D11Texture2D *tex = nullptr;
+	ID3D11ShaderResourceView *srv = nullptr;
+	dev->CreateTexture2D(&td, &data, &tex);
+	if (tex) dev->CreateShaderResourceView(tex, nullptr, &srv);
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth = 16;
+	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	const uint32_t meta[] = { 0, D3DCMP_GREATER, 100, 0 };
+	D3D11_SUBRESOURCE_DATA md{ meta, 0, 0 };
+	ID3D11Buffer *cb = nullptr;
+	dev->CreateBuffer(&bd, &md, &cb);
+	Check(srv && cb, "Material channel resources");
+	ctx->PSSetConstantBuffers(1, 1, &cb);
+	ctx->PSSetShaderResources(0, 1, &srv);
+	ID3D11SamplerState *defaultSampler = nullptr;
+	ctx->PSSetSamplers(0, 1, &defaultSampler);
+	D3D11_TEXTURE2D_DESC target{};
+	rt->GetDesc(&target);
+	auto draw = [&](DWORD op, DWORD swizzle, bool alphaTest, Rgba8 expected) {
+		// ps_3_0, dcl_texcoord v0, dcl_2d s0, texld* oC0, v0, s0.<swizzle> [, v0, v0.zwzw]
+		DWORD bc[] = { D3DPS_VERSION(3, 0), 0x0200001f, 0x80000005, 0x900f0000,
+		               0x0200001f, 0x90000000, 0xa00f0800, op, 0x800f0800, 0x90e40000,
+		               0xa0000800 | swizzle, 0x90e40000, 0x90ee0000, D3DSIO_END };
+		const size_t count = (op & 0xffffu) == D3DSIO_TEXLDD ? 14u : 12u;
+		bc[count - 1] = D3DSIO_END;
+		mc::gfx::TranspiledShader shader{};
+		Check(mc::gfx::TranspileD3D9Shader(dev, bc, count, shader) && shader.ps && shader.psAlphaTest,
+		      "Transpile sampler op %08lX", op);
+		const float clear[4]{};
+		ctx->ClearRenderTargetView(rtv, clear);
+		ctx->PSSetShader(alphaTest ? shader.psAlphaTest : shader.ps, nullptr, 0);
+		ctx->Draw(3, 0);
+		std::vector<Rgba8> px;
+		if (ReadbackTex2D(dev, ctx, rt, target.Width, target.Height, px)) {
+			const auto &p = px[px.size() / 2];
+			Check(memcmp(&p, &expected, sizeof(p)) == 0, "Sampler %08lX AT=%d got RGBA %u,%u,%u,%u",
+			      op, alphaTest, p.r, p.g, p.b, p.a);
+		} else Check(false, "Read back material channels");
+		if (shader.ps) shader.ps->Release();
+		if (shader.psAlphaTest) shader.psAlphaTest->Release();
+	};
+	draw(0x03000042, D3DSP_NOSWIZZLE, false, sample);
+	draw(0x03000042, D3DSP_NOSWIZZLE, true, {});
+	draw(0x03000042, 0, true, { 212, 212, 212, 212 });
+	constexpr DWORD wzyx = 0x001b0000;
+	for (DWORD op : { 0x03000042ul, 0x03020042ul, 0x0300005ful, 0x0500005dul }) {
+		draw(op, wzyx, false, { 20, 74, 91, 212 });
+		draw(op, wzyx, true, { 20, 74, 91, 212 });
+	}
+	ID3D11ShaderResourceView *none = nullptr;
+	ctx->PSSetShaderResources(0, 1, &none);
+	if (cb) cb->Release();
+	if (srv) srv->Release();
+	if (tex) tex->Release();
+}
+
 // Suite F: Regression proof for perspective pixel/table W-fog (D3D11 SV_POSITION.w == clip.w, NOT 1/clip.w!)
 // Covers both FFP (PsFfp::EvalFfpFog) and D3D9 SM 2.0 custom PS (Amazing Online #55245/#57314).
 void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx,
@@ -788,6 +853,7 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 		      "Custom PS2.0 W-fog z=160m expected 100%% fog (102,153,230), got (%u,%u,%u)", custFar.r, custFar.g, custFar.b);
 	}
 
+	TestSamplerChannels(dev, ctx, rtTex, rtv);
 	if (ts.ps) ts.ps->Release();
 	if (ts.psAlphaTest) ts.psAlphaTest->Release();
 	cbTrFog->Release(); cbCf->Release(); cbFfpPs->Release(); cbDepth->Release();

@@ -14,7 +14,7 @@ namespace {
 
 // Persistent disk DXBC shader cache (eliminates 25-50ms D3DCompile hitches on Amazing/Arizona).
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
-constexpr uint32_t kShaderCacheVer   = 15u; // v15: D3D9->D3D11 half-pixel offset (vsMeta.zw) for screen-space custom VS
+constexpr uint32_t kShaderCacheVer   = 16u; // v16: preserve SM3 sampler channel selection before alpha testing.
 constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
@@ -692,7 +692,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		bool isScalarDst = false;
 		const std::string baseDst = FormatDstBase(dstTok, isPs, out.majorVer, vsOutputMap, vsOutputScalar, isScalarDst,
 		                                          psTexRegMask, vsWroteCol1, vsWroteFog, vsTexMask, psWroteDepth);
-		const std::string wm      = isScalarDst ? std::string(".x") : WriteMaskStr(dstTok);
+		std::string wm            = isScalarDst ? std::string(".x") : WriteMaskStr(dstTok);
 		const std::string dst     = isScalarDst ? baseDst : (baseDst + wm);
 		const int mc              = isScalarDst ? 1 : MaskCount(dstTok);
 
@@ -716,6 +716,11 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			++nSrc;
 		}
 		i = end;
+
+		// In SM3 the sampler swizzle selects channels after lookup and before the destination mask.
+		if (isPs && out.majorVer >= 3u && nSrc >= 2 &&
+		    (op == D3DSIO_TEX || op == D3DSIO_TEXLDL || op == D3DSIO_TEXLDD))
+			wm = SwizzleStr(srcToks[1]) + wm;
 
 		// Matrix multiply instructions (RW vs_1_1 skinning uses m4x3/m4x4/m3x3).
 		if ((op == D3DSIO_M4x4 || op == D3DSIO_M4x3 || op == D3DSIO_M3x4 || op == D3DSIO_M3x3 || op == D3DSIO_M3x2) && nSrc >= 2) {
