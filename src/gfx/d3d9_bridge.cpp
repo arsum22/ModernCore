@@ -423,14 +423,24 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 	if (msg == kMsgDeferUserWindow && g_mainDevice) { g_mainDevice->PlaceUserWindow(); return 0; }
 	if (msg == kMsgDeferMinimize && g_mainDevice) {
 		const bool fsWin = g_mainDevice->IsFullscreenEmulated() || g_mainDevice->IsExclusiveFullscreenActive();
-		if (fsWin && g_mainDevice->CurrentFrameId() > 0 &&
-		    g_mainDevice->ShouldExecuteDeferredMinimize(static_cast<uint32_t>(wParam), GetForegroundWindow() == hwnd)) {
+		const auto seq = static_cast<uint32_t>(wParam);
+		const auto &focus = g_mainDevice->FocusState();
+		if (fsWin && focus.IsCurrentDeactivation(seq)) {
 			ClipCursor(nullptr);
+			// A launcher may hide the HWND between posting and dispatch. SW_MINIMIZE would show it again.
+			if (!IsWindowVisible(hwnd)) {
+				if (g_mainDevice->NeedsDisplayRelease()) g_mainDevice->OnFullscreenDeactivated();
+				return 0;
+			}
 			const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 			g_mainDevice->OnFullscreenDeactivated();
 			if ((GetWindowLongA(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-			if ((GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd)) { ShowWindow(hwnd, SW_MINIMIZE); g_mainDevice->EnsureTaskbarTab(hwnd, "DeferMin", true); }
+			if (focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
+			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
+				ShowWindow(hwnd, SW_MINIMIZE);
+				g_mainDevice->EnsureTaskbarTab(hwnd, "DeferMin", true);
+			}
 		}
 		return 0;
 	}
@@ -455,11 +465,12 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			PostMessageA(hwnd, kMsgDeferRestore, static_cast<WPARAM>(actSeq), 0);
 		} else {
 			ClipCursor(nullptr);
-			uint32_t deactSeq = 0u;
-			if (g_mainDevice) { deactSeq = g_mainDevice->OnWindowDeactivated(); if (g_mainDevice->CurrentFrameId() > 0) g_mainDevice->EnsureTaskbarTab(hwnd, "Deact", true); }
+			const uint32_t deactSeq = g_mainDevice ? g_mainDevice->OnWindowDeactivated() : 0u;
+			const bool visible = IsWindowVisible(hwnd) != FALSE;
+			if (g_mainDevice && visible) g_mainDevice->EnsureTaskbarTab(hwnd, "Deact", true);
 			RecordLifecycle(LifecycleEvent::AltTabOut);
 			const bool fsWin = g_mainDevice && (g_mainDevice->IsFullscreenEmulated() || g_mainDevice->IsExclusiveFullscreenActive());
-			if (fsWin && g_mainDevice->CurrentFrameId() > 0 &&
+			if (fsWin && (visible || g_mainDevice->NeedsDisplayRelease()) &&
 			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd))
 				PostMessageA(hwnd, kMsgDeferMinimize, static_cast<WPARAM>(deactSeq), 0);
 		}

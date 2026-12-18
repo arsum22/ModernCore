@@ -410,7 +410,7 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 
 void ProxyD3D11Device9::EnsureTaskbarTab(HWND hwnd, const char *reason, bool logDiag)
 {
-	if (!hwnd || !IsWindow(hwnd)) return;
+	if (!hwnd || !IsWindowVisible(hwnd)) return;
 	const LONG st   = GetWindowLongA(hwnd, GWL_STYLE);
 	const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
 	if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
@@ -435,7 +435,7 @@ void ProxyD3D11Device9::EnsureTaskbarTab(HWND hwnd, const char *reason, bool log
 					if (SUCCEEDED(hrInit)) {
 						ITaskbarList *tb = nullptr;
 						if (SUCCEEDED(pCreate(kClsidTaskbarList, nullptr, CLSCTX_INPROC_SERVER, kIidTaskbarList, reinterpret_cast<void **>(&tb))) && tb) {
-							if (SUCCEEDED(tb->HrInit()) && IsWindow(target)) tb->AddTab(target);
+							if (SUCCEEDED(tb->HrInit()) && IsWindowVisible(target)) tb->AddTab(target);
 							tb->Release();
 						}
 						if (pUninit) pUninit();

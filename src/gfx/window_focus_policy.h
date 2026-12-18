@@ -33,12 +33,15 @@ struct WindowFocusState {
 		return appActive.load(std::memory_order_acquire) && windowVisible && !isIconic && fgMatchesHwnd;
 	}
 
-	bool ShouldExecuteDeferredMinimize(uint32_t postedSeq, bool fgMatchesHwnd) const {
-		(void)fgMatchesHwnd;
+	bool IsCurrentDeactivation(uint32_t postedSeq) const {
 		if (appActive.load(std::memory_order_acquire))
 			return false;
 		const uint32_t cur = transitionSeq.load(std::memory_order_acquire);
 		return postedSeq == 0u || postedSeq == cur;
+	}
+
+	bool ShouldExecuteDeferredMinimize(uint32_t postedSeq, bool windowVisible) const {
+		return windowVisible && IsCurrentDeactivation(postedSeq);
 	}
 
 	bool ShouldExecuteDeferredRestore(uint32_t postedSeq) const {

@@ -201,9 +201,8 @@ public:
 	bool IsUserWindowed() const { return m_presenter.IsUserWindowed(); }
 	bool IsInMainSwapOp() const { return m_presenter.IsInMainSwapOp(); }
 	bool IsAppActive() const { return m_presenter.IsAppActive(); }
-	bool ShouldExecuteDeferredMinimize(uint32_t deactSeq, bool fgMatchesHwnd) const {
-		return m_presenter.FocusState().ShouldExecuteDeferredMinimize(deactSeq, fgMatchesHwnd);
-	}
+	const WindowFocusState &FocusState() const { return m_presenter.FocusState(); }
+	bool NeedsDisplayRelease() const { return m_displayModeChanged || IsExclusiveFullscreenActive(); }
 	bool IsD3DCursorVisible() const { return m_d3dCursorVis.load(std::memory_order_acquire); }
 
 	// Bottom-of-chain d3d9.dll detour dispatch (SAMPFUNCS / MoonLoader / mimgui overlays).

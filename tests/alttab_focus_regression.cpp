@@ -54,7 +54,7 @@ void TestAntiAfkSpoofedForegroundAltTabOutFse()
 	      "Issue #25: effective focus must become false after WM_ACTIVATEAPP(FALSE) even when GetForegroundWindow() is spoofed");
 
 	// 2. kMsgDeferMinimize MUST execute even though spoofed GetForegroundWindow() still returns hwnd.
-	Check(fs.ShouldExecuteDeferredMinimize(deactSeq, /*fgMatchesHwnd=*/true),
+	Check(fs.ShouldExecuteDeferredMinimize(deactSeq, /*windowVisible=*/true),
 	      "Issue #25: kMsgDeferMinimize must run after WM_ACTIVATEAPP(FALSE) even when GetForegroundWindow() is spoofed");
 
 	// 3. Windows/DWM implicitly ejects DXGI out of FSE (wasFse=true, actualDxgiFse=false).
@@ -105,8 +105,27 @@ void TestCancelledAltTabAndRapidBounceInvariants()
 	      "Stale kMsgDeferRestore after a newer WM_ACTIVATEAPP(FALSE) must be cancelled");
 	Check(!fs.ShouldExecuteDeferredMinimize(deactSeq, false),
 	      "Stale kMsgDeferMinimize from an earlier cycle must be skipped");
+	Check(!fs.ShouldExecuteDeferredMinimize(deactSeq, true),
+	      "A visible window must still reject a stale minimize");
 	Check(fs.ShouldExecuteDeferredMinimize(deactSeq2, true),
 	      "Latest kMsgDeferMinimize must execute cleanly");
+}
+
+void TestHiddenLauncherWindow()
+{
+	mc::gfx::WindowFocusState fs{};
+	const auto lost = fs.OnActivateApp(false);
+	Check(fs.IsCurrentDeactivation(lost), "Hidden window must still allow fullscreen mode release");
+	Check(!fs.ShouldExecuteDeferredMinimize(lost, /*windowVisible=*/false),
+	      "Amazing: a hidden launcher window must not be shown as minimized");
+	Check(!fs.ShouldExecuteDeferredMinimize(0u, /*windowVisible=*/false),
+	      "Amazing: unsequenced minimize must also respect hidden windows");
+	Check(fs.ShouldExecuteDeferredMinimize(lost, /*windowVisible=*/true),
+	      "Normal Alt+Tab must still minimize the visible game");
+	const auto restored = fs.OnActivateApp(true);
+	Check(!fs.IsCurrentDeactivation(lost), "Refocus must cancel stale fullscreen mode release");
+	Check(fs.ShouldExecuteDeferredRestore(restored) && !fs.ShouldExecuteDeferredMinimize(lost, true),
+	      "Hidden boot must preserve the real focus sequence");
 }
 
 void TestRadmirUnfocusedBootAndNormalFseExitInvariants()
@@ -138,6 +157,7 @@ int main()
 {
 	TestAntiAfkSpoofedForegroundAltTabOutFse();
 	TestCancelledAltTabAndRapidBounceInvariants();
+	TestHiddenLauncherWindow();
 	TestRadmirUnfocusedBootAndNormalFseExitInvariants();
 
 	if (g_fails == 0) {
