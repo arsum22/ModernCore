@@ -409,7 +409,7 @@ void D3D11Presenter::GetReplayDiagStats(ReplayDiagStats &out)
 	out.wsdCount  = m_wsdCount.exchange(0u, std::memory_order_relaxed);
 }
 
-void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t nowQpc, bool fromReplay)
+void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t nowQpc, bool fromReplay, HRESULT result)
 {
 	if (nowQpc <= 0) {
 		LARGE_INTEGER li{};
@@ -417,8 +417,9 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		nowQpc = li.QuadPart;
 	}
 	const bool windowElapsed = (m_fpsWindowQpc > 0) && ((nowQpc - m_fpsWindowQpc) >= (m_qpcFreq / 2LL));
-	if (m_lastPresentQpc > 0) {
-		const float dtMs = static_cast<float>(static_cast<double>(nowQpc - m_lastPresentQpc) * m_qpcToMs);
+	const int64_t submittedInterval = m_presentFps.Record(result, nowQpc);
+	if (submittedInterval > 0) {
+		const float dtMs = static_cast<float>(static_cast<double>(submittedInterval) * m_qpcToMs);
 		if (dtMs > 0.01f && dtMs < 500.0f) {
 			m_frameDtMs[m_frameDtHead] = dtMs;
 			m_frameDtHead = (m_frameDtHead + 1u) % kFpsRingSize;
@@ -473,18 +474,17 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 	m_framePaceWaitQpc = 0LL;
 	m_localEmaPaceWaitMs = (m_localEmaPaceWaitMs <= 0.0f) ? framePaceMs : (m_localEmaPaceWaitMs * 0.9f + framePaceMs * 0.1f);
 	m_lastPresentQpc = nowQpc;
-	++m_fpsFrames;
 	if (m_fpsWindowQpc == 0) {
 		m_fpsWindowQpc = nowQpc;
 		return;
 	}
 	if (windowElapsed) {
 		const int64_t elapsed = nowQpc - m_fpsWindowQpc;
-		const float fps = static_cast<float>(static_cast<double>(m_fpsFrames) * static_cast<double>(m_qpcFreq) /
+		const float fps = static_cast<float>(static_cast<double>(m_presentFps.submitted) * static_cast<double>(m_qpcFreq) /
 		                                     static_cast<double>(elapsed));
 		m_measuredRenderFps.store(fps, std::memory_order_relaxed);
 		// Sim and Replay both wait on the fence. A window can contain zero Replay frames.
-		m_avgWaitMs.store(GpuPaceDepthPolicy::AverageWaitMs(m_localWaitQpcSum, m_qpcToMs, m_fpsFrames),
+		m_avgWaitMs.store(GpuPaceDepthPolicy::AverageWaitMs(m_localWaitQpcSum, m_qpcToMs, m_presentFps.attempts),
 		                  std::memory_order_relaxed);
 		m_localWaitQpcSum = 0LL;
 		if (m_localPresentBatch > 0u) {
@@ -501,7 +501,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		}
 		m_emaPresentMs.store(m_localEmaPresMs, std::memory_order_relaxed);
 		m_emaRepExecMs.store(m_localEmaRepMs, std::memory_order_relaxed);
-		if (m_frameDtCount >= 16u) {
+		if (m_presentFps.submitted != 0u && m_frameDtCount >= 16u) {
 			float sorted[kFpsRingSize];
 			memcpy(sorted, m_frameDtMs, m_frameDtCount * sizeof(float));
 			std::sort(sorted, sorted + m_frameDtCount);
@@ -549,7 +549,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			LogWarn("D3D11Presenter: %u Hz VSync lock persisted after swapchain recovery (likely driver/OS forced VSync) -> halting retries", m_displayRefreshHz);
 		}
 		m_fpsWindowQpc = nowQpc;
-		m_fpsFrames    = 0;
+		m_presentFps.ResetWindow();
 	}
 }
 
