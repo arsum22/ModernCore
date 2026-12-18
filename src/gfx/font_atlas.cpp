@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "font_atlas.h"
+#include "samp_text_encoding.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -105,7 +106,8 @@ constexpr uint32_t kAtlasH = 1024u;
 
 class ProxyID3DXFont final : public ID3DXFontRaw {
 public:
-	ProxyID3DXFont(IDirect3DDevice9 *dev, ID3DXFontRaw *real) : m_dev(dev), m_real(real)
+	ProxyID3DXFont(IDirect3DDevice9 *dev, ID3DXFontRaw *real, bool sampFont = false)
+		: m_dev(dev), m_real(real), m_sampFont(sampFont)
 	{
 		if (m_dev)  m_dev->AddRef();
 		if (m_real) m_real->AddRef();
@@ -161,6 +163,7 @@ public:
 
 	INT STDMETHODCALLTYPE DrawTextA(void *pSprite, LPCSTR pString, INT Count, LPRECT pRect, DWORD Format, D3DCOLOR Color) override
 	{
+		if (m_sampFont && pString) return DrawSampTextA(pSprite, pString, Count, pRect, Format, Color);
 		if (!g_cfg.fontAtlas || !pString || !pRect) {
 			Diag().fontReal.fetch_add(1u, std::memory_order_relaxed);
 			if (IsDebugSessionActive()) DebugSessionRecordFontFallback("nullOrOff", Format);
@@ -232,6 +235,26 @@ public:
 	}
 
 private:
+	INT DrawSampTextA(void *sprite, LPCSTR text, INT count, LPRECT rect, DWORD format, D3DCOLOR color)
+	{
+		const int inputLength = count < 0 ? -1 : static_cast<int>(strnlen(text, static_cast<size_t>(count)));
+		if (!inputLength) return 0;
+		wchar_t shortText[257];
+		wchar_t *wide = shortText;
+		int length = DecodeSampText(text, inputLength, wide, 256);
+		if (!length && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+			const int required = DecodeSampText(text, inputLength, nullptr, 0);
+			if (required <= 0) return 0;
+			m_wideText.resize(static_cast<size_t>(required) + 1u);
+			wide = m_wideText.data();
+			length = DecodeSampText(text, inputLength, wide, required);
+		}
+		if (length <= 0) return 0;
+		if (inputLength < 0) --length;
+		wide[length] = L'\0';
+		return DrawTextW(sprite, wide, length, rect, format, color);
+	}
+
 	void ReleaseAtlas()
 	{
 		if (m_atlasTex) { m_atlasTex->Release(); m_atlasTex = nullptr; }
@@ -247,13 +270,24 @@ private:
 		if (!m_dev) return false;
 		if (FAILED(m_dev->CreateTexture(kAtlasW, kAtlasH, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &m_atlasTex, nullptr)))
 			return false;
-		RECT fullRect{ 0, 0, static_cast<LONG>(kAtlasW), static_cast<LONG>(kAtlasH) };
-		D3DLOCKED_RECT lr{};
-		if (SUCCEEDED(m_atlasTex->LockRect(0, &lr, &fullRect, 0)) && lr.pBits) {
+		const RECT fullRect{ 0, 0, static_cast<LONG>(kAtlasW), static_cast<LONG>(kAtlasH) };
+		if (WriteAtlasRegion(fullRect, [](const D3DLOCKED_RECT &lr) {
 			memset(lr.pBits, 0, static_cast<size_t>(lr.Pitch) * kAtlasH);
-			m_atlasTex->UnlockRect(0);
-		}
-		return true;
+		})) return true;
+		m_atlasTex->Release();
+		m_atlasTex = nullptr;
+		return false;
+	}
+
+	template<class WritePixels>
+	bool WriteAtlasRegion(const RECT &rect, WritePixels write)
+	{
+		D3DLOCKED_RECT lr{};
+		if (FAILED(m_atlasTex->LockRect(0, &lr, &rect, 0))) return false;
+		const bool writable = lr.pBits && lr.Pitch >= (rect.right - rect.left) * 4;
+		if (writable) write(lr);
+		const HRESULT hr = m_atlasTex->UnlockRect(0);
+		return writable && SUCCEEDED(hr);
 	}
 
 	void ReleaseDib()
@@ -336,6 +370,7 @@ private:
 		if (needW > 384 || needH > 256 || !EnsureDib(needW, needH)) return nullptr;
 
 		HGDIOBJ prevF = SelectObject(m_memDc, hfont);
+		if (!prevF || prevF == HGDI_ERROR) return nullptr;
 		if (!m_oldFont) m_oldFont = prevF;
 
 		// Custom fonts (e.g. 'gtasa') may lack Unicode glyphs like '№' (U+2116); GDI ExtTextOutW lacks
@@ -369,8 +404,7 @@ private:
 		const int padX = 10;
 		const int padY = 4;
 		memset(m_dibBits, 0, static_cast<size_t>(m_dibW) * static_cast<size_t>(m_dibH) * 4u);
-		ExtTextOutW(m_memDc, padX, padY, 0, nullptr, &ch, 1, nullptr);
-		GdiFlush();
+		if (!ExtTextOutW(m_memDc, padX, padY, 0, nullptr, &ch, 1, nullptr) || !GdiFlush()) return nullptr;
 
 		int minX = m_dibW, minY = m_dibH, maxX = -1, maxY = -1;
 		for (int y = 0; y < m_dibH; ++y) {
@@ -398,8 +432,7 @@ private:
 
 		RECT ur{ static_cast<LONG>(m_penX), static_cast<LONG>(m_penY),
 		         static_cast<LONG>(m_penX + gw), static_cast<LONG>(m_penY + gh) };
-		D3DLOCKED_RECT lr{};
-		if (SUCCEEDED(m_atlasTex->LockRect(0, &lr, &ur, 0)) && lr.pBits) {
+		if (!WriteAtlasRegion(ur, [&](const D3DLOCKED_RECT &lr) {
 			for (uint32_t y = 0; y < gh; ++y) {
 				auto *dst = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(y) * lr.Pitch);
 				const uint32_t *src = m_dibBits + static_cast<size_t>(minY + static_cast<int>(y)) * static_cast<size_t>(m_dibW) + static_cast<size_t>(minX);
@@ -412,8 +445,7 @@ private:
 					dst[x] = (a << 24) | 0x00FFFFFFu;
 				}
 			}
-			m_atlasTex->UnlockRect(0);
-		}
+		})) return nullptr;
 
 		gi.u0        = static_cast<float>(m_penX) / static_cast<float>(kAtlasW);
 		gi.v0        = static_cast<float>(m_penY) / static_cast<float>(kAtlasH);
@@ -691,6 +723,7 @@ private:
 	volatile LONG                           m_ref = 1;
 	IDirect3DDevice9                       *m_dev;
 	ID3DXFontRaw                           *m_real;
+	bool                                    m_sampFont;
 	TEXTMETRICW                             m_tm{};
 	int                                     m_lineHeight = 16;
 	IDirect3DTexture9                      *m_atlasTex   = nullptr;
@@ -707,6 +740,7 @@ private:
 	const GlyphInfo                        *m_fastCyr[96]    = {};
 	std::vector<TextVert>                   m_verts;
 	std::vector<uint16_t>                   m_indices;
+	std::vector<wchar_t>                    m_wideText;
 };
 
 using CreateFontAFn    = HRESULT(WINAPI *)(IDirect3DDevice9 *, INT, UINT, UINT, UINT, BOOL, DWORD, DWORD, DWORD, DWORD, LPCSTR, ID3DXFontRaw **);
@@ -863,7 +897,8 @@ HRESULT WINAPI hkCreateFontIndirectA(IDirect3DDevice9 *dev, const D3DXFontDescA 
 		if (pp) *pp = real;
 		return hr;
 	}
-	if (desc && IsCallerSampDll(g_hookedFontMods[Slot], _ReturnAddress(), _AddressOfReturnAddress())) {
+	const bool fromSamp = desc && IsCallerSampDll(g_hookedFontMods[Slot], _ReturnAddress(), _AddressOfReturnAddress());
+	if (fromSamp) {
 		wchar_t faceW[32]{};
 		MultiByteToWideChar(CP_ACP, 0, desc->FaceName, -1, faceW, 32);
 		faceW[31] = L'\0';
@@ -871,12 +906,13 @@ HRESULT WINAPI hkCreateFontIndirectA(IDirect3DDevice9 *dev, const D3DXFontDescA 
 		                      desc->Italic, desc->CharSet, desc->Quality, desc->PitchAndFamily,
 		                      faceW, desc->FaceName);
 	}
-	// Never wrap symbol/icon fonts (e.g. SA-MP killlist GTAWEAPON3 weapon icon font) or when FontAtlas=0.
-	if (!g_cfg.fontAtlas || (desc && (desc->CharSet == SYMBOL_CHARSET || _strnicmp(desc->FaceName, "GTAWEAP", 7) == 0))) {
+	// Symbol fonts use byte values as icon indices.
+	if ((!g_cfg.fontAtlas && !fromSamp) ||
+	    (desc && (desc->CharSet == SYMBOL_CHARSET || _strnicmp(desc->FaceName, "GTAWEAP", 7) == 0))) {
 		*pp = real;
 		return D3D_OK;
 	}
-	*pp = new ProxyID3DXFont(dev, real);
+	*pp = new ProxyID3DXFont(dev, real, fromSamp);
 	real->Release();
 	return D3D_OK;
 }
@@ -890,7 +926,8 @@ HRESULT WINAPI hkCreateFontIndirectW(IDirect3DDevice9 *dev, const D3DXFontDescW 
 		if (pp) *pp = real;
 		return hr;
 	}
-	if (desc && IsCallerSampDll(g_hookedFontMods[Slot], _ReturnAddress(), _AddressOfReturnAddress())) {
+	const bool fromSamp = desc && IsCallerSampDll(g_hookedFontMods[Slot], _ReturnAddress(), _AddressOfReturnAddress());
+	if (fromSamp) {
 		char faceA[32]{};
 		WideCharToMultiByte(CP_ACP, 0, desc->FaceName, -1, faceA, 32, nullptr, nullptr);
 		faceA[31] = '\0';
@@ -898,11 +935,12 @@ HRESULT WINAPI hkCreateFontIndirectW(IDirect3DDevice9 *dev, const D3DXFontDescW 
 		                      desc->Italic, desc->CharSet, desc->Quality, desc->PitchAndFamily,
 		                      desc->FaceName, faceA);
 	}
-	if (!g_cfg.fontAtlas || (desc && (desc->CharSet == SYMBOL_CHARSET || _wcsnicmp(desc->FaceName, L"GTAWEAP", 7) == 0))) {
+	if ((!g_cfg.fontAtlas && !fromSamp) ||
+	    (desc && (desc->CharSet == SYMBOL_CHARSET || _wcsnicmp(desc->FaceName, L"GTAWEAP", 7) == 0))) {
 		*pp = real;
 		return D3D_OK;
 	}
-	*pp = new ProxyID3DXFont(dev, real);
+	*pp = new ProxyID3DXFont(dev, real, fromSamp);
 	real->Release();
 	return D3D_OK;
 }

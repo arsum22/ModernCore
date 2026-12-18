@@ -325,6 +325,48 @@ int main()
 		Check(g_drawnGlyphs == 9u, "Expected 9 text glyphs without CRLF or color tags, got %u", g_drawnGlyphs);
 	}
 
+	for (bool virt : { false, true }) {
+		wt.Shutdown();
+		Check(wt.Init(dev, virt), "World text overflow init");
+		static char longText[4096];
+		memset(longText, 'A', sizeof(longText) - 1);
+		mc::gfx::WorldTextAnchor labels[8]{};
+		for (auto &label : labels) { label.pos[2] = 0.5f; label.color = 0xFFFFFFFFu; }
+		const uint32_t labelCount = virt ? 2u : 8u;
+		const auto crowdedFrame = frameSeq++;
+		wt.Draw(ctx, view, proj, kW, kH, labels, labelCount, 0.0f, crowdedFrame, false, nullptr, nullptr, longText);
+		Check(g_drawnGlyphs == labelCount * 4095u, "Long labels should nearly fill the original buffer");
+		mc::gfx::WorldTextAnchor name = labels[0];
+		name.flags = mc::gfx::kWorldTextFlagNameTag;
+		strcpy_s(name.text, "FULL_PLAYER_NICK");
+		wt.Draw(ctx, view, proj, kW, kH, &name, 1u, 0.0f, crowdedFrame);
+		Check(g_drawnGlyphs == 16u, "Expected all 16 name glyphs after overflow, got %u (virtual=%d)", g_drawnGlyphs, virt);
+		const float clear[4]{};
+		ctx->ClearRenderTargetView(rtv, clear);
+		ctx->OMSetRenderTargets(1, &rtv, nullptr);
+		ctx->RSSetViewports(1, &vp);
+		wt.Draw(ctx, view, proj, kW, kH, labels, labelCount, 0.0f, crowdedFrame, false, nullptr, nullptr, longText);
+		Check(g_drawnGlyphs == labelCount * 4095u, "Earlier label batch must survive overflow (virtual=%d)", virt);
+		std::vector<Rgba8> px;
+		ReadbackTex2D(dev, ctx, rtTex, kW, kH, px);
+		Check(std::any_of(px.begin(), px.end(), [](const auto &p) { return p.r > 0u; }),
+		      "Earlier glyph pixels must survive buffer growth (virtual=%d)", virt);
+		bool clUsed = false, clAbort = false;
+		wt.Draw(ctx, view, proj, kW, kH, &name, 1u, 0.0f, crowdedFrame, true, &clUsed, &clAbort);
+		Check(clUsed && !clAbort && g_drawnGlyphs == 16u, "Command-list replay must retain the full nickname (virtual=%d)", virt);
+	}
+	wt.Shutdown();
+	Check(wt.Init(dev, false), "Restore default world text path");
+	{
+		mc::gfx::WorldTextAnchor name{};
+		name.pos[2] = 0.5f;
+		name.color = 0xFFFFFFFFu;
+		name.flags = mc::gfx::kWorldTextFlagNameTag;
+		strcpy_s(name.text, "A\xD0\xAF" "B");
+		wt.Draw(ctx, view, proj, kW, kH, &name, 1u, 0.0f, frameSeq++);
+		Check(g_drawnGlyphs == 3u, "UTF-8 nickname should decode automatically, got %u glyphs", g_drawnGlyphs);
+	}
+
 	// Case 1: Alive player with truncated byteHealth == 0 (health == 0.0f, armor == 0.0f) MUST render empty HP bar!
 	{
 		std::vector<Rgba8> px;

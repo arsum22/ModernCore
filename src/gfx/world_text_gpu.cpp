@@ -2,6 +2,7 @@
 #include "world_text_gpu.h"
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
+#include "samp_text_encoding.h"
 #include "shader_cache.h"
 #include "../core/log.h"
 
@@ -10,6 +11,7 @@
 #include <math.h>
 #include <string.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 namespace mc::gfx {
 
@@ -313,16 +315,7 @@ bool WorldTextGpuRenderer::CreateGpuResources()
 	hr = m_dev->CreateInputLayout(kLayout, 1u, vsBc.data(), vsBc.size(), &m_il);
 	if (FAILED(hr)) return false;
 
-	{
-		std::vector<uint32_t> ids(m_maxGlyphInsts);
-		for (uint32_t i = 0; i < m_maxGlyphInsts; ++i) ids[i] = i;
-		D3D11_BUFFER_DESC idd{};
-		idd.ByteWidth = m_maxGlyphInsts * sizeof(uint32_t);
-		idd.Usage     = D3D11_USAGE_IMMUTABLE;
-		idd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-		D3D11_SUBRESOURCE_DATA isd{ ids.data(), 0, 0 };
-		if (FAILED(m_dev->CreateBuffer(&idd, &isd, &m_identIdsVb))) return false;
-	}
+	if (!CreateInstanceBuffers(m_maxGlyphInsts)) return false;
 
 	D3D11_BUFFER_DESC cbd{};
 	cbd.ByteWidth      = sizeof(WorldTextCb);
@@ -330,28 +323,6 @@ bool WorldTextGpuRenderer::CreateGpuResources()
 	cbd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
 	cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 	if (FAILED(m_dev->CreateBuffer(&cbd, nullptr, &m_cb))) return false;
-
-	// Virtual WDDM GPUs (Parallels Metal D3D11) crash the host video thread in loadData() on
-	// DYNAMIC + BUFFER_STRUCTURED buffers (ASSERT "loadData: invalid vidmem offset"). Use
-	// USAGE_DEFAULT + tight UpdateSubresource on virtual GPUs; keep zero-copy DYNAMIC on real GPUs.
-	D3D11_BUFFER_DESC ibd{};
-	ibd.ByteWidth           = m_maxGlyphInsts * sizeof(GlyphInstance);
-	ibd.Usage               = m_useDefaultInstBuf ? D3D11_USAGE_DEFAULT : D3D11_USAGE_DYNAMIC;
-	ibd.BindFlags           = D3D11_BIND_SHADER_RESOURCE;
-	ibd.CPUAccessFlags      = m_useDefaultInstBuf ? 0u : D3D11_CPU_ACCESS_WRITE;
-	ibd.MiscFlags           = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-	ibd.StructureByteStride = sizeof(GlyphInstance);
-	D3D11_SHADER_RESOURCE_VIEW_DESC isrv{};
-	isrv.Format              = DXGI_FORMAT_UNKNOWN;
-	isrv.ViewDimension       = D3D11_SRV_DIMENSION_BUFFER;
-	isrv.Buffer.FirstElement = 0;
-	isrv.Buffer.NumElements  = m_maxGlyphInsts;
-	const uint32_t ringN = m_useDefaultInstBuf ? kInstRing : 1u;
-	for (uint32_t i = 0; i < ringN; ++i) {
-		if (FAILED(m_dev->CreateBuffer(&ibd, nullptr, &m_instBuf[i]))) return false;
-		if (FAILED(m_dev->CreateShaderResourceView(m_instBuf[i], &isrv, &m_instSrv[i]))) return false;
-	}
-	m_instRingIdx = 0u;
 
 	D3D11_TEXTURE2D_DESC td{};
 	td.Width            = kAtlasSize;
@@ -396,6 +367,52 @@ bool WorldTextGpuRenderer::CreateGpuResources()
 	rd.DepthClipEnable = FALSE;
 	if (FAILED(m_dev->CreateRasterizerState(&rd, &m_rsNoCull))) return false;
 
+	return true;
+}
+
+bool WorldTextGpuRenderer::CreateInstanceBuffers(uint32_t capacity)
+{
+	using Microsoft::WRL::ComPtr;
+	ComPtr<ID3D11Buffer> idBuffer;
+	std::vector<uint32_t> ids(capacity);
+	for (uint32_t i = 0; i < capacity; ++i) ids[i] = i;
+	D3D11_BUFFER_DESC idDesc{};
+	idDesc.ByteWidth = capacity * sizeof(uint32_t);
+	idDesc.Usage     = D3D11_USAGE_IMMUTABLE;
+	idDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	D3D11_SUBRESOURCE_DATA idData{ ids.data(), 0, 0 };
+	if (FAILED(m_dev->CreateBuffer(&idDesc, &idData, idBuffer.GetAddressOf()))) return false;
+
+	// Parallels virtual WDDM drivers require DEFAULT structured buffers.
+	D3D11_BUFFER_DESC desc{};
+	desc.ByteWidth           = capacity * sizeof(GlyphInstance);
+	desc.Usage               = m_useDefaultInstBuf ? D3D11_USAGE_DEFAULT : D3D11_USAGE_DYNAMIC;
+	desc.BindFlags           = D3D11_BIND_SHADER_RESOURCE;
+	desc.CPUAccessFlags      = m_useDefaultInstBuf ? 0u : D3D11_CPU_ACCESS_WRITE;
+	desc.MiscFlags           = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	desc.StructureByteStride = sizeof(GlyphInstance);
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	srvDesc.Buffer.NumElements = capacity;
+	ComPtr<ID3D11Buffer> buffers[kInstRing];
+	ComPtr<ID3D11ShaderResourceView> views[kInstRing];
+	const uint32_t ringCount = m_useDefaultInstBuf ? kInstRing : 1u;
+	for (uint32_t i = 0; i < ringCount; ++i) {
+		if (FAILED(m_dev->CreateBuffer(&desc, nullptr, buffers[i].GetAddressOf())) ||
+		    FAILED(m_dev->CreateShaderResourceView(buffers[i].Get(), &srvDesc, views[i].GetAddressOf()))) return false;
+	}
+
+	// Keep the previous pool alive until every replacement resource has been created.
+	if (m_identIdsVb) m_identIdsVb->Release();
+	m_identIdsVb = idBuffer.Detach();
+	for (uint32_t i = 0; i < ringCount; ++i) {
+		if (m_instSrv[i]) m_instSrv[i]->Release();
+		if (m_instBuf[i]) m_instBuf[i]->Release();
+		m_instBuf[i] = buffers[i].Detach();
+		m_instSrv[i] = views[i].Detach();
+	}
+	m_instRingIdx = 0u;
+	m_maxGlyphInsts = capacity;
 	return true;
 }
 
@@ -613,7 +630,7 @@ void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a, const
 
 		auto emitBar = [&](float yTop, float val, uint32_t bgArgb, uint32_t fillArgb) {
 			auto emitRect = [&](float x0, float y0, float w, float h, uint32_t argb) {
-				if (w <= 0.0f || h <= 0.0f || m_insts.size() >= m_maxGlyphInsts) return;
+				if (w <= 0.0f || h <= 0.0f) return;
 				GlyphInstance inst{};
 				inst.worldPos[0]    = a.pos[0];         inst.worldPos[1]    = a.pos[1];         inst.worldPos[2]    = a.pos[2];
 				inst.colorRgba      = ArgbToRgba(argb);
@@ -641,7 +658,7 @@ void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a, const
 	}
 
 	auto &wbuf = m_labelScratch;
-	const int wlen = MultiByteToWideChar(CP_ACP, 0, text, -1, wbuf, static_cast<int>(kWorldLabelTextCapacity));
+	const int wlen = DecodeSampText(text, -1, wbuf, static_cast<int>(kWorldLabelTextCapacity));
 	if (wlen <= 1) return;
 	const int nChars = wlen - 1;
 
@@ -687,7 +704,7 @@ void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a, const
 				continue;
 			}
 			const GlyphInfo &g = GetOrRasterizeGlyph(wbuf[i], dirty);
-			if (g.hasBitmap && m_insts.size() < m_maxGlyphInsts) {
+			if (g.hasBitmap) {
 				GlyphInstance inst{};
 				inst.worldPos[0]    = a.pos[0];         inst.worldPos[1]    = a.pos[1];         inst.worldPos[2]    = a.pos[2];
 				inst.colorRgba      = curRgba;
@@ -793,25 +810,37 @@ void WorldTextGpuRenderer::Draw(ID3D11DeviceContext *ctx, const D3DMATRIX &view,
 				m_cachedBatchCount = 0u;
 			}
 			const uint32_t startInst = static_cast<uint32_t>(m_insts.size());
+			uint32_t lastFittingInst = startInst;
 			for (uint32_t i = 0u; i < anchorCount; ++i) {
 				const auto &a = anchors[i];
+				const size_t anchorStart = m_insts.size();
 				AppendAnchorInstances(a, labelText ? labelText + a.labelTextOffset : a.text);
-				if (m_insts.size() >= m_maxGlyphInsts) break;
+				if (m_insts.size() > kGlyphInstanceLimit) {
+					m_insts.resize(anchorStart);
+					break;
+				}
+				if (m_insts.size() <= m_maxGlyphInsts) lastFittingInst = static_cast<uint32_t>(m_insts.size());
 			}
+			uint32_t capacity = m_maxGlyphInsts;
+			while (capacity < m_insts.size()) capacity *= 2u;
+			const bool grew = capacity != m_maxGlyphInsts && CreateInstanceBuffers(capacity);
+			if (m_insts.size() > m_maxGlyphInsts) m_insts.resize(lastFittingInst);
 			const uint32_t batchCount = static_cast<uint32_t>(m_insts.size()) - startInst;
 			UploadAtlas(ctx);
-			// Earlier batches remain live for replay. Only append into untouched bytes of the same buffer.
+			// Replay ranges retain their offsets when the entire prefix moves to a larger buffer.
 			if (batchCount && m_useDefaultInstBuf) {
 				if (!startInst) m_instRingIdx = (m_instRingIdx + 1u) % kInstRing;
-				const D3D11_BOX bx{ startInst * sizeof(GlyphInstance), 0u, 0u,
+				const uint32_t first = grew ? 0u : startInst;
+				const D3D11_BOX bx{ first * sizeof(GlyphInstance), 0u, 0u,
 				                    static_cast<UINT>(m_insts.size() * sizeof(GlyphInstance)), 1u, 1u };
-				ctx->UpdateSubresource(m_instBuf[m_instRingIdx], 0u, &bx, m_insts.data() + startInst, 0u, 0u);
+				ctx->UpdateSubresource(m_instBuf[m_instRingIdx], 0u, &bx, m_insts.data() + first, 0u, 0u);
 			} else if (batchCount) {
-				const uint32_t first = m_canAppendInst ? startInst : 0u;
+				const uint32_t first = m_canAppendInst && !grew ? startInst : 0u;
 				const D3D11_MAP mode = first ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD;
 				D3D11_MAPPED_SUBRESOURCE mr{};
 				const HRESULT hr = ctx->Map(m_instBuf[0], 0, mode, 0, &mr);
 				if (FAILED(hr) || !mr.pData) {
+					if (grew) m_cachedFrameSeq = 0u;
 					if (SUCCEEDED(hr)) {
 						ctx->Unmap(m_instBuf[0], 0);
 						// DISCARD invalidates earlier batches even if the mapping returned no writable address.
