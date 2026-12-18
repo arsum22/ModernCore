@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "core/config.h"
 #include "core/debug_diag.h"
+#include "core/sim_tick_diagnostics.h"
 #include "core/debug_session.h"
 #include "core/gta_addrs.h"
 #include "core/issue_reporter.h"
@@ -59,7 +60,7 @@ bool IsMenuActiveBridge()
 	return m != 0;
 }
 
-void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView)
+void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView, int64_t presentStartQpc)
 {
 	auto &loop = mc::sim::DecoupledLoop::Instance();
 	auto &cam  = mc::input::Camera1000Hz::Instance();
@@ -104,75 +105,61 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	mc::SampTickServerFps(g_activeDev ? g_activeDev->MeasuredRenderFps() : 0.0f);
 	mc::ui::TickOverlayController();
 
-	static LARGE_INTEGER s_qpcFreq{}, s_lastSimQpc{};
+	static LARGE_INTEGER s_qpcFreq{};
+	static mc::SimTickWindow s_simWindow{};
 	static float s_maxSimGapMs = 0.0f;
-	static uint32_t s_prevSimRb = 0, s_prevSimFnt = 0;
 	static DWORD s_lastSimSpikeLogMs = 0;
 	if (s_qpcFreq.QuadPart == 0) QueryPerformanceFrequency(&s_qpcFreq);
-	LARGE_INTEGER curSimQpc{};
-	QueryPerformanceCounter(&curSimQpc);
 	const DWORD now = GetTickCount();
-	if (s_lastSimQpc.QuadPart > 0 && s_qpcFreq.QuadPart > 0 && g_activeDev && g_activeDev->LastFocused()) {
-		const float simGapMs = static_cast<float>(static_cast<double>(curSimQpc.QuadPart - s_lastSimQpc.QuadPart) * 1000.0 /
-		                                          static_cast<double>(s_qpcFreq.QuadPart));
-		if (simGapMs < 500.0f) {
-			if (simGapMs > s_maxSimGapMs) s_maxSimGapMs = simGapMs;
-			auto &dg = mc::Diag();
-			const uint32_t curRb  = dg.readbackCnt.load(std::memory_order_relaxed);
-			const uint32_t curFnt = dg.fontReal.load(std::memory_order_relaxed);
-			const float simSpikeThresh = (mc::g_cfg.simHz > 0u)
-				? ((1500.0f / static_cast<float>(mc::g_cfg.simHz)) > 18.0f ? (1500.0f / static_cast<float>(mc::g_cfg.simHz)) : 18.0f)
-				: 18.0f;
-			if (mc::IsDebugSessionActive()) {
-				const double inv = 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
-				const float fCr = static_cast<float>(dg.simTexCrQpc * inv);
-				const float fUp = static_cast<float>(dg.simTexUpQpc * inv);
-				const float fPr = static_cast<float>(dg.simPresQpc * inv);
-				const float paceMs = loop.LastPaceMs();
-				mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, dg.simTexCrCnt,
-				                              curRb - s_prevSimRb, curFnt - s_prevSimFnt, loop.FullTickTargetHz(), paceMs);
-				int64_t qPrevEnd = 0, qBeg = 0, qEnd = 0; float wSlotMs = 0.0f;
-				g_activeDev->GetDebugSimPhaseQpc(qPrevEnd, qBeg, qEnd, wSlotMs);
-				mc::DebugSimCpuSample cs{};
-				cs.frameId    = frameId;
-				cs.paceMs     = paceMs;
-				cs.workMs     = (simGapMs > paceMs) ? (simGapMs - paceMs) : 0.0f;
-				cs.waitSlotMs = wSlotMs;
-				cs.presentMs  = (fPr > wSlotMs) ? (fPr - wSlotMs) : fPr;
-				cs.texCrMs    = fCr;
-				cs.texUpMs    = fUp;
-				if (qPrevEnd > 0 && qBeg > qPrevEnd) {
-					const float rawPre = static_cast<float>(static_cast<double>(qBeg - qPrevEnd) * inv);
-					cs.gameMs = (rawPre > paceMs) ? (rawPre - paceMs) : 0.0f;
-				}
-				if (qBeg > 0 && qEnd >= qBeg)
-					cs.sceneMs = static_cast<float>(static_cast<double>(qEnd - qBeg) * inv);
-				if (qEnd > 0 && curSimQpc.QuadPart >= qEnd)
-					cs.endToPreMs = static_cast<float>(static_cast<double>(curSimQpc.QuadPart - qEnd) * inv);
-				const auto ds = g_activeDev->LastFrameDrawStats();
-				cs.rigid = ds.rigid;
-				cs.pass  = ds.passthrough;
-				mc::DebugSessionRecordSimCpu(cs);
+	const auto tick = s_simWindow.Advance(mc::Diag(), presentStartQpc, s_qpcFreq.QuadPart,
+	                                      g_activeDev && g_activeDev->LastFocused());
+	if (tick.active && g_activeDev) {
+		const float simGapMs = tick.gapMs;
+		if (simGapMs > s_maxSimGapMs) s_maxSimGapMs = simGapMs;
+		const double inv = 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+		const float simSpikeThresh = (mc::g_cfg.simHz > 0u)
+			? ((1500.0f / static_cast<float>(mc::g_cfg.simHz)) > 18.0f ? (1500.0f / static_cast<float>(mc::g_cfg.simHz)) : 18.0f)
+			: 18.0f;
+		if (mc::IsDebugSessionActive()) {
+			const float fCr = static_cast<float>(tick.texCrQpc * inv);
+			const float fUp = static_cast<float>(tick.texUpQpc * inv);
+			const float fPr = static_cast<float>(tick.presQpc * inv);
+			const float paceMs = loop.LastPaceMs();
+			mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, tick.texCrCnt,
+			                              tick.readbacks, tick.fonts, loop.FullTickTargetHz(), paceMs);
+			int64_t qPrevEnd = 0, qBeg = 0, qEnd = 0; float wSlotMs = 0.0f;
+			g_activeDev->GetDebugSimPhaseQpc(qPrevEnd, qBeg, qEnd, wSlotMs);
+			mc::DebugSimCpuSample cs{};
+			cs.frameId    = frameId;
+			cs.paceMs     = paceMs;
+			cs.workMs     = (simGapMs > paceMs) ? (simGapMs - paceMs) : 0.0f;
+			cs.waitSlotMs = wSlotMs;
+			cs.presentMs  = (fPr > wSlotMs) ? (fPr - wSlotMs) : fPr;
+			cs.texCrMs    = fCr;
+			cs.texUpMs    = fUp;
+			if (qPrevEnd > 0 && qBeg > qPrevEnd) {
+				const float rawPre = static_cast<float>(static_cast<double>(qBeg - qPrevEnd) * inv);
+				cs.gameMs = (rawPre > paceMs) ? (rawPre - paceMs) : 0.0f;
 			}
-			if (simGapMs >= simSpikeThresh && (now - s_lastSimSpikeLogMs) >= 250u) {
-				s_lastSimSpikeLogMs = now;
-				const double inv = 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
-				const double mCr = static_cast<double>(dg.simTexCrQpc) * inv;
-				const double mUp = static_cast<double>(dg.simTexUpQpc) * inv;
-				const double mPr = static_cast<double>(dg.simPresQpc)  * inv;
-				mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms gta=%.1fms] dRB=%u dFnt=%u",
-				            simGapMs, mCr, dg.simTexCrCnt, mUp, mPr, simGapMs - (mCr + mUp + mPr),
-				            curRb - s_prevSimRb, curFnt - s_prevSimFnt);
-			}
-			s_prevSimRb    = curRb;
-			s_prevSimFnt   = curFnt;
-			dg.simTexCrQpc = 0;
-			dg.simTexUpQpc = 0;
-			dg.simPresQpc  = 0;
-			dg.simTexCrCnt = 0;
+			if (qBeg > 0 && qEnd >= qBeg)
+				cs.sceneMs = static_cast<float>(static_cast<double>(qEnd - qBeg) * inv);
+			if (qEnd > 0 && presentStartQpc >= qEnd)
+				cs.endToPreMs = static_cast<float>(static_cast<double>(presentStartQpc - qEnd) * inv);
+			const auto ds = g_activeDev->LastFrameDrawStats();
+			cs.rigid = ds.rigid;
+			cs.pass  = ds.passthrough;
+			mc::DebugSessionRecordSimCpu(cs);
+		}
+		if (simGapMs >= simSpikeThresh && (now - s_lastSimSpikeLogMs) >= 250u) {
+			s_lastSimSpikeLogMs = now;
+			const double mCr = static_cast<double>(tick.texCrQpc) * inv;
+			const double mUp = static_cast<double>(tick.texUpQpc) * inv;
+			const double mPr = static_cast<double>(tick.presQpc)  * inv;
+			mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms gta=%.1fms] dRB=%u dFnt=%u",
+			            simGapMs, mCr, tick.texCrCnt, mUp, mPr, simGapMs - (mCr + mUp + mPr),
+			            tick.readbacks, tick.fonts);
 		}
 	}
-	s_lastSimQpc = curSimQpc;
 	if (g_activeDev && (g_lastTelMs == 0 || (now - g_lastTelMs) >= 1000u)) {
 		g_lastTelMs = now;
 		const auto ds = g_activeDev->LastFrameDrawStats();

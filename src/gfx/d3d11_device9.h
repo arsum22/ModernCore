@@ -241,7 +241,7 @@ public:
 		bool     stage0ClampUV;
 	};
 	using RetainedCallbackFn = void (*)();
-	using SimViewPublishFn   = void (*)(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView);
+	using SimViewPublishFn   = void (*)(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView, int64_t presentStartQpc);
 	using MenuActiveFn       = bool (*)();
 
 	struct FrameDrawStats {

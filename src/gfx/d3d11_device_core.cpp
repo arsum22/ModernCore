@@ -664,7 +664,7 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 	m_curStats  = {};
 	const uint64_t curFrameId = m_frameId.load(std::memory_order_relaxed);
 	if (m_simViewPublishFn)
-		m_simViewPublishFn(m_last3DView, m_last3DProj, curFrameId, m_hasLast3DView);
+		m_simViewPublishFn(m_last3DView, m_last3DProj, curFrameId, m_hasLast3DView, tp0.QuadPart);
 	FlushPendingCpuTrims(2u);
 	const bool menuActive = (m_menuActiveFn && m_menuActiveFn());
 	const bool allowReplay = !m_suppressReplayThisFrame && !menuActive && m_hasLast3DView;
