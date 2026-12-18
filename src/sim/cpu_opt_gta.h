@@ -28,4 +28,7 @@ bool InstallVehEnvMapCoeffCache();
 // when FrameLimiter=0 (~2.6%+ SimThread + Defender AV hitches), and skips empty FxPrimBP_c::Render (0x4A2C40) emitters.
 bool InstallBeatInfoAndFxOpt();
 
+// Preserve stock contact lighting outside rail surfaces with a missing night channel.
+bool InstallPedNoColLightFix();
+
 } // namespace mc::sim

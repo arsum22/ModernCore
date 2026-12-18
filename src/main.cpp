@@ -281,6 +281,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::sim::InstallDsoundAplCache();
 	mc::sim::InstallVehEnvMapCoeffCache();
 	mc::sim::InstallBeatInfoAndFxOpt();
+	mc::sim::InstallPedNoColLightFix();
 	mc::sim::InstallMathSse2();
 	mc::sim::InstallRendererOpt(dev->IsRetainedReady() && !dev->IsVirtualGpu());
 	mc::sim::InstallRwMathOpt();
