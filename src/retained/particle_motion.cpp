@@ -66,6 +66,8 @@ uint32_t MotionTracker::ResolveVehicleAttach(uint64_t frameId, const float currP
 {
 	if (!hasPrevObj || m_inResolveVehAttach) return 0u;
 	struct Guard { bool &f; explicit Guard(bool &b) : f(b) { f = true; } ~Guard() { f = false; } } guard(m_inResolveVehAttach);
+	const float odx = currPos[0] - prevObjPos[0], ody = currPos[1] - prevObjPos[1], odz = currPos[2] - prevObjPos[2];
+	const float travelSq = odx * odx + ody * ody + odz * odz;
 	auto testVeh = [&](const VehSnap &v) -> bool {
 		if (v.mid == 0u || !v.hasPrev) return false;
 		const float dx = currPos[0] - v.pos[0], dy = currPos[1] - v.pos[1], dz = currPos[2] - v.pos[2];
@@ -79,8 +81,10 @@ uint32_t MotionTracker::ResolveVehicleAttach(uint64_t frameId, const float currP
 		QuatMulPm(dq, prevObjQuat, predQ);
 		const float ex = currPos[0] - (v.pos[0] + rRel[0]), ey = currPos[1] - (v.pos[1] + rRel[1]), ez = currPos[2] - (v.pos[2] + rRel[2]);
 		const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] + currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
-		// Match 6-DOF rigid transform with 20 cm / 10 deg tolerance for SA-MP AttachObjectToVehicle (plate frames, spoilers, neon bars).
-		return (ex * ex + ey * ey + ez * ez < 0.04f) && (qd > 0.985f);
+		// Below 20 cm per tick even a stationary prop can pass the absolute tolerance.
+		// The rigid prediction must improve on the previous position or match exactly.
+		const float errSq = ex * ex + ey * ey + ez * ez;
+		return errSq < 0.04f && (errSq == 0.0f || errSq < travelSq) && qd > 0.985f;
 	};
 	for (uint32_t i = 0u; i < m_vehSnapCnt; ++i)
 		if (m_vehSnaps[i].isLocal && testVeh(m_vehSnaps[i])) return m_vehSnaps[i].mid;
@@ -104,8 +108,7 @@ uint32_t MotionTracker::ResolveVehicleAttach(uint64_t frameId, const float currP
 			if (testVeh(m_vehSnaps[j])) return m_vehSnaps[j].mid;
 	}
 	// Velocity-aligned fallback for SA-MP AttachObjectToVehicle (e.g. neon bars/spoilers) during 1-tick phase lag at high speed.
-	const float odx = currPos[0] - prevObjPos[0], ody = currPos[1] - prevObjPos[1], odz = currPos[2] - prevObjPos[2];
-	if (odx * odx + ody * ody + odz * odz > 4e-4f)
+	if (travelSq > 4e-4f)
 		return FindNearestVehicleMotionIdByVelocity(currPos[0], currPos[1], currPos[2], odx, ody, odz, 20.25f);
 	return 0u;
 }
@@ -178,7 +181,7 @@ uint32_t MotionTracker::FindNearestVehicleMotionIdByVelocity(float wx, float wy,
 		const float ex = dx - vx, ey = dy - vy, ez = dz - vz;
 		const float err2 = ex * ex + ey * ey + ez * ez;
 		const float maxErr2 = (vSpd2 * 0.35f > 0.49f) ? (vSpd2 * 0.35f) : 0.49f;
-		if (err2 >= maxErr2) continue;
+		if (err2 >= maxErr2 || err2 >= dx * dx + dy * dy + dz * dz) continue;
 		if (v.isLocal) return v.mid;
 		bestD2 = d2; bestId = v.mid;
 	}
@@ -286,15 +289,13 @@ uint32_t ParticleMotionTracker::TrackQuad(uint64_t frameId, float cx, float cy, 
 
 	uint32_t mid = 0u;
 	float vx = 0.0f, vy = 0.0f, vz = 0.0f;
-	// Vehicle-emitted FX (nitro flames, exhaust glow, 2.5-3.5m side-skirt neon bars): lock moving quads near a moving car
-	// (tight quads <= 2.25m^2 weld to nearest car; larger neon bars up to 16m^2 require velocity alignment with vehicle root).
+	// Small exhaust quads can drift away from their emitter once spawned.
 	if (!wasStatic && bestIdx >= 0 && sizeSq <= 16.0f) {
 		const ParticleRec &mp = prevArr[bestIdx];
 		const float mdx = cx - mp.pos[0], mdy = cy - mp.pos[1], mdz = cz - mp.pos[2];
 		if (mdx * mdx + mdy * mdy + mdz * mdz > 1e-3f) {
-			const uint32_t vehMid = (sizeSq <= 2.25f)
-				? MotionTracker::Instance().FindNearestVehicleMotionId(cx, cy, cz, 16.0f)
-				: MotionTracker::Instance().FindNearestVehicleMotionIdByVelocity(cx, cy, cz, mdx, mdy, mdz, 20.25f);
+			const uint32_t vehMid = MotionTracker::Instance().FindNearestVehicleMotionIdByVelocity(
+				cx, cy, cz, mdx, mdy, mdz, sizeSq <= 2.25f ? 16.0f : 20.25f);
 			if (vehMid != 0u) {
 				prevArr[bestIdx].used = true;
 				vx = mdx; vy = mdy; vz = mdz;
