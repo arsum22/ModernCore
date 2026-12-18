@@ -170,11 +170,23 @@ void TestIconicWindowReleasesDisplayMode()
 	Check(!ShouldPostFullscreenDeactivation(false, true, true, false, true), "Windowed mode must be left alone");
 }
 
+void TestMinimizeBeforeModeRelease()
+{
+	using mc::gfx::ShouldMinimizeBeforeDisplayRelease;
+
+	// The Win key at 1280x720 on a 1920x1200 panel: mode release first left the game window on the desktop.
+	Check(ShouldMinimizeBeforeDisplayRelease(/*needsDisplayRelease=*/true, /*exclusiveFullscreen=*/false),
+	      "Switched mode must be released after the window is minimized");
+	Check(!ShouldMinimizeBeforeDisplayRelease(true, true), "True FSE must leave DXGI fullscreen before minimizing");
+	Check(!ShouldMinimizeBeforeDisplayRelease(false, false), "Native mode keeps the existing order");
+}
+
 } // namespace
 
 int main()
 {
 	TestIconicWindowReleasesDisplayMode();
+	TestMinimizeBeforeModeRelease();
 	TestAntiAfkSpoofedForegroundAltTabOutFse();
 	TestCancelledAltTabAndRapidBounceInvariants();
 	TestHiddenLauncherWindow();
