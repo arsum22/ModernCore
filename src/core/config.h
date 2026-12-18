@@ -59,6 +59,7 @@ const char *PendingCrashPath();
 void LoadConfig();
 void SaveConfig();
 void ResetConfigDefaults();
+bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, unsigned long &out);
 uint32_t GetMaxFps();
 void SetMaxFps(uint32_t fps, bool persistToIni);
 uint32_t ParseKeyNameToVk(const char *str);

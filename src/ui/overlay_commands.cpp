@@ -160,9 +160,8 @@ void __cdecl hkCmdMc(const char *arg)
 			SendSampChatInfo(msg);
 			return;
 		}
-		char *end = nullptr;
-		const unsigned long val = strtoul(sub, &end, 10);
-		if (end == sub || (*end != '\0' && *end != ' ' && *end != '\t') || (val != 0ul && (val < 20ul || val > 1000ul))) {
+		unsigned long val = 0;
+		if (!ParseRate(sub, 20, 1000, val)) {
 			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc tick <0 (uncapped) | 20-1000>");
 			return;
 		}
@@ -186,9 +185,8 @@ void __cdecl hkCmdMc(const char *arg)
 			SendSampChatInfo(msg);
 			return;
 		}
-		char *end = nullptr;
-		const unsigned long val = strtoul(sub, &end, 10);
-		if (end == sub || (*end != '\0' && *end != ' ' && *end != '\t') || (val != 0ul && (val < 20ul || val > 1000ul))) {
+		unsigned long val = 0;
+		if (!ParseRate(sub, 20, 1000, val)) {
 			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc pedtick <0 (off) | 20-1000>");
 			return;
 		}
@@ -211,9 +209,8 @@ void __cdecl hkCmdMc(const char *arg)
 			SendSampChatInfo(msg);
 			return;
 		}
-		char *end = nullptr;
-		const unsigned long val = strtoul(sub, &end, 10);
-		if (end == sub || (*end != '\0' && *end != ' ' && *end != '\t') || (val != 0ul && (val < 10ul || val > 10000ul))) {
+		unsigned long val = 0;
+		if (!ParseRate(sub, 10, 10000, val)) {
 			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc fps <0 (unlimited) | 10-10000>");
 			return;
 		}

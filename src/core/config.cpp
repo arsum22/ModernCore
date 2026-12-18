@@ -419,6 +419,19 @@ const char *StatePath()        { return g_statePath; }
 const char *CrashLogPath()     { return g_crashPath; }
 const char *PendingCrashPath() { return g_pendingPath; }
 
+bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, unsigned long &out)
+{
+	if (!text) return false;
+	while (*text == ' ' || *text == '\t') ++text;
+	if (*text < '0' || *text > '9') return false;
+	char *end = nullptr;
+	const unsigned long value = strtoul(text, &end, 10);
+	while (*end == ' ' || *end == '\t') ++end;
+	if (*end || (value && (value < minimum || value > maximum))) return false;
+	out = value;
+	return true;
+}
+
 void LoadConfig()
 {
 	auto getBool = [](const char *k, int def) {
@@ -461,17 +474,18 @@ void LoadConfig()
 		g_cfg.hudToggleVk = ParseKeyNameToVk(keyBuf);
 		FormatVkName(g_cfg.hudToggleVk, g_cfg.hudToggleKeyName, sizeof(g_cfg.hudToggleKeyName));
 	}
-	g_cfg.maxFps            = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "MaxFps", 0, g_iniPath));
-	g_cfg.simHz             = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "SimHz", static_cast<int>(defaultSimHz), g_iniPath));
-	{
-		const int pedVal = GetPrivateProfileIntA("ModernCore", "PedTick", -1, g_iniPath);
-		if (pedVal >= 0) {
-			g_cfg.pedTickHz = static_cast<uint32_t>(pedVal);
-		} else {
-			const int oldCbug = GetPrivateProfileIntA("ModernCore", "CbugTicks", 0, g_iniPath);
-			g_cfg.pedTickHz = (oldCbug >= 20 && oldCbug <= 1000) ? static_cast<uint32_t>(oldCbug) : 100u;
-		}
-	}
+	auto readRate = [](const char *name, uint32_t minimum, uint32_t maximum, uint32_t fallback,
+	                   uint32_t missing = UINT32_MAX) -> uint32_t {
+		char text[32]{};
+		unsigned long value = 0;
+		const DWORD n = GetPrivateProfileStringA("ModernCore", name, "", text, sizeof(text), g_iniPath);
+		if (!n && missing != UINT32_MAX) return missing;
+		return n < sizeof(text) - 1 && ParseRate(text, minimum, maximum, value) ? value : fallback;
+	};
+	g_cfg.maxFps = readRate("MaxFps", 10, 10000, 0);
+	g_cfg.simHz = readRate("SimHz", 20, 1000, defaultSimHz);
+	const uint32_t legacyTick = readRate("CbugTicks", 20, 1000, 100);
+	g_cfg.pedTickHz = readRate("PedTick", 20, 1000, 100, legacyTick ? legacyTick : 100u);
 	{
 		char sfBuf[32]{};
 		GetPrivateProfileStringA("ModernCore", "ServerFps", "0", sfBuf, sizeof(sfBuf), g_iniPath);
@@ -539,9 +553,7 @@ void LoadConfig()
 		migrated = true;
 	}
 	if (cfgVer < 21u) {
-		// Migrate CbugTicks -> PedTick (default 100 Hz local player physics).
-		if (g_cfg.pedTickHz == 0u && GetPrivateProfileIntA("ModernCore", "PedTick", -1, g_iniPath) < 0)
-			g_cfg.pedTickHz = 100u;
+		// CbugTicks was read above when PedTick was absent.
 		migrated = true;
 	}
 	if (cfgVer < 22u) {
@@ -549,10 +561,6 @@ void LoadConfig()
 		migrated = true;
 	}
 
-	if (g_cfg.simHz != 0u && (g_cfg.simHz < 20u || g_cfg.simHz > 1000u))
-		g_cfg.simHz = defaultSimHz;
-	if (g_cfg.pedTickHz != 0u && (g_cfg.pedTickHz < 20u || g_cfg.pedTickHz > 1000u))
-		g_cfg.pedTickHz = 100u;
 	g_maxFpsAtomic.store(g_cfg.maxFps, std::memory_order_relaxed);
 
 	// Auto-repair INI files whose comments are corrupted, need schema migration, or need RU<->EN rewrite.
@@ -567,6 +575,7 @@ uint32_t GetMaxFps()
 
 void SetMaxFps(uint32_t fps, bool persistToIni)
 {
+	if (fps && (fps < 10u || fps > 10000u)) return;
 	g_cfg.maxFps = fps;
 	g_maxFpsAtomic.store(fps, std::memory_order_relaxed);
 	if (persistToIni)
