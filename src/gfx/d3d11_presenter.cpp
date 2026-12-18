@@ -98,6 +98,8 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	}
 	m_repTsWriteIdx = 0u; m_repDiagTick = 0u; m_localWaitQpcSum = 0LL; m_localWsdBatch = 0u;
 	m_presentFps = {};
+	m_frameTimes.Reset();
+	m_prevSubmittedFocused = false;
 	m_fpsWindowQpc = 0;
 	m_gpuPaceIssuedSeq = 0; m_gpuPaceCompletedSeq = 0;
 

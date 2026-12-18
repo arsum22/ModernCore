@@ -18,7 +18,7 @@ enum class FseSyncAction : uint8_t {
 // Anti-AFK plugins hooking GetForegroundWindow() cannot break Alt+Tab or re-hijack FSE (#25).
 struct WindowFocusState {
 	std::atomic<bool>     appActive{ true };   // [Atomic: Main->Render/Main]
-	std::atomic<uint32_t> transitionSeq{ 0u }; // [Atomic: Main->Main]
+	std::atomic<uint32_t> transitionSeq{ 0u }; // [Atomic: Main->Main, Render]
 
 	uint32_t OnActivateApp(bool active) {
 		appActive.store(active, std::memory_order_release);

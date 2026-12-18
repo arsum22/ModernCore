@@ -424,12 +424,24 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		        m_swapW, m_swapH, static_cast<unsigned long long>(m_lastFrameId), fromReplay);
 	}
 	const int64_t submittedInterval = m_presentFps.Record(result, nowQpc);
+	// Both ends must be visible. Alt-Tab time can span a short pause with no submitted frames.
+	const uint32_t focusSeq = m_focusState.transitionSeq.load(std::memory_order_acquire);
+	if (focusSeq != m_lowFocusSeq) {
+		m_lowFocusSeq = focusSeq;
+		m_prevSubmittedFocused = false;
+		m_frameTimes.Reset();
+	}
+	const bool wasFocused = m_prevSubmittedFocused;
+	if (!m_cachedFocused || result == DXGI_STATUS_OCCLUDED || (windowElapsed && !m_presentFps.submitted)) {
+		m_frameTimes.Reset();
+		m_prevSubmittedFocused = false;
+	} else if (IsSubmittedPresent(result)) {
+		m_prevSubmittedFocused = true;
+	}
 	if (submittedInterval > 0) {
 		const float dtMs = static_cast<float>(static_cast<double>(submittedInterval) * m_qpcToMs);
+		m_frameTimes.Record(dtMs, wasFocused && m_cachedFocused);
 		if (dtMs > 0.01f && dtMs < 500.0f) {
-			m_frameDtMs[m_frameDtHead] = dtMs;
-			m_frameDtHead = (m_frameDtHead + 1u) % kFpsRingSize;
-			if (m_frameDtCount < kFpsRingSize) ++m_frameDtCount;
 			if (m_cachedFocused) {
 				const uint32_t t = static_cast<uint32_t>(dtMs * 10.0f);
 				uint32_t prev = m_maxDtTenthMs.load(std::memory_order_relaxed);
@@ -507,18 +519,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		}
 		m_emaPresentMs.store(m_localEmaPresMs, std::memory_order_relaxed);
 		m_emaRepExecMs.store(m_localEmaRepMs, std::memory_order_relaxed);
-		if (m_presentFps.submitted != 0u && m_frameDtCount >= 16u) {
-			float sorted[kFpsRingSize];
-			memcpy(sorted, m_frameDtMs, m_frameDtCount * sizeof(float));
-			std::sort(sorted, sorted + m_frameDtCount);
-			const uint32_t idx1  = (std::min)(m_frameDtCount - 1u, (m_frameDtCount * 99u) / 100u);
-			const uint32_t idx01 = (std::min)(m_frameDtCount - 1u, (m_frameDtCount * 999u) / 1000u);
-			m_fps1PctLow  = (sorted[idx1]  > 0.01f) ? (1000.0f / sorted[idx1])  : fps;
-			m_fps01PctLow = (sorted[idx01] > 0.01f) ? (1000.0f / sorted[idx01]) : fps;
-		} else {
-			m_fps1PctLow  = fps;
-			m_fps01PctLow = fps;
-		}
+		m_frameTimes.Read(m_fps1PctLow, m_fps01PctLow);
 		const uint32_t curCap = GetMaxFps();
 		TelemetrySetRenderMetrics(fps, m_fps1PctLow, m_fps01PctLow, frameExecMs, m_lastGpuMs);
 		UpdateDynamicMaxFrameLatency(curCap, fps);
