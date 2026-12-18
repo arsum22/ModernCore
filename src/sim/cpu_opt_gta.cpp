@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "cpu_opt_gta.h"
+#include "ped_col_light.h"
 
 #include "../core/config.h"
 #include "../core/debug_session.h"
@@ -865,24 +866,32 @@ namespace {
 
 // CPed ground probe (CPed::ProcessControl) blends the ground colpoint's baked lighting byte into
 // CPhysical::m_fContactSurfaceBrightness (+0x12C), which CPhysical::GetLightingFromCol adds to the ambient.
-// Some COLs carry only half of the baked lighting: the Ocean Docks rails have day = 12, night = 0 (byte 0x0C), so at
-// night a ped stepping on them drops to ~0 surface brightness and renders black. A zero day or night nibble means
-// that half was never baked: keep the ped's last surface brightness instead.
-constexpr uintptr_t kPedColLitLerp   = 0x005E29A9u; // movzx eax, byte ptr [esp+0x89] (smoothed path)
-constexpr uintptr_t kPedColLitDirect = 0x005E2A13u; // movzx eax, byte ptr [esp+0x89] (direct path)
-uintptr_t g_pedColLitResumeLerp   = kPedColLitLerp + 8u;
-uintptr_t g_pedColLitResumeDirect = kPedColLitDirect + 8u;
-uintptr_t g_pedColLitJoin         = 0x005E2A5Bu; // both paths join here with 2 x87 values left to pop
+// COLs with only half of the lighting baked (rails: day 12, night 0) drop a ped to ~0 at night and it renders black.
+// Rule and math: sim/ped_col_light.h. Both load sites are chained if another plugin already jumped them.
+uintptr_t g_pedColLitResumeLerp   = gta::kPedGroundColLitLerp + 8u;
+uintptr_t g_pedColLitResumeDirect = gta::kPedGroundColLitDirect + 8u;
+uintptr_t g_pedColLitJoin         = gta::kPedGroundColLitJoin;
 bool      g_pedColLitInstalled    = false;
 
+bool __cdecl PedColLitBaked(uint32_t lighting) { return IsPedColLightingBaked(static_cast<uint8_t>(lighting)); }
+
+// Entry state of both sites: x87 stack empty for the path, lighting byte at [esp+0x89], eax/ecx/edx free.
+// Baked: reload eax exactly like the replaced instruction and resume (or the chained plugin).
+// Not baked: push the 2 values both paths leave for the join to pop, skipping the +0x12C store.
 __declspec(naked) void HkPedColLitLerp()
 {
 	__asm {
+		push  ecx
+		push  edx
+		movzx eax, byte ptr [esp + 0x91]
+		push  eax
+		call  PedColLitBaked
+		add   esp, 4
+		pop   edx
+		pop   ecx
+		test  al, al
+		jz    no_data
 		movzx eax, byte ptr [esp + 0x89]
-		test  al, 0x0F
-		jz    no_data
-		test  al, 0xF0
-		jz    no_data
 		jmp   dword ptr [g_pedColLitResumeLerp]
 	no_data:
 		fldz
@@ -894,11 +903,17 @@ __declspec(naked) void HkPedColLitLerp()
 __declspec(naked) void HkPedColLitDirect()
 {
 	__asm {
+		push  ecx
+		push  edx
+		movzx eax, byte ptr [esp + 0x91]
+		push  eax
+		call  PedColLitBaked
+		add   esp, 4
+		pop   edx
+		pop   ecx
+		test  al, al
+		jz    no_data
 		movzx eax, byte ptr [esp + 0x89]
-		test  al, 0x0F
-		jz    no_data
-		test  al, 0xF0
-		jz    no_data
 		jmp   dword ptr [g_pedColLitResumeDirect]
 	no_data:
 		fldz
@@ -914,26 +929,39 @@ bool InstallPedNoColLightFix()
 	if (g_pedColLitInstalled) return true;
 	if (!IsGta10US()) { LogInfo("PedNoColLightFix: non-1.0US exe - skipped"); return false; }
 	static constexpr uint8_t kExpect[8] = { 0x0F, 0xB6, 0x84, 0x24, 0x89, 0x00, 0x00, 0x00 };
-	const uintptr_t sites[2] = { kPedColLitLerp, kPedColLitDirect };
-	const void *hooks[2] = { reinterpret_cast<const void *>(&HkPedColLitLerp), reinterpret_cast<const void *>(&HkPedColLitDirect) };
-	for (const uintptr_t a : sites) {
-		if (!IsReadableRange(reinterpret_cast<const void *>(a), sizeof(kExpect)) ||
-		    memcmp(reinterpret_cast<const void *>(a), kExpect, sizeof(kExpect)) != 0) {
-			LogInfo("PedNoColLightFix: 0x%08X already patched or non-standard - skipped", static_cast<unsigned>(a));
+	const uintptr_t sites[2]   = { gta::kPedGroundColLitLerp, gta::kPedGroundColLitDirect };
+	uintptr_t *resumes[2]      = { &g_pedColLitResumeLerp, &g_pedColLitResumeDirect };
+	const void *hooks[2]       = { reinterpret_cast<const void *>(&HkPedColLitLerp), reinterpret_cast<const void *>(&HkPedColLitDirect) };
+	uintptr_t resume[2]        = {};
+	size_t    len[2]           = {};
+	bool      chained[2]       = {};
+	for (int i = 0; i < 2; ++i) {
+		const auto *p = reinterpret_cast<const uint8_t *>(sites[i]);
+		if (!IsReadableRange(p, sizeof(kExpect))) { LogInfo("PedNoColLightFix: 0x%08X unreadable - skipped", static_cast<unsigned>(sites[i])); return false; }
+		if (memcmp(p, kExpect, sizeof(kExpect)) == 0) {
+			resume[i] = sites[i] + 8u; len[i] = 8u;
+		} else if (p[0] == 0xE9u) { // another plugin owns the load: run it after our check
+			int32_t rel = 0;
+			memcpy(&rel, p + 1, 4);
+			resume[i] = sites[i] + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(rel)); len[i] = 5u; chained[i] = true;
+		} else {
+			LogInfo("PedNoColLightFix: 0x%08X non-standard - skipped", static_cast<unsigned>(sites[i]));
 			return false;
 		}
 	}
 	for (int i = 0; i < 2; ++i) {
+		*resumes[i] = resume[i];
 		uint8_t jmp[8] = { 0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u };
 		const int32_t rel = Rel32(reinterpret_cast<const void *>(sites[i]), hooks[i]);
 		memcpy(jmp + 1, &rel, 4);
-		if (!PatchBytes(sites[i], nullptr, jmp, sizeof(jmp))) {
+		if (!PatchBytes(sites[i], nullptr, jmp, len[i])) {
 			LogWarn("PedNoColLightFix: PatchBytes(0x%08X) failed", static_cast<unsigned>(sites[i]));
 			return false;
 		}
 	}
 	g_pedColLitInstalled = true;
-	LogInfo("PedNoColLightFix: peds keep their last surface brightness on COLs with missing day/night lighting");
+	LogInfo("PedNoColLightFix: peds keep their last surface brightness on COLs with missing day/night lighting (chained=%d/%d)",
+	        chained[0] ? 1 : 0, chained[1] ? 1 : 0);
 	return true;
 }
 
