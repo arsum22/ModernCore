@@ -384,13 +384,13 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurfac
 {
 	auto *s = static_cast<D11Surface9 *>(rt);
 	auto *d = static_cast<D11Surface9 *>(dst);
-	if (!s || !d || !s->D3DTex()) return D3DERR_INVALIDCALL;
+	if (!s || !d || s == d || !s->D3DTex()) return D3DERR_INVALIDCALL;
 
 	// Lazy GPU-backed GetRenderTargetData for offscreen RTs (e.g. SA-MP/Arizona 512x512 SetObjectMaterialText,
 	// plates, previews): copy RT -> shadow GPU texture on GPU with ZERO synchronous Readback/Drain stalls!
 	// If the caller later invokes UpdateSurface/D3DXLoadSurfaceFromSurface it stays 100% GPU-resident;
 	// if it actually calls dst->LockRect()/GetDC() on CPU, LockRect performs the lazy readback on demand.
-	const bool dstLazyOk = !d->NeedsCpuConv() || d->Desc().Format == D3DFMT_X8R8G8B8 || d->Desc().Format == D3DFMT_X8B8G8R8;
+	const bool dstLazyOk = !NeedsReadbackConversion(d->Desc().Format, d->NeedsCpuConv());
 	if (s != m_mainColor && !s->NeedsCpuConv() && dstLazyOk &&
 	    s->Desc().Format == d->Desc().Format && s->Desc().Width == d->Desc().Width && s->Desc().Height == d->Desc().Height) {
 		D3D11_TEXTURE2D_DESC sd{}, dd{};
@@ -413,6 +413,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurfac
 	ApiLockGuard lock(&m_apiLock);
 	if (!ReadbackSurfaceToCpu(s, "GetRTData")) return E_FAIL;
 	d->EnsureCpuBuf();
+	d->CpuBuf().ensureWritable(true);
+	if (d->CpuBuf().empty() || d->CpuBuf().isShared()) return D3DERR_OUTOFVIDEOMEMORY;
 	const uint32_t h = (std::min)(s->Desc().Height, d->Desc().Height);
 	const uint32_t row = (std::min)(static_cast<uint32_t>(s->CpuPitch()), static_cast<uint32_t>(d->CpuPitch()));
 	for (uint32_t y = 0; y < h; ++y) {
@@ -923,7 +925,8 @@ void FormatExternalCaller(char *out, size_t cap)
 
 } // namespace
 
-bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reason, bool frontBuffer)
+bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reason, bool frontBuffer,
+                                            D11Surface9 *cpuDestination)
 {
 	if (!frontBuffer) FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
@@ -957,13 +960,17 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	}
 	RecordLifecycle(LifecycleEvent::F8Readback, surf->Desc().Width, surf->Desc().Height);
 
-	surf->EnsureCpuBuf();
+	auto &out = cpuDestination ? *cpuDestination : *surf;
+	out.EnsureCpuBuf();
+	out.CpuBuf().ensureWritable(false);
+	if (out.CpuBuf().empty() || out.CpuBuf().isShared()) return false;
 	const uint32_t w = surf->Desc().Width;
 	const uint32_t h = surf->Desc().Height;
+	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());
 	std::vector<uint8_t> convTmp;
-	uint8_t *rbDst = surf->CpuBuf().data();
-	uint32_t rbPitch = static_cast<uint32_t>(surf->CpuPitch());
-	if (surf->NeedsCpuConv()) {
+	uint8_t *rbDst = out.CpuBuf().data();
+	uint32_t rbPitch = static_cast<uint32_t>(out.CpuPitch());
+	if (convertReadback) {
 		convTmp.resize(static_cast<size_t>(w) * h * 4u);
 		rbDst   = convTmp.data();
 		rbPitch = w * 4u;
@@ -1008,9 +1015,9 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		ok = m_presenter.ReadbackTexToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, canPreserve, isMain);
 	}
 
-	if (ok && surf->NeedsCpuConv()) {
+	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
-		                 surf->CpuBuf().data(), surf->CpuPitch(), w, h);
+		                 out.CpuBuf().data(), out.CpuPitch(), w, h);
 	}
 	return ok;
 }
