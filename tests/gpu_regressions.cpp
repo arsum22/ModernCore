@@ -792,13 +792,16 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 	const float kBlack[4] = { 0, 0, 0, 1 };
 	std::vector<Rgba8> px;
 
-	auto runFfpFogAt = [&](float depthZ) -> Rgba8 {
+	auto runFfpFogAt = [&](float depthZ, float start = 50.0f, float end = 150.0f,
+	                       ID3D11PixelShader *ps = nullptr, float mode = 1.0f) -> Rgba8 {
 		const DepthCb dc{ { depthZ, 0, 0, 0 } };
 		ctx->UpdateSubresource(cbDepth, 0, nullptr, &dc, 0, 0);
 		FfpPsCb pcb{};
 		pcb.fogColor[0] = 0.4f; pcb.fogColor[1] = 0.6f; pcb.fogColor[2] = 0.9f; pcb.fogColor[3] = 1.0f;
 		pcb.flags[0] = (1u << 5u); // fogEnable=1, stageCnt=0 (uses diffCol)
-		pcb.fogParams[0] = 150.0f; pcb.fogParams[1] = 1.0f / 100.0f; pcb.fogParams[2] = 1.0f; pcb.fogParams[3] = 1.0f; // persp linear W-fog
+		pcb.fogParams[0] = end;
+		pcb.fogParams[1] = (fabsf(end - start) > 1e-6f) ? 1.0f / (end - start) : 0.0f;
+		pcb.fogParams[2] = 1.0f; pcb.fogParams[3] = mode;
 		ctx->UpdateSubresource(cbFfpPs, 0, nullptr, &pcb, 0, 0);
 		ctx->ClearRenderTargetView(rtv, kBlack);
 		ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -807,7 +810,7 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 		ctx->IASetInputLayout(nullptr);
 		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx->VSSetShader(perspVs, nullptr, 0);
-		ctx->PSSetShader(sh.psFfp, nullptr, 0);
+		ctx->PSSetShader(ps ? ps : sh.psFfp, nullptr, 0);
 		ctx->VSSetConstantBuffers(0, 1, &cbDepth);
 		ctx->PSSetConstantBuffers(0, 1, &cbFfpPs);
 		ctx->PSSetConstantBuffers(2, 1, &cbCf);
@@ -822,6 +825,14 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 	      "FFP table W-fog z=30m expected green (0,220,0), got (%u,%u,%u)", ffpNear.r, ffpNear.g, ffpNear.b);
 	Check(NearCol(ffpFar, 102, 153, 230),
 	      "FFP table W-fog z=160m expected 100%% fog (102,153,230), got (%u,%u,%u)", ffpFar.r, ffpFar.g, ffpFar.b);
+	for (auto *ps : { sh.psFfp, sh.psFfpColorNoAT }) {
+		Check(NearCol(runFfpFogAt(40, -50, 130, ps), 51, 186, 115), "#38 Arizona negative start stays linear");
+		Check(NearCol(runFfpFogAt(30, 180, 130, ps), 0, 220, 0), "#38 reversed range obscured nearby geometry");
+		Check(NearCol(runFfpFogAt(180, 180, 130, ps), 102, 153, 230), "#38 reversed range revealed distant geometry");
+		Check(NearCol(runFfpFogAt(130, 130, 130, ps), 102, 153, 230), "#38 collapsed range clips at fogEnd");
+		Check(NearCol(runFfpFogAt(30, 0, 0, ps), 0, 220, 0), "#38 inactive zero range fogged the whole scene");
+		Check(NearCol(runFfpFogAt(30, 0, 1, ps, 5), 51, 186, 115), "#38 normalized orthographic depth");
+	}
 
 	if (ts.ps) {
 		auto runCustomPsFogAt = [&](float depthZ) -> Rgba8 {

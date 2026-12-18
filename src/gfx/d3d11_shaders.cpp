@@ -476,7 +476,12 @@ float EvalFfpFog(VsToPs inp)
 	// D3D11 PS SV_POSITION.w is clip.w (view-space depth), not 1/clip.w.
 	float d = (wm < 4.5f) ? abs(inp.pos.w) : saturate(1.0f - inp.pos.z);
 	float m = (wm < 4.5f) ? wm : (wm - 4.0f);
-	if (m < 1.5f) return (psFogParams.y != 0.0f) ? saturate((psFogParams.x - d) * psFogParams.y) : ((d < psFogParams.x) ? 1.0f : 0.0f);
+	if (m < 1.5f) {
+		// Match the world-space vertex and retained paths on collapsed ranges. Ortho uses normalized Z.
+		if (wm < 4.5f && psFogParams.y <= 0.0f)
+			return (psFogParams.x <= 5.0f || d < psFogParams.x) ? 1.0f : 0.0f;
+		return (psFogParams.y != 0.0f) ? saturate((psFogParams.x - d) * psFogParams.y) : ((d < psFogParams.x) ? 1.0f : 0.0f);
+	}
 	float e = d * psFogParams.z;
 	return (m < 2.5f) ? exp(-e) : exp(-e * e);
 }
