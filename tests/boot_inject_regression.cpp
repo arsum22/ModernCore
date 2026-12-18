@@ -316,34 +316,40 @@ int RunE2eChild(const char *asiSrcPath, const char *dirArg, bool loadNonSysAfter
 		}
 	}
 
+	// Reserve LoadLibraryA for the game call. MSVC can reuse a single import address
+	// across calls, even when loading the plugin changes that import in between.
 	HMODULE hNonSys = nullptr;
 	HMODULE hMc     = nullptr;
 	if (!loadNonSysAfterMc) {
 		// Step 1: Pre-load the non-system d3d9.dll BEFORE ModernCore (exact Amazing / ENB / SAMP bug).
-		hNonSys = LoadLibraryA(fakeD3d9.c_str());
+		hNonSys = LoadLibraryExA(fakeD3d9.c_str(), nullptr, 0);
 		if (!hNonSys) {
-			fprintf(stderr, "[FAIL] E2E: LoadLibraryA(fakeD3d9) failed\n");
+			fprintf(stderr, "[FAIL] E2E: LoadLibraryExA(fakeD3d9) failed\n");
 			return 1;
 		}
 	}
 
 	// Step 2: Load ModernCore under a custom filename (exact golandec6011 / Amazing injector scenario).
-	hMc = LoadLibraryA(customMc.c_str());
+	hMc = LoadLibraryExA(customMc.c_str(), nullptr, 0);
 	if (!hMc) {
-		fprintf(stderr, "[FAIL] E2E: LoadLibraryA(customMc) failed (err=%lu)\n",
+		fprintf(stderr, "[FAIL] E2E: LoadLibraryExA(customMc) failed (err=%lu)\n",
 		        static_cast<unsigned long>(GetLastError()));
 		return 1;
 	}
 	if (loadNonSysAfterMc) {
 		// Simulate a third-party module (sampp.dll / enbseries.asi) loading a non-system d3d9.dll
 		// AFTER ModernCore's DllMain, firing OnLdrDllNotification before gta_sa.exe loads d3d9.dll.
-		hNonSys = LoadLibraryA(fakeD3d9.c_str());
+		hNonSys = LoadLibraryExA(fakeD3d9.c_str(), nullptr, 0);
 		if (!hNonSys) {
-			fprintf(stderr, "[FAIL] E2E-late: LoadLibraryA(fakeD3d9) failed\n");
+			fprintf(stderr, "[FAIL] E2E-late: LoadLibraryExA(fakeD3d9) failed\n");
 			return 1;
 		}
 	}
-	Sleep(250); // Allow PreloadSystemD3D9Proc background thread to finish.
+	// The game can request D3D9 as soon as the plugin returns, regardless of background preload.
+	HMODULE hGot = LoadLibraryA("d3d9.dll");
+	Check(GetModuleHandleA(fakeD3d9.c_str()) == hNonSys && !mc::IsSystemModulePath(hNonSys),
+	      "E2E(%s): expected the staged d3d9.dll as the non-system module",
+	      loadNonSysAfterMc ? "late" : "early");
 
 	// Verify 1: Custom filename was NOT renamed on disk.
 	Check(GetFileAttributesA(customMc.c_str()) != INVALID_FILE_ATTRIBUTES,
@@ -352,8 +358,7 @@ int RunE2eChild(const char *asiSrcPath, const char *dirArg, bool loadNonSysAfter
 	      "E2E: ModernCore unexpectedly created %s", canonMc.c_str());
 
 	// Verify 2: Calling LoadLibraryA("d3d9.dll") through this exe's IAT MUST return SYSTEM d3d9.dll,
-	// even though hNonSys is already loaded AND PreloadSystemD3D9Proc already hooked system d3d9.dll!
-	HMODULE hGot = LoadLibraryA("d3d9.dll");
+	// even though hNonSys is already loaded.
 	Check(hGot != nullptr && hGot != hNonSys && mc::IsSystemModulePath(hGot),
 	      "E2E(%s): IAT LoadLibraryA(\"d3d9.dll\") returned %p (nonSys=%p, isSys=%d)",
 	      loadNonSysAfterMc ? "late" : "early",
