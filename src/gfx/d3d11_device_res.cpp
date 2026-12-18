@@ -2,6 +2,7 @@
 #include "d3d11_device9.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
+#include "front_buffer.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -956,7 +957,8 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	const bool needFlush = !frontBuffer && (isMain || surf->IsGpuWritten() || curFrameWritten) && m_curCmd && m_curCmd->CmdBytes() > 0 && m_curSlot >= 0;
 	const bool canPreserve = !isMain && !m_mainColorDirtyThisFrame && !m_emittedRetainedThisFrame;
 	bool ok = false;
-	if (frontBuffer) {
+	if (UsePresentedColor(frontBuffer, isMain, curFrameWritten || m_mainColorDirtyThisFrame || m_emittedRetainedThisFrame,
+	                      m_suppressReplayThisFrame)) {
 		ok = m_presenter.ReadbackFrontBufferToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch);
 	} else if (TryReadbackFromOffscreenIso(surf, w, h, rbPitch, rbDst, ok)) {
 	} else if (needFlush) {

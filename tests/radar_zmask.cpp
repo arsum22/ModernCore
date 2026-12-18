@@ -33,6 +33,7 @@
 #include "core/log.h"
 #include "core/render_debug.h"
 #include "gfx/d3d11_cmd_stream.h"
+#include "gfx/front_buffer.h"
 #include "gfx/d3d11_shaders.h"
 #include "gfx/shader_cache.h"
 #include "input/camera_1000hz.h"
@@ -457,6 +458,57 @@ void Test2_Msaa4xDrawUpRadarMask(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc
 		Check(hud.g >= 220u && hud.r <= 10u,
 		      "[Test2_Msaa4xDrawUP] Post-radar HUD (2,2) must be green, got (%u,%u,%u)", hud.r, hud.g, hud.b);
 	}
+	// #44. Between Present and the next game draw, F8 copies the backbuffer into a single-sample RT.
+	// GetRenderTargetData flushes only those commands and preserves the pinned frame.
+	using namespace mc::gfx;
+	TargetPair shot{};
+	Check(shot.Create(dev, 1u), "#44 screenshot target");
+	if (shot.rtv && !px.empty()) {
+		CmdStretchRect blit{};
+		blit.srcTex = tp.colorTex; blit.srcW = kW; blit.srcH = kH;
+		blit.dstTex = shot.colorTex; blit.dstRtv = shot.rtv; blit.dstW = kW; blit.dstH = kH;
+		for (uint32_t i = 0; i < 2u; ++i) {
+			FrameCmdBuffer capture;
+			capture.Reset(21u + i);
+			blit.forceBlit = static_cast<uint8_t>(i);
+			capture.Emit(CmdOp::StretchRect, blit);
+			exec.Execute(capture, false, nullptr, tp.rtv, nullptr, nullptr, 1.0f, true);
+			std::vector<Bgra8> result;
+			Check(ReadbackBgra(dev, ctx, shot.colorTex, result) && result.size() == px.size() &&
+			      memcmp(px.data(), result.data(), px.size() * sizeof(Bgra8)) == 0,
+			      "#44 screenshot path %u lost HUD or scene pixels", i);
+			Check(exec.LastResolvedMainTex() == outTex, "#44 capture discarded previous composition");
+		}
+		// PresentInternal immediately queues SetTargets for the next tick. No color has been written yet.
+		FrameCmdBuffer state;
+		state.Reset(23u);
+		CmdSetTargets targets{};
+		targets.rtv = tp.rtv; targets.dsv = tp.dsv; targets.rtW = kW; targets.rtH = kH;
+		state.Emit(CmdOp::SetTargets, targets);
+		if (!UsePresentedColor(false, true, false, false))
+			exec.Execute(state, false, nullptr, tp.rtv);
+		auto *presented = exec.LastResolvedMainTex();
+		std::vector<Bgra8> direct;
+		Check(ReadbackBgra(dev, ctx, presented ? presented : tp.colorTex, direct) && direct.size() == px.size() &&
+		      memcmp(px.data(), direct.data(), px.size() * sizeof(Bgra8)) == 0, "#44 state-only flush lost HUD");
+		Check(UsePresentedColor(true, true, true, true), "#44 explicit front-buffer request");
+		Check(!UsePresentedColor(false, true, true, false), "#44 current-frame writes must flush");
+		Check(!UsePresentedColor(false, true, false, true), "#44 reset must not expose the previous frame");
+		Check(!UsePresentedColor(false, false, false, false), "#44 offscreen read must stay offscreen");
+		FrameCmdBuffer next;
+		next.Reset(24u);
+		CmdClear clear{};
+		clear.rtv = tp.rtv; clear.flags = D3DCLEAR_TARGET; clear.color = 0xFFFF0000u;
+		next.Emit(CmdOp::Clear, clear);
+		blit.forceBlit = 0;
+		next.Emit(CmdOp::StretchRect, blit);
+		exec.Execute(next, false, nullptr, tp.rtv);
+		std::vector<Bgra8> fresh;
+		Check(ReadbackBgra(dev, ctx, shot.colorTex, fresh) && !fresh.empty() &&
+		      fresh[2u * kW + 2u].r > 240u && fresh[2u * kW + 2u].g == 0u,
+		      "#44 fresh main draw must supersede the previous HUD");
+	}
+	shot.Release();
 	if (resFromSrv) resFromSrv->Release();
 	tp.Release();
 }

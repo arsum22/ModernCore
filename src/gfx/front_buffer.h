@@ -8,6 +8,12 @@
 
 namespace mc::gfx {
 
+inline bool UsePresentedColor(bool frontBuffer, bool mainTarget, bool writtenThisFrame, bool replaySuppressed)
+{
+	// Present queues device state immediately. Flushing it before the first color write discards the resolved HUD.
+	return frontBuffer || (mainTarget && !writtenThisFrame && !replaySuppressed);
+}
+
 template<class Adapter>
 HRESULT ReadDisplayMode(Adapter *parent, UINT adapter, UINT swapChain, D3DDISPLAYMODE *out)
 {

@@ -519,7 +519,10 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				if (ShouldSkipDeadSimStretch(mtInfo, cmdOff, c.dstTex)) { if (dumping) DebugDumpLine("  StretchRect [DEAD_SKIP] src=%ux%u -> dst=%ux%u", c.srcW, c.srcH, c.dstW, c.dstH); break; }
 			}
 			SwitchGpuProfBucket(GpuProfBucket::Off);
-			const bool srcIsMsaa2d = msaa2dActive && mainColorRes && c.srcTex == mainColorRes && m_msaa2dTex && m_msaa2dSrv;
+			// An offscreen-only F8 flush reads the last composition. The multisampled surface ends before the HUD.
+			const bool composed = msaa2dActive || (keepReplay && m_lastResolvedMainSrv &&
+			                                      c.srcW == m_msaa2dW && c.srcH == m_msaa2dH);
+			const bool srcIsMsaa2d = composed && mainColorRes && c.srcTex == mainColorRes && m_msaa2dTex && m_msaa2dSrv;
 			ID3D11Texture2D *const srcTex = srcIsMsaa2d ? m_msaa2dTex : ((directToBb && c.srcTex == mainColorRes) ? overrideMainTex : c.srcTex);
 			const UINT srcSubres = srcIsMsaa2d ? 0u : c.srcSubres;
 			if (!srcTex || !c.dstTex) break;
