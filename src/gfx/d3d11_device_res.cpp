@@ -468,10 +468,7 @@ void ProxyD3D11Device9::RecordUploadBuffer(D11VertexBuffer9 *owner, ID3D11Buffer
 		op.a = off; op.e = size; op.f0 = isDyn ? 1u : 0u; op.f1 = discard ? 1u : 0u;
 		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
 		owner->AddRefPrivate();
-		AcquireSRWLockExclusive(&m_asyncLock);
-		m_asyncUploads.push_back(std::move(op));
-		m_hasAsyncUploads.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&m_asyncLock);
+		m_asyncUploads.Push(std::move(op));
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
@@ -494,10 +491,7 @@ void ProxyD3D11Device9::RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer 
 		op.a = off; op.e = size; op.f0 = isDyn ? 1u : 0u; op.f1 = discard ? 1u : 0u;
 		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
 		owner->AddRefPrivate();
-		AcquireSRWLockExclusive(&m_asyncLock);
-		m_asyncUploads.push_back(std::move(op));
-		m_hasAsyncUploads.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&m_asyncLock);
+		m_asyncUploads.Push(std::move(op));
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
@@ -523,7 +517,7 @@ void ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
 		op.f0 = (isBC ? 1u : 0u) | ((x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u) | ((!isBC && owner->Desc().Format == D3DFMT_A8R8G8B8) ? 4u : 0u);
 		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + bytes);
 		owner->AddRefPrivate();
-		AcquireSRWLockExclusive(&m_asyncLock); m_asyncUploads.push_back(std::move(op)); m_hasAsyncUploads.store(true, std::memory_order_release); ReleaseSRWLockExclusive(&m_asyncLock);
+		m_asyncUploads.Push(std::move(op));
 		return;
 	}
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
@@ -577,7 +571,7 @@ void ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch; op.f0 = 0u;
 		op.data.resize(bytes); ConvertToBgra8(srcFmt, src, srcPitch, op.data.data(), static_cast<int>(rowPitch), w, h);
 		owner->AddRefPrivate();
-		AcquireSRWLockExclusive(&m_asyncLock); m_asyncUploads.push_back(std::move(op)); m_hasAsyncUploads.store(true, std::memory_order_release); ReleaseSRWLockExclusive(&m_asyncLock);
+		m_asyncUploads.Push(std::move(op));
 		return;
 	}
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
@@ -613,7 +607,7 @@ void ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 		op.data.resize(bytes);
 		for (uint32_t row = 0; row < h; ++row) memcpy(op.data.data() + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes);
 		owner->AddRefPrivate();
-		AcquireSRWLockExclusive(&m_asyncLock); m_asyncUploads.push_back(std::move(op)); m_hasAsyncUploads.store(true, std::memory_order_release); ReleaseSRWLockExclusive(&m_asyncLock);
+		m_asyncUploads.Push(std::move(op));
 		return;
 	}
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
@@ -640,10 +634,7 @@ void ProxyD3D11Device9::RecordGenerateMips(D11Texture9 *owner, ID3D11ShaderResou
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::GenMips; op.owner = owner; op.srv = srv;
 		owner->AddRefPrivate();
-		AcquireSRWLockExclusive(&m_asyncLock);
-		m_asyncUploads.push_back(std::move(op));
-		m_hasAsyncUploads.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&m_asyncLock);
+		m_asyncUploads.Push(std::move(op));
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
@@ -655,13 +646,9 @@ void ProxyD3D11Device9::RecordGenerateMips(D11Texture9 *owner, ID3D11ShaderResou
 
 void ProxyD3D11Device9::DrainAsyncUploads()
 {
-	if (!m_hasAsyncUploads.load(std::memory_order_acquire))
+	if (!m_asyncUploads.HasPending())
 		return;
-	std::vector<AsyncUploadOp> ops;
-	AcquireSRWLockExclusive(&m_asyncLock);
-	ops.swap(m_asyncUploads);
-	m_hasAsyncUploads.store(false, std::memory_order_release);
-	ReleaseSRWLockExclusive(&m_asyncLock);
+	auto ops = m_asyncUploads.Take();
 	for (auto &op : ops) {
 		switch (op.kind) {
 		case AsyncUploadKind::Vb: {
@@ -697,15 +684,12 @@ void ProxyD3D11Device9::DrainAsyncUploads()
 		}
 		}
 	}
+	m_asyncUploads.Recycle(ops);
 }
 
 void ProxyD3D11Device9::DiscardAsyncUploads()
 {
-	std::vector<AsyncUploadOp> ops;
-	AcquireSRWLockExclusive(&m_asyncLock);
-	ops.swap(m_asyncUploads);
-	m_hasAsyncUploads.store(false, std::memory_order_release);
-	ReleaseSRWLockExclusive(&m_asyncLock);
+	auto ops = m_asyncUploads.Take();
 	for (auto &op : ops) {
 		if (!op.owner) continue;
 		switch (op.kind) {
@@ -784,10 +768,7 @@ void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::TrimCpu; op.owner = surf; op.e = bytes;
 		surf->AddRefPrivate();
-		AcquireSRWLockExclusive(&m_asyncLock);
-		m_asyncUploads.push_back(std::move(op));
-		m_hasAsyncUploads.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&m_asyncLock);
+		m_asyncUploads.Push(std::move(op));
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);

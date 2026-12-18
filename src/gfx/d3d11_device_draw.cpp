@@ -34,7 +34,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
-	if (m_hasAsyncUploads.load(std::memory_order_relaxed)) DrainAsyncUploads();
+	if (m_asyncUploads.HasPending()) DrainAsyncUploads();
 	if ((m_vs && m_vsDirtyLo < m_vsDirtyHi) || (m_ps && m_psDirtyLo < m_psDirtyHi)) FlushDirtyShaderConsts();
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();
@@ -89,7 +89,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 	else FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
-	if (m_hasAsyncUploads.load(std::memory_order_relaxed)) DrainAsyncUploads();
+	if (m_asyncUploads.HasPending()) DrainAsyncUploads();
 	if ((m_vs && m_vsDirtyLo < m_vsDirtyHi) || (m_ps && m_psDirtyLo < m_psDirtyHi)) FlushDirtyShaderConsts();
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();
@@ -194,7 +194,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
-	if (m_hasAsyncUploads.load(std::memory_order_relaxed)) DrainAsyncUploads();
+	if (m_asyncUploads.HasPending()) DrainAsyncUploads();
 	if ((m_vs && m_vsDirtyLo < m_vsDirtyHi) || (m_ps && m_psDirtyLo < m_psDirtyHi)) FlushDirtyShaderConsts();
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();
@@ -221,7 +221,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
-	if (m_hasAsyncUploads.load(std::memory_order_relaxed)) DrainAsyncUploads();
+	if (m_asyncUploads.HasPending()) DrainAsyncUploads();
 	if ((m_vs && m_vsDirtyLo < m_vsDirtyHi) || (m_ps && m_psDirtyLo < m_psDirtyHi)) FlushDirtyShaderConsts();
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../core/debug_cpu_profiler.h"
+#include "async_upload_queue.h"
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
 #include "d3d11_resources.h"
@@ -462,9 +463,7 @@ private:
 	D3DDEVICE_CREATION_PARAMETERS m_createParams{};
 	ApiLock                   m_apiLock{}; // Lock order #1; active only when D3DCREATE_MULTITHREADED is requested.
 	DWORD                     m_simThreadId = 0;
-	SRWLOCK                   m_asyncLock   = SRWLOCK_INIT; // Leaf lock for off-thread resource uploads.
-	std::atomic<bool>         m_hasAsyncUploads{ false };
-	std::vector<AsyncUploadOp> m_asyncUploads;
+	AsyncUploadQueue<AsyncUploadOp> m_asyncUploads;
 	SRWLOCK                   m_evictLock = SRWLOCK_INIT; // Lock order #3 (leaf lock; safe from RenderThread dtors).
 	std::vector<uint64_t>     m_pendingEvicts;
 	std::atomic<uint32_t>     m_extTexCacheGen{ 1u };
