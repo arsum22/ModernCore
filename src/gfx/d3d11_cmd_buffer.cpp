@@ -153,10 +153,13 @@ uint32_t FloatBitsExec(float f)
 
 FrameCmdBuffer::FrameCmdBuffer()
 {
+	// Emit and AllocArena use capacity to decide when to retry a failed allocation.
 	m_cmdCap   = 512u * 1024u;
 	m_cmdData  = static_cast<uint8_t *>(malloc(m_cmdCap));
+	if (!m_cmdData) m_cmdCap = 0;
 	m_arenaCap = 4u * 1024u * 1024u;
 	m_arena    = static_cast<uint8_t *>(malloc(m_arenaCap));
+	if (!m_arena) m_arenaCap = 0;
 	m_retained.reserve(1024);
 }
 
@@ -193,6 +196,8 @@ void FrameCmdBuffer::GrowCmd(size_t need)
 	while (cap < need) cap *= 2u;
 	auto *p = static_cast<uint8_t *>(realloc(m_cmdData, cap));
 	if (p) { m_cmdData = p; m_cmdCap = cap; }
+	else if (ShouldLogAnomaly(Diag().arenaFail, 8u))
+		LogWarn("FrameCmdBuffer::GrowCmd OOM (need=%zu, cap=%zu)", need, m_cmdCap);
 }
 
 void FrameCmdBuffer::GrowArena(size_t need)
