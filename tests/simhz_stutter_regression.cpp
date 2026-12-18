@@ -585,6 +585,50 @@ void TestWarpPassthroughMotionAndSlots()
 	ctx->Release(); dev->Release();
 }
 
+template <typename Buffer>
+constexpr bool CanEmitOversized = requires(Buffer &b, const uint8_t (&data)[65532]) {
+	b.Emit(mc::gfx::CmdOp::SetFvf, data);
+};
+
+void TestFrameStorageBoundaries()
+{
+	using namespace mc::gfx;
+	Check(!CanEmitOversized<FrameCmdBuffer>, "A 65536-byte command cannot fit its uint16_t header");
+	FrameCmdBuffer b;
+	b.Reset(40);
+	const DWORD fvf = D3DFVF_XYZ;
+	constexpr size_t page = 512u * 1024u;
+	constexpr size_t stride = sizeof(CmdHeader) + sizeof(fvf);
+	static_assert(page % stride == 0u);
+	for (size_t i = 0; i < page / stride; ++i) b.Emit(CmdOp::SetFvf, fvf);
+	Check(b.CmdBytes() == page, "Last command must end on the allocation boundary");
+	const uint8_t *before = b.CmdData();
+	int released = 0;
+	b.RetainCustom(&released, [](void *p){ ++*static_cast<int *>(p); });
+	g_failFrameStorage = true;
+	b.Emit(CmdOp::SetFvf, fvf);
+	g_failFrameStorage = false;
+	Check(b.CmdData() == before && b.CmdBytes() == page && before &&
+	      memcmp(before + page - sizeof(fvf), &fvf, sizeof(fvf)) == 0, "Failed growth exposed a partial command");
+	Check(!b.CanReplay(), "A missing command must cancel Replay");
+	b.Emit(CmdOp::SetFvf, fvf);
+	Check(b.CmdBytes() == page + stride && !b.CanReplay(), "Later commands cannot restore a lost state change");
+	b.Reset(41);
+	Check(b.CanReplay() && b.CmdBytes() == 0 && released == 1, "Reset must release once and restore eligibility");
+	Check(b.AllocArena(&fvf, sizeof(fvf)) == 0, "Initial payload");
+	Check(b.AllocArena(nullptr, UINT32_MAX) == FrameCmdBuffer::kInvalidArenaOff &&
+	      b.ArenaBytes() == sizeof(fvf) && !b.CanReplay(), "Overflow must preserve arena and cancel Replay");
+	b.Reset(42);
+	Check(b.CanReplay() && b.AllocArena(nullptr, 4u * 1024u * 1024u) == 0, "Full arena must fit");
+	g_failFrameStorage = true;
+	const auto failed = b.AllocArena(&fvf, sizeof(fvf));
+	g_failFrameStorage = false;
+	Check(failed == FrameCmdBuffer::kInvalidArenaOff && b.ArenaBytes() == 4u * 1024u * 1024u &&
+	      !b.CanReplay(), "Failed growth must cancel Replay and preserve all payloads");
+	b.Reset(43);
+	Check(b.CanReplay() && b.AllocArena(&fvf, sizeof(fvf)) == 0 && released == 1, "Next frame recovers");
+}
+
 void TestFrameStorageAllocationFailure()
 {
 	using namespace mc::gfx;
@@ -631,6 +675,7 @@ void TestFrameStorageAllocationFailure()
 int main()
 {
 	TestFrameStorageAllocationFailure();
+	TestFrameStorageBoundaries();
 	TestCaptureHookInstallPolicy();
 	TestIssue74784DrivingCpuBoundSimHzCollapse();
 	TestWarpPassthroughMotionAndSlots();

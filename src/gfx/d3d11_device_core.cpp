@@ -684,10 +684,13 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 		uint32_t prev = Diag().arenaPeakKB.load(std::memory_order_relaxed);
 		while (kb > prev && !Diag().arenaPeakKB.compare_exchange_weak(prev, kb, std::memory_order_relaxed)) {}
 		m_skinnedArenaSlices.clear(); m_worldTextArenaSlices.clear(); SyncHeldDeviceRefs();
+		// A failed state command leaves the executor behind the D3D9 shadow until the next full snapshot.
+		const bool complete = m_curCmd->CanReplay();
+		if (!complete) m_needPodSync = true;
 		m_presenter.SubmitSlot(m_curSlot,
 		                       m_mainColor ? m_mainColor->Srv() : nullptr,
 		                       m_mainColor ? m_mainColor->Rtv() : nullptr,
-		                       minimized, &m_deferQueue, curFrameId, allowReplay);
+		                       minimized, &m_deferQueue, curFrameId, allowReplay && complete);
 	}
 	if (curFrameId == 1u) {
 		RecordLifecycle(LifecycleEvent::PresentFirst, m_pp.BackBufferWidth, m_pp.BackBufferHeight);

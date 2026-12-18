@@ -173,6 +173,7 @@ FrameCmdBuffer::~FrameCmdBuffer()
 void FrameCmdBuffer::Reset(uint32_t newSeq)
 {
 	ReleaseRetained();
+	m_storageFailure = false;
 	const size_t prevArena = m_arenaBytes;
 	m_cmdBytes = 0; m_arenaBytes = 0; m_frameSeq = newSeq; m_motionDeltas.clear(); m_retainedDraws.clear();
 	// Shrink transient spikes > 16 MB back to 4 MB only after 120 small frames (avoids CEF realloc thrash).
@@ -193,7 +194,10 @@ void FrameCmdBuffer::ReleaseRetained()
 void FrameCmdBuffer::GrowCmd(size_t need)
 {
 	size_t cap = m_cmdCap ? m_cmdCap : (512u * 1024u);
-	while (cap < need) cap *= 2u;
+	while (cap < need) {
+		if (cap > SIZE_MAX / 2u) { cap = need; break; }
+		cap *= 2u;
+	}
 	auto *p = static_cast<uint8_t *>(realloc(m_cmdData, cap));
 	if (p) { m_cmdData = p; m_cmdCap = cap; }
 	else if (ShouldLogAnomaly(Diag().arenaFail, 8u))
@@ -224,12 +228,14 @@ uint32_t FrameCmdBuffer::AllocArena(const void *src, uint32_t bytes)
 	if (end < aligned) {
 		if (ShouldLogAnomaly(Diag().arenaFail, 8u))
 			LogWarn("FrameCmdBuffer::AllocArena overflow (bytes=%u, used=%zu)", bytes, m_arenaBytes);
+		m_storageFailure = true;
 		return kInvalidArenaOff;
 	}
 	if (end > m_arenaCap) GrowArena(end);
 	if (end > m_arenaCap || !m_arena) {
 		if (ShouldLogAnomaly(Diag().arenaFail, 8u))
 			LogWarn("FrameCmdBuffer::AllocArena OOM (bytes=%u, need=%zu, cap=%zu)", bytes, end, m_arenaCap);
+		m_storageFailure = true;
 		return kInvalidArenaOff;
 	}
 	if (src && bytes) memcpy(m_arena + aligned, src, bytes);

@@ -104,14 +104,20 @@ public:
 
 	uint32_t AllocArena(const void *src, uint32_t bytes);
 
+	bool CanReplay() const { return !m_storageFailure; }
+
 	template <typename T>
+		requires (sizeof(T) <= UINT16_MAX - sizeof(CmdHeader))
 	void Emit(CmdOp op, const T &payload)
 	{
-		const uint32_t total = static_cast<uint32_t>(sizeof(CmdHeader) + sizeof(T));
-		if (m_cmdBytes + total > m_cmdCap)
-			GrowCmd(m_cmdBytes + total);
-		if (m_cmdBytes + total > m_cmdCap)
-			return;
+		constexpr size_t total = sizeof(CmdHeader) + sizeof(T);
+		if (m_cmdCap - m_cmdBytes < total) {
+			if (m_cmdBytes <= SIZE_MAX - total) GrowCmd(m_cmdBytes + total);
+			if (m_cmdCap - m_cmdBytes < total) {
+				m_storageFailure = true;
+				return;
+			}
+		}
 		auto *hdr = reinterpret_cast<CmdHeader *>(m_cmdData + m_cmdBytes);
 		hdr->op   = op;
 		hdr->pad0 = 0;
@@ -150,6 +156,7 @@ private:
 	size_t                   m_arenaBytes = 0;
 	size_t                   m_arenaCap   = 0;
 	uint32_t                    m_frameSeq = 0, m_arenaSmallStreak = 0;
+	bool                     m_storageFailure = false; // [SimThread] Sticky until the slot starts a fresh frame.
 	mutable std::vector<RetainedRef> m_retained;
 	std::vector<GpuMotionDelta>     m_motionDeltas;
 	RetainedDrawPool                m_retainedDraws;
