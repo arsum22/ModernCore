@@ -106,6 +106,10 @@ public:
 	                   int64_t nowQpc, uint64_t frameId) const;
 	// [RenderThread] exact evalQpc used by the most recent BuildLiveView() call (locks Ped/Car/Weapon to Camera phase).
 	int64_t LastRtEvalQpc() const { return m_rtLastEvalQpc; }
+	bool    MatchesRtVehiclePose(int64_t nowQpc, int64_t pubQpc) const
+	{
+		return nowQpc == m_rtLastEvalQpc && pubQpc > 0 && pubQpc == m_rtVehiclePubQpc;
+	}
 	bool    LastRtSnapped() const { return m_rtLastSnapped; }
 	bool    LastRtSnapFallback() const { return m_rtLastSnapFallback; }
 	// [SimThread] exact publishQpc / adaptive periodQpc of latest Sim or Subtick camera publish (locks LocalLivePose phase).
@@ -281,6 +285,7 @@ private:
 	mutable uint64_t              m_rtCachedFrameId   = UINT64_MAX;
 	mutable Snapshot              m_rtCachedSnap{};
 	mutable uint32_t              m_rtCamAppliedBatch = 0u;
+	mutable int64_t               m_rtVehiclePubQpc  = 0; // [RenderThread]
 	mutable int64_t               m_rtLastEvalQpc     = 0;
 	mutable bool                  m_rtLastSnapped      = false;
 	mutable bool                  m_rtLastSnapFallback = false;

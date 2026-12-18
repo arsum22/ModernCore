@@ -823,7 +823,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 {
 	outSubTickAlpha = 1.0f; outProjScale = 1.0f; outRadarDYaw = 0.0f;
 	const int64_t rtDtQpc = (m_rtLastEvalQpc > 0 && nowQpc > m_rtLastEvalQpc) ? (nowQpc - m_rtLastEvalQpc) : 0;
-	m_rtLastEvalQpc = nowQpc; m_rtLastSnapped = false;
+	m_rtLastEvalQpc = nowQpc; m_rtLastSnapped = false; m_rtVehiclePubQpc = 0;
 	ResetRtLocalAim();
 	if (!g_cfg.cameraInterp)
 		return false;
@@ -919,7 +919,9 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 		const float *cTgt = useSub ? sub.currTargetPos : s.currTargetPos, *pTgt = useSub ? sub.prevTargetPos : s.prevTargetPos;
 		const float *cLoc = useSub ? sub.localOffCurr  : s.localOffCurr,  *pLoc = useSub ? sub.localOffPrev  : s.localOffPrev;
 		float tgt[3];
-		InterpolateCameraTarget(useSub ? sub.mode : s.mode, pTgt, cTgt, uCam, tgt);
+		// The vehicle may already have discarded the previous pose across a long simulation gap.
+		const bool cut = useSub && IsVehicleTarget(sub.mode) && mc::retained::RtVehicleHistoryReset(nowQpc, sub.publishQpc);
+		InterpolateCameraTarget(useSub ? sub.mode : s.mode, pTgt, cTgt, cut ? 0.0f : uCam, tgt);
 		float loc[3] = { cLoc[0] + (pLoc[0] - cLoc[0]) * uLoc, cLoc[1] + (pLoc[1] - cLoc[1]) * uLoc, cLoc[2] + (pLoc[2] - cLoc[2]) * uLoc };
 		// Apply live vertical pitch orbit (sub.localOff already reflects sub.currPitch).
 		const float orbitDPitch = effLiveDPitch;
@@ -939,6 +941,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 
 	BuildViewMatrix(pos, right, up, at, outView);
 	if (!IsFiniteMat4(outView) || !isfinite(yaw) || !isfinite(pitch) || !isfinite(roll)) return false;
+	if (useSub && IsVehicleTarget(sub.mode)) m_rtVehiclePubQpc = sub.publishQpc;
 	outSubTickAlpha = s.snapped ? 1.0f : alpha; outRadarDYaw = WrapPi(yaw - s.currYaw);
 	if (s.hasTarget && !s.isFirstPerson && !s.snapped && IsAimingYawLockMode(useSub ? sub.mode : s.mode)) {
 		const float aimDYaw = (useSub && mc::retained::HasLocalLivePose()) ? WrapPi(yaw - cCurrYaw) : outRadarDYaw;

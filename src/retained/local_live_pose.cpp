@@ -142,6 +142,15 @@ bool LatchRtSnap(int64_t nowQpc)
 	return false;
 }
 
+bool RtPoseUsable(int64_t nowQpc, int64_t pubQpc)
+{
+	if (pubQpc <= 0) return false;
+	if (nowQpc - pubQpc <= g_qpcFreq / 4LL) return true;
+	// An old sample is still the displayed pose only while this view uses the same vehicle publication.
+	return g_rtSnap.hasVeh && g_rtSnap.vehPublishQpc == pubQpc &&
+	       mc::input::Camera1000Hz::Instance().MatchesRtVehiclePose(nowQpc, pubQpc);
+}
+
 inline void AtomicMaxU32(std::atomic<uint32_t> &a, uint32_t v)
 {
 	uint32_t cur = a.load(std::memory_order_relaxed);
@@ -741,7 +750,7 @@ bool ReadRtLocalPedRootPos(float outPos[3], int64_t nowQpc)
 	EnsureQpcFreq();
 	if (!LatchRtSnap(nowQpc)) return false;
 	const int64_t pubQpc = g_rtSnap.publishQpc, perQpc = g_rtSnap.periodQpc;
-	if (g_rtSnap.boneCount == 0u || pubQpc <= 0 || (nowQpc - pubQpc) > (g_qpcFreq * 250LL) / 1000LL) return false;
+	if (g_rtSnap.boneCount == 0u || !RtPoseUsable(nowQpc, pubQpc)) return false;
 	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && g_rtSnap.hasPrev && perQpc > 0)
 		? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc)))
 		: 1.0f;
@@ -758,7 +767,7 @@ bool ReadRtLocalVehRootPos(float outPos[3], int64_t nowQpc)
 	EnsureQpcFreq();
 	if (!LatchRtSnap(nowQpc) || !g_rtSnap.hasVeh) return false;
 	const int64_t pubQpc = g_rtSnap.vehPublishQpc, perQpc = (g_rtSnap.vehPeriodQpc > 0) ? g_rtSnap.vehPeriodQpc : g_rtSnap.periodQpc;
-	if (pubQpc <= 0 || (nowQpc - pubQpc) > (g_qpcFreq * 250LL) / 1000LL) return false;
+	if (!RtPoseUsable(nowQpc, pubQpc)) return false;
 	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && g_rtSnap.hasPrevVeh && perQpc > 0) ? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc))) : 1.0f;
 	RigidPose interp{};
 	if (g_rtSnap.hasPrevVeh && fabsf(alpha - 1.0f) > 1e-4f) InterpRigidPose(g_rtSnap.prevVeh, g_rtSnap.currVeh, alpha, interp, g_rtSnap.vehMaxD2);
@@ -775,6 +784,12 @@ void BeginRtLocalLivePoseFrame(int64_t evalQpc)
 }
 void LatchRtLocalLivePose(int64_t nowQpc) { ++g_rtFrameId; LatchRtSnap(nowQpc); }
 
+bool RtVehicleHistoryReset(int64_t nowQpc, int64_t pubQpc)
+{
+	return g_rtSnapValid && g_rtSnapEvalQpc == nowQpc && g_rtSnapFrameId == g_rtFrameId &&
+	       g_rtSnap.hasVeh && g_rtSnap.vehPublishQpc == pubQpc && !g_rtSnap.hasPrevVeh;
+}
+
 bool ReadLocalPedLivePose(float *outBones3x4, uint32_t &outBoneCount, int64_t nowQpc)
 {
 	if (!outBones3x4 || !HasLocalLivePose()) return false;
@@ -788,7 +803,7 @@ bool ReadLocalPedLivePose(float *outBones3x4, uint32_t &outBoneCount, int64_t no
 	const int64_t  pubQpc   = g_rtSnap.publishQpc;
 	const int64_t  perQpc   = g_rtSnap.periodQpc;
 	const bool     hasPrev  = g_rtSnap.hasPrev;
-	if (nBones == 0u || nBones > kMaxLocalLiveBones || pubQpc <= 0 || (nowQpc - pubQpc) > (g_qpcFreq * 250LL) / 1000LL)
+	if (nBones == 0u || nBones > kMaxLocalLiveBones || !RtPoseUsable(nowQpc, pubQpc))
 		return false;
 	const float ageMs = static_cast<float>(static_cast<double>(nowQpc - pubQpc) * 1000.0 / static_cast<double>(g_qpcFreq));
 	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && hasPrev && perQpc > 0)
@@ -870,7 +885,7 @@ bool ReadLocalAttachLiveDeltas(uint32_t frameSeq, LiveAttachBatch &outBatch, int
 	if (!g_rtSnap.hasWeap || !anc.hasAttach || anc.attachBoneCount == 0u || anc.attachBoneCount > kMaxLocalAttachBones ||
 	    anc.attachCount == 0u || anc.attachCount > kMaxLocalMotionSlots) return false;
 	const int64_t pubQpc = g_rtSnap.publishQpc, perQpc = g_rtSnap.periodQpc;
-	if (pubQpc <= 0 || (nowQpc - pubQpc) > (g_qpcFreq * 250LL) / 1000LL) return false;
+	if (!RtPoseUsable(nowQpc, pubQpc)) return false;
 	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && g_rtSnap.hasPrev && perQpc > 0)
 		? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc))) : 1.0f;
 	const bool aimLock = mc::input::Camera1000Hz::Instance().IsRtLocalAiming();
@@ -910,7 +925,7 @@ bool EvalRtVehDelta(uint32_t frameSeq, LiveRigidDelta &outDelta, int64_t nowQpc,
 	const FrameAnchor &anc = g_rtSnap.anchors[frameSeq & (kAnchorSlots - 1u)];
 	if (anc.frameSeq != frameSeq) { if (outIds && g_rtSnap.hasVeh) g_stVehSeqMiss.fetch_add(1u, std::memory_order_relaxed); return false; }
 	const int64_t pubQpc = g_rtSnap.vehPublishQpc, perQpc = (g_rtSnap.vehPeriodQpc > 0) ? g_rtSnap.vehPeriodQpc : g_rtSnap.periodQpc;
-	if (!g_rtSnap.hasVeh || !anc.hasVeh || anc.vehCount == 0u || anc.vehCount > kMaxLocalMotionSlots || pubQpc <= 0 || (nowQpc - pubQpc) > (g_qpcFreq * 250LL) / 1000LL || mc::input::Camera1000Hz::Instance().LastRtSnapFallback()) return false;
+	if (!g_rtSnap.hasVeh || !anc.hasVeh || anc.vehCount == 0u || anc.vehCount > kMaxLocalMotionSlots || !RtPoseUsable(nowQpc, pubQpc) || mc::input::Camera1000Hz::Instance().LastRtSnapFallback()) return false;
 	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && g_rtSnap.hasPrevVeh && perQpc > 0) ? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc))) : 1.0f;
 	RigidPose live{};
 	if (g_rtSnap.hasPrevVeh && fabsf(alpha - 1.0f) > 1e-4f) InterpRigidPose(g_rtSnap.prevVeh, g_rtSnap.currVeh, alpha, live, g_rtSnap.vehMaxD2);
@@ -946,7 +961,7 @@ bool ReadLocalPedLiveBoneDeltaOnly(uint32_t frameSeq, uint32_t boneIdx, float ou
 	const FrameAnchor &anc = g_rtSnap.anchors[frameSeq & (kAnchorSlots - 1u)];
 	if (anc.frameSeq != frameSeq || !anc.hasPed || anc.pedBoneCount == 0u || g_rtSnap.boneCount == 0u) return false;
 	const int64_t pubQpc = g_rtSnap.publishQpc, perQpc = g_rtSnap.periodQpc;
-	if (pubQpc <= 0 || (nowQpc - pubQpc) > (g_qpcFreq * 250LL) / 1000LL) return false;
+	if (!RtPoseUsable(nowQpc, pubQpc)) return false;
 	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && g_rtSnap.hasPrev && perQpc > 0)
 		? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc))) : 1.0f;
 	const bool aimLock = mc::input::Camera1000Hz::Instance().IsRtLocalAiming();

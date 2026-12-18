@@ -71,6 +71,7 @@ void ResetLocalLivePose();
 bool HasLocalLivePose();
 void BeginRtLocalLivePoseFrame(int64_t evalQpc = 0);
 void LatchRtLocalLivePose(int64_t nowQpc);
+bool RtVehicleHistoryReset(int64_t nowQpc, int64_t pubQpc);
 
 // Lock-free seqlock read on RenderThread: outputs 100->500 FPS rigid-interpolated (pos lerp + quat nlerp)
 // transposed 3x4 bone matrices (boneCount * 12 floats). Zero limb collapse during rotations!
