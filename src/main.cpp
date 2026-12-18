@@ -129,13 +129,14 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		const float simSpikeThresh = (mc::g_cfg.simHz > 0u)
 			? ((1500.0f / static_cast<float>(mc::g_cfg.simHz)) > 18.0f ? (1500.0f / static_cast<float>(mc::g_cfg.simHz)) : 18.0f)
 			: 18.0f;
-		if (mc::IsDebugSessionActive()) {
+		const bool recording = mc::IsDebugSessionActive();
+		const bool logSpike = mc::IsFrameSpike(simGapMs, simSpikeThresh, loop.FullTickTargetHz()) &&
+		                      ((now - s_lastSimSpikeLogMs) >= 250u || simGapMs >= 100.0f);
+		if (recording || logSpike) {
 			const float fCr = static_cast<float>(tick.texCrQpc * inv);
 			const float fUp = static_cast<float>(tick.texUpQpc * inv);
 			const float fPr = static_cast<float>(tick.presQpc * inv);
 			const float paceMs = loop.LastPaceMs();
-			mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, tick.texCrCnt,
-			                              tick.readbacks, tick.fonts, loop.FullTickTargetHz(), paceMs);
 			int64_t qPrevEnd = 0, qBeg = 0, qEnd = 0; float wSlotMs = 0.0f;
 			g_activeDev->GetDebugSimPhaseQpc(qPrevEnd, qBeg, qEnd, wSlotMs);
 			mc::DebugSimCpuSample cs{};
@@ -154,19 +155,28 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				cs.sceneMs = static_cast<float>(static_cast<double>(qEnd - qBeg) * inv);
 			if (qEnd > 0 && presentStartQpc >= qEnd)
 				cs.endToPreMs = static_cast<float>(static_cast<double>(presentStartQpc - qEnd) * inv);
-			const auto ds = g_activeDev->LastFrameDrawStats();
-			cs.rigid = ds.rigid;
-			cs.pass  = ds.passthrough;
-			mc::DebugSessionRecordSimCpu(cs);
-		}
-		if (mc::IsFrameSpike(simGapMs, simSpikeThresh, loop.FullTickTargetHz()) && (now - s_lastSimSpikeLogMs) >= 250u) {
-			s_lastSimSpikeLogMs = now;
-			const double mCr = static_cast<double>(tick.texCrQpc) * inv;
-			const double mUp = static_cast<double>(tick.texUpQpc) * inv;
-			const double mPr = static_cast<double>(tick.presQpc)  * inv;
-			mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms gta=%.1fms] dRB=%u dFnt=%u",
-			            simGapMs, mCr, tick.texCrCnt, mUp, mPr, simGapMs - (mCr + mUp + mPr),
-			            tick.readbacks, tick.fonts);
+			if (recording) {
+				mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, tick.texCrCnt,
+				                              tick.readbacks, tick.fonts, loop.FullTickTargetHz(), paceMs);
+				const auto ds = g_activeDev->LastFrameDrawStats();
+				cs.rigid = ds.rigid;
+				cs.pass  = ds.passthrough;
+				mc::DebugSessionRecordSimCpu(cs);
+			}
+			if (logSpike) {
+				s_lastSimSpikeLogMs = now;
+				const auto progress = mc::g_stallProgress.Sample(now);
+				const int mode = has3DView ? cam.LastMode() : -1;
+				const bool validScene = qPrevEnd > 0 && qPrevEnd <= qBeg && qBeg <= qEnd && qEnd <= presentStartQpc;
+				// Present spans the previous submission. The scene can stall while the GPU replays it.
+				mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms gta=%.1fms] dRB=%u dFnt=%u "
+				            "frame=%llu mode=%d game=%.2f scene=%.2f end2pre=%.2f pace=%.2f waitSlot=%.2f "
+				            "acceptedAgeMs=%d frameLo31=%u replay=%d",
+				            simGapMs, fCr, tick.texCrCnt, fUp, fPr, simGapMs - (fCr + fUp + fPr), tick.readbacks, tick.fonts,
+				            static_cast<unsigned long long>(frameId), mode, validScene ? cs.gameMs : -1.0f,
+				            validScene ? cs.sceneMs : -1.0f, validScene ? cs.endToPreMs : -1.0f,
+				            cs.paceMs, cs.waitSlotMs, progress.acceptedAge, progress.acceptedFrame, progress.replay);
+			}
 		}
 	}
 	if (g_activeDev && (g_lastTelMs == 0 || (now - g_lastTelMs) >= 1000u)) {

@@ -100,6 +100,19 @@ struct RtSpikeEntry {
 	uint32_t cmdBytes  = 0;
 };
 
+// Preserve the worst stalls in chronological order even when the drive starts late in the session.
+template<class Entry>
+Entry *ReserveSpike(Entry (&events)[kMaxSpikes], uint32_t &count, float dt, float Entry::*duration)
+{
+	if (count < kMaxSpikes) return &events[count++];
+	uint32_t smallest = 0;
+	for (uint32_t i = 1; i < kMaxSpikes; ++i)
+		if (events[i].*duration < events[smallest].*duration) smallest = i;
+	if (dt <= events[smallest].*duration) return nullptr;
+	for (uint32_t i = smallest + 1; i < kMaxSpikes; ++i) events[i - 1] = events[i];
+	return &events[kMaxSpikes - 1];
+}
+
 struct ReasonCount {
 	char     name[32] = {};
 	uint32_t count    = 0;
@@ -192,9 +205,9 @@ struct SessionState {
 	uint32_t      anomalyCount = 0;
 	uint32_t      anomalyDropped = 0;
 	SimSpikeEntry simSpikes[kMaxSpikes]{};
-	uint32_t      simSpikeCount = 0;
+	uint32_t      simSpikeCount = 0, simSpikeTotal = 0;
 	RtSpikeEntry  rtSpikes[kMaxSpikes]{};
-	uint32_t      rtSpikeCount = 0;
+	uint32_t      rtSpikeCount = 0, rtSpikeTotal = 0;
 	ReasonCount   clReasons[kMaxClReasons]{};
 	uint32_t      clReasonCount = 0;
 	ReasonCount   clAbortReasons[kMaxClReasons]{};
@@ -351,10 +364,10 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	if (snap.simBudget.BelowTarget()) {
 		const auto &budget = snap.simBudget;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  [%s] SimHz=%.1f (full tick target=%.1f Hz), work=%.2fms avgSimDt=%.2fms max=%.2fms spikes(>15ms)=%u\n",
+		            "  [%s] SimHz=%.1f (full tick target=%.1f Hz), work=%.2fms avgSimDt=%.2fms max=%.2fms spikes(>=15ms)=%u\n",
 		            budget.CpuBound() ? "SIM-CPU-BOUND" : "SIM-BELOW-TARGET",
 		            1000.0 * budget.ticks / budget.elapsedMs, budget.TargetHz(), budget.workMs / budget.ticks,
-		            budget.elapsedMs / budget.ticks, snap.hSimDtMs.maxV, snap.simSpikeCount);
+		            budget.elapsedMs / budget.ticks, snap.hSimDtMs.maxV, snap.simSpikeTotal);
 		out += line;
 		++flags;
 	}
@@ -541,6 +554,9 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	// 7. Spikes
 	_snprintf_s(line, sizeof(line), _TRUNCATE, "[7. SIM SPIKES >=15ms (%u) & RENDER SPIKES >=12ms (%u), OVER BUDGET]\n",
 	            snap.simSpikeCount, snap.rtSpikeCount);
+	out += line;
+	_snprintf_s(line, sizeof(line), _TRUNCATE, "  Longest intervals in time order. Total over budget: sim=%u rt=%u\n",
+	            snap.simSpikeTotal, snap.rtSpikeTotal);
 	out += line;
 	for (uint32_t i = 0; i < snap.simSpikeCount; ++i) {
 		const auto &s = snap.simSpikes[i];
@@ -823,17 +839,21 @@ void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, floa
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
 		HistAdd(g_sess.hSimDtMs, simDtMs, kSimDtEdges);
 		g_sess.simBudget.Add(targetHz, simDtMs, paceMs, presMs);
-		if (g_sess.simSpikeCount < kMaxSpikes && IsFrameSpike(simDtMs, 15.0f, targetHz)) {
-			auto &s = g_sess.simSpikes[g_sess.simSpikeCount++];
-			const ULONGLONG now = GetTickCount64();
-			s.elapsedMs = (now >= g_sess.startMs) ? static_cast<uint32_t>(now - g_sess.startMs) : 0u;
-			s.simDtMs   = simDtMs;
-			s.texCrMs   = texCrMs;
-			s.texUpMs   = texUpMs;
-			s.presMs    = presMs;
-			s.texCrCnt  = texCrCnt;
-			s.dRb       = dRb;
-			s.dFnt      = dFnt;
+		if (IsFrameSpike(simDtMs, 15.0f, targetHz)) {
+			++g_sess.simSpikeTotal;
+			auto *slot = ReserveSpike(g_sess.simSpikes, g_sess.simSpikeCount, simDtMs, &SimSpikeEntry::simDtMs);
+			if (slot) {
+				auto &s = *slot;
+				const ULONGLONG now = GetTickCount64();
+				s.elapsedMs = (now >= g_sess.startMs) ? static_cast<uint32_t>(now - g_sess.startMs) : 0u;
+				s.simDtMs   = simDtMs;
+				s.texCrMs   = texCrMs;
+				s.texUpMs   = texUpMs;
+				s.presMs    = presMs;
+				s.texCrCnt  = texCrCnt;
+				s.dRb       = dRb;
+				s.dFnt      = dFnt;
+			}
 		}
 	}
 	ReleaseSRWLockExclusive(&g_lock);
@@ -858,16 +878,20 @@ void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs,
 		if (isReplay) HistAdd(g_sess.hRepExecMs, execMs, kRepExecEdges);
 		else          HistAdd(g_sess.hSimExecMs, execMs, kSimExecEdges);
 		if (gpuMs > 0.0f) HistAdd(g_sess.hGpuMs, gpuMs, kGpuEdges);
-		if (g_sess.rtSpikeCount < kMaxSpikes && IsFrameSpike(frameDtMs, 12.0f, GetMaxFps())) {
-			auto &r = g_sess.rtSpikes[g_sess.rtSpikeCount++];
-			const ULONGLONG now = GetTickCount64();
-			r.elapsedMs = (now >= g_sess.startMs) ? static_cast<uint32_t>(now - g_sess.startMs) : 0u;
-			r.isReplay  = isReplay;
-			r.dtMs      = frameDtMs;
-			r.execMs    = execMs;
-			r.presMs    = presMs;
-			r.gpuMs     = gpuMs;
-			r.cmdBytes  = cmdBytes;
+		if (IsFrameSpike(frameDtMs, 12.0f, GetMaxFps())) {
+			++g_sess.rtSpikeTotal;
+			auto *slot = ReserveSpike(g_sess.rtSpikes, g_sess.rtSpikeCount, frameDtMs, &RtSpikeEntry::dtMs);
+			if (slot) {
+				auto &r = *slot;
+				const ULONGLONG now = GetTickCount64();
+				r.elapsedMs = (now >= g_sess.startMs) ? static_cast<uint32_t>(now - g_sess.startMs) : 0u;
+				r.isReplay  = isReplay;
+				r.dtMs      = frameDtMs;
+				r.execMs    = execMs;
+				r.presMs    = presMs;
+				r.gpuMs     = gpuMs;
+				r.cmdBytes  = cmdBytes;
+			}
 		}
 	}
 	ReleaseSRWLockExclusive(&g_lock);
