@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "front_buffer.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
@@ -460,30 +461,33 @@ void ProxyD3D11Device9::EnsureTaskbarTab(HWND hwnd, const char *reason, bool log
 	}
 }
 
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetFrontBufferData(UINT, IDirect3DSurface9 *dst)
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetFrontBufferData(UINT swapChain, IDirect3DSurface9 *dst)
 {
-	if (!dst || !m_mainColor) return D3DERR_INVALIDCALL;
+	if (swapChain || !dst || !m_mainColor || dst == m_mainColor) return D3DERR_INVALIDCALL;
 	auto *d = static_cast<D11Surface9 *>(dst);
 	if (d->Desc().Pool != D3DPOOL_SYSTEMMEM && d->Desc().Pool != D3DPOOL_SCRATCH) return D3DERR_INVALIDCALL;
+	if (d->Desc().Format != D3DFMT_A8R8G8B8 && d->Desc().Format != D3DFMT_X8R8G8B8) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (!ReadbackSurfaceToCpu(m_mainColor, "GetFrontBuf", true)) return E_FAIL;
 	d->EnsureCpuBuf();
-	uint32_t dstOffX = 0u, dstOffY = 0u;
-	if (m_hwnd && (d->Desc().Width > m_mainColor->Desc().Width || d->Desc().Height > m_mainColor->Desc().Height)) {
-		POINT pt{ 0, 0 };
-		if (ClientToScreen(m_hwnd, &pt) && pt.x >= 0 && pt.y >= 0) {
-			if (static_cast<uint32_t>(pt.x) < d->Desc().Width)  dstOffX = static_cast<uint32_t>(pt.x);
-			if (static_cast<uint32_t>(pt.y) < d->Desc().Height) dstOffY = static_cast<uint32_t>(pt.y);
+	d->CpuBuf().ensureWritable(false);
+	if (d->CpuBuf().empty() || d->CpuBuf().isShared()) return D3DERR_OUTOFVIDEOMEMORY;
+	RECT client{0, 0, static_cast<LONG>(d->Desc().Width), static_cast<LONG>(d->Desc().Height)};
+	if (m_hwnd && (d->Desc().Width != m_mainColor->Desc().Width || d->Desc().Height != m_mainColor->Desc().Height)) {
+		RECT cr{};
+		POINT pt{};
+		MONITORINFO mi{sizeof(mi)};
+		if (GetClientRect(m_hwnd, &cr) && cr.right > 0 && cr.bottom > 0 && ClientToScreen(m_hwnd, &pt) &&
+		    GetMonitorInfoA(MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+			OffsetRect(&cr, pt.x - mi.rcMonitor.left, pt.y - mi.rcMonitor.top);
+			client = cr;
 		}
 	}
-	const uint32_t copyW = (std::min)(m_mainColor->Desc().Width, d->Desc().Width - dstOffX);
-	const uint32_t copyH = (std::min)(m_mainColor->Desc().Height, d->Desc().Height - dstOffY);
-	const uint32_t row   = (std::min)(copyW * 4u, static_cast<uint32_t>(m_mainColor->CpuPitch()));
-	const uint32_t dstRowCap = static_cast<uint32_t>(d->CpuPitch()) - (std::min)(dstOffX * 4u, static_cast<uint32_t>(d->CpuPitch()));
-	const uint32_t copyRow = (std::min)(row, dstRowCap);
-	for (uint32_t y = 0; y < copyH; ++y)
-		memcpy(d->CpuBuf().data() + static_cast<size_t>(dstOffY + y) * d->CpuPitch() + static_cast<size_t>(dstOffX) * 4u,
-		       m_mainColor->CpuBuf().data() + static_cast<size_t>(y) * m_mainColor->CpuPitch(), copyRow);
+	auto view = [](D11Surface9 *s) {
+		return FrontBufferView{s->CpuBuf().data(), s->CpuBuf().size(), s->Desc().Width, s->Desc().Height,
+		                       static_cast<uint32_t>(s->CpuPitch())};
+	};
+	if (!CopyFrontBuffer(view(m_mainColor), view(d), client)) return E_FAIL;
 	d->ClearGpuWritten();
 	return D3D_OK;
 }

@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "gfx/front_buffer.h"
+
+#include <cstdio>
+
+namespace {
+struct Adapter {
+	HRESULT GetAdapterDisplayMode(UINT index, D3DDISPLAYMODE *mode)
+	{
+		if (index != 1) return D3DERR_NOTAVAILABLE;
+		*mode = {2560, 1440, 165, D3DFMT_X8R8G8B8};
+		return D3D_OK;
+	}
+};
+}
+
+int main()
+{
+	using namespace mc::gfx;
+	int failures = 0;
+	auto check = [&](bool ok, const char *name) {
+		if (!ok) { ++failures; std::printf("FAIL %s\n", name); }
+	};
+	Adapter adapter;
+	D3DDISPLAYMODE mode{};
+	check(ReadDisplayMode(&adapter, 1, 0, &mode) == D3D_OK &&
+	      mode.Width == 2560 && mode.Height == 1440 && mode.RefreshRate == 165, "desktop mode for windowed screenshot");
+	check(ReadDisplayMode(&adapter, 0, 0, &mode) == D3DERR_NOTAVAILABLE, "adapter query failure");
+	check(ReadDisplayMode(&adapter, 1, 1, &mode) == D3DERR_INVALIDCALL, "invalid swap chain");
+	check(ReadDisplayMode(&adapter, 1, 0, nullptr) == D3DERR_INVALIDCALL, "null output");
+
+	uint32_t src[6] = {1, 2, 99, 3, 4, 99};
+	uint32_t dst[20];
+	for (auto &v : dst) v = 42;
+	FrontBufferView from{reinterpret_cast<uint8_t *>(src), sizeof(src), 2, 2, 12};
+	FrontBufferView to{reinterpret_cast<uint8_t *>(dst), sizeof(dst), 4, 4, 20};
+	check(CopyFrontBuffer(from, to, {1, 1, 3, 3}) && dst[6] == 1 && dst[12] == 4, "window offset and padded rows");
+	check(dst[0] == 0 && dst[18] == 0, "no stale margins on reused surfaces");
+	check(CopyFrontBuffer(from, to, {-1, -1, 1, 1}) && dst[0] == 4 && dst[1] == 0, "window clipped on top left");
+	check(CopyFrontBuffer(from, to, {3, 3, 5, 5}) && dst[18] == 1 && dst[0] == 0, "window clipped on bottom right");
+	check(CopyFrontBuffer(from, to, {0, 0, 4, 4}) && dst[0] == 1 && dst[3] == 2 &&
+	      dst[15] == 3 && dst[18] == 4, "scaled borderless game fills display");
+	to.bytes = 4;
+	check(!CopyFrontBuffer(from, to, {0, 0, 2, 2}), "short destination rejected");
+	to = {reinterpret_cast<uint8_t *>(dst), sizeof(dst), 2, 2, 8};
+	check(CopyFrontBuffer(from, to, {0, 0, 2, 2}) && dst[0] == 1 && dst[1] == 2 && dst[2] == 3 && dst[3] == 4,
+	      "game-size capture stays pixel exact");
+	return failures;
+}

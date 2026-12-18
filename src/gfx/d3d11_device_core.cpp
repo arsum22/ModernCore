@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d11_formats.h"
+#include "front_buffer.h"
 #include "d3d11_state_block.h"
 #include "d3d9_bridge.h"
 #include "../core/config.h"
@@ -505,14 +506,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetSwapChain(UINT iSwapChain, IDire
 	return D3D_OK;
 }
 
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDisplayMode(UINT, D3DDISPLAYMODE *pMode)
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDisplayMode(UINT swapChain, D3DDISPLAYMODE *pMode)
 {
-	if (!pMode) return D3DERR_INVALIDCALL;
-	pMode->Width       = m_pp.BackBufferWidth;
-	pMode->Height      = m_pp.BackBufferHeight;
-	pMode->RefreshRate = 60;
-	pMode->Format      = D3DFMT_X8R8G8B8;
-	return D3D_OK;
+	return ReadDisplayMode(m_parentD3D, m_createParams.AdapterOrdinal, swapChain, pMode);
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS *pParams)
