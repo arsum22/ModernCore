@@ -3,6 +3,7 @@
 #include "debug_session_cam_deep.h"
 #include "config.h"
 #include "debug_diag.h"
+#include "frame_spikes.h"
 #include "issue_reporter.h"
 #include "log.h"
 #include "samp_detect.h"
@@ -538,7 +539,7 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	out += "\n";
 
 	// 7. Spikes
-	_snprintf_s(line, sizeof(line), _TRUNCATE, "[7. SIM SPIKES >15ms (%u) & RENDER SPIKES >12ms (%u)]\n",
+	_snprintf_s(line, sizeof(line), _TRUNCATE, "[7. SIM SPIKES >=15ms (%u) & RENDER SPIKES >=12ms (%u), OVER BUDGET]\n",
 	            snap.simSpikeCount, snap.rtSpikeCount);
 	out += line;
 	for (uint32_t i = 0; i < snap.simSpikeCount; ++i) {
@@ -822,7 +823,7 @@ void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, floa
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
 		HistAdd(g_sess.hSimDtMs, simDtMs, kSimDtEdges);
 		g_sess.simBudget.Add(targetHz, simDtMs, paceMs, presMs);
-		if (simDtMs >= 15.0f && g_sess.simSpikeCount < kMaxSpikes) {
+		if (g_sess.simSpikeCount < kMaxSpikes && IsFrameSpike(simDtMs, 15.0f, targetHz)) {
 			auto &s = g_sess.simSpikes[g_sess.simSpikeCount++];
 			const ULONGLONG now = GetTickCount64();
 			s.elapsedMs = (now >= g_sess.startMs) ? static_cast<uint32_t>(now - g_sess.startMs) : 0u;
@@ -857,7 +858,7 @@ void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs,
 		if (isReplay) HistAdd(g_sess.hRepExecMs, execMs, kRepExecEdges);
 		else          HistAdd(g_sess.hSimExecMs, execMs, kSimExecEdges);
 		if (gpuMs > 0.0f) HistAdd(g_sess.hGpuMs, gpuMs, kGpuEdges);
-		if (frameDtMs >= 12.0f && g_sess.rtSpikeCount < kMaxSpikes) {
+		if (g_sess.rtSpikeCount < kMaxSpikes && IsFrameSpike(frameDtMs, 12.0f, GetMaxFps())) {
 			auto &r = g_sess.rtSpikes[g_sess.rtSpikeCount++];
 			const ULONGLONG now = GetTickCount64();
 			r.elapsedMs = (now >= g_sess.startMs) ? static_cast<uint32_t>(now - g_sess.startMs) : 0u;

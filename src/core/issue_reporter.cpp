@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "issue_reporter.h"
+#include "frame_spikes.h"
 #include "config.h"
 #include "crash_record.h"
 #include "debug_diag.h"
@@ -620,10 +621,7 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused)
 	if (g_uploading.load(std::memory_order_acquire))
 		return;
 
-	const bool isHardHitch  = (sample.dtMs >= 45.0f && sample.dtMs < 1500.0f);
-	const bool isSpikeHitch = (sample.dtMs >= 30.0f && sample.dtMs < 1500.0f &&
-	                           prevEma > 0.5f && sample.dtMs >= prevEma * 4.5f);
-	if (!isHardHitch && !isSpikeHitch)
+	if (!IsReportHitch(sample.dtMs, prevEma, GetMaxFps()))
 		return;
 
 	if (g_uploading.exchange(true, std::memory_order_acq_rel))

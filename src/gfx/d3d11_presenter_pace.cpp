@@ -6,6 +6,7 @@
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/debug_session_cam_deep.h"
+#include "../core/frame_spikes.h"
 #include "../core/issue_reporter.h"
 #include "../core/log.h"
 #include "../core/sentinel.h"
@@ -462,7 +463,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			m_prevHitchFull = curFull;
 			m_prevHitchNoow = curNoow;
 			m_prevHitchFnt  = curFnt;
-			if (m_cachedFocused && dtMs >= 12.0f && dtMs < 500.0f) {
+			if (m_cachedFocused && IsRenderSpike(dtMs, GetMaxFps())) {
 				const uint64_t nowMs = GetTickCount64();
 				if (nowMs - m_lastRtSpikeLogMs >= 250ull) {
 					m_lastRtSpikeLogMs = nowMs;

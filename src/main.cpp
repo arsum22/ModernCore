@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "core/config.h"
+#include "core/frame_spikes.h"
 #include "core/debug_diag.h"
 #include "core/sim_tick_diagnostics.h"
 #include "core/stall_progress.h"
@@ -157,7 +158,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			cs.pass  = ds.passthrough;
 			mc::DebugSessionRecordSimCpu(cs);
 		}
-		if (simGapMs >= simSpikeThresh && (now - s_lastSimSpikeLogMs) >= 250u) {
+		if (mc::IsFrameSpike(simGapMs, simSpikeThresh, loop.FullTickTargetHz()) && (now - s_lastSimSpikeLogMs) >= 250u) {
 			s_lastSimSpikeLogMs = now;
 			const double mCr = static_cast<double>(tick.texCrQpc) * inv;
 			const double mUp = static_cast<double>(tick.texUpQpc) * inv;
