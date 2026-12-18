@@ -650,24 +650,30 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST REC
 	static thread_local bool t_inPresent = false;
 	if (m_detourPresent && !t_inPresent && !IsExternalCaptureD3D9Detour(m_detourPresent)) {
 		t_inPresent = true;
-		HRESULT hr = D3D_OK; const uint32_t seq0 = m_presentInternalSeq;
+		HRESULT hr = D3DERR_DEVICELOST; const uint32_t seq0 = m_presentDispatch.sequence;
 		const bool ok = InvokeD3D9PresentDetourSafe(m_detourPresent, this, pSrc, pDst, hWnd, pDirty, hr);
 		t_inPresent = false;
 		if (!ok) m_detourPresent = nullptr;
-		if (ok || m_presentInternalSeq != seq0) return hr;
+		if (m_presentDispatch.Resolve(seq0, ok, hr)) return hr;
 	}
 	return PresentInternal();
 }
 
 HRESULT ProxyD3D11Device9::PresentInternal()
 {
-	if (++m_presentInternalSeq == 1u)
+	m_presentDispatch.Begin();
+	if (m_presentDispatch.sequence == 1u)
 		LogInfo("Boot: entering first D3D9 Present");
-	LARGE_INTEGER tp0{}, tp1{};
+	LARGE_INTEGER tp0{};
 	QueryPerformanceCounter(&tp0); SetSimCpuPhase(kSimPhasePresent);
 	mc::sim::SetRendererOptWidePhase(false);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
-	ApiLockGuard lock(&m_apiLock);
+	return m_presentDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return PresentLocked(tp0); });
+}
+
+HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
+{
+	LARGE_INTEGER tp1{};
 	DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
 	if (m_presenter.IsDeviceRemoved()) { if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u)); return D3DERR_DEVICELOST; }
 	m_presenter.SyncExclusiveFullscreenMain(false);

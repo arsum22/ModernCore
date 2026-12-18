@@ -408,6 +408,7 @@ public:
 
 private:
 	HRESULT ResetLocked(D3DPRESENT_PARAMETERS *pPP);
+	HRESULT PresentLocked(LARGE_INTEGER tp0);
 
 	struct ApiLock {
 		CRITICAL_SECTION cs{};
@@ -557,8 +558,8 @@ private:
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
-	ResetDispatch             m_resetDispatch{}; // [SimThread]
-	uint32_t                  m_endSceneInternalSeq = 0, m_presentInternalSeq = 0;
+	DeviceDispatch            m_resetDispatch{}, m_presentDispatch{}; // [SimThread]
+	uint32_t                  m_endSceneInternalSeq = 0;
 	RetainedCallbackFn        m_retainedFlushFn        = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfTransFn = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfLitFn   = nullptr;
