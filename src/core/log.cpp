@@ -119,15 +119,22 @@ bool IsExecCodeAddr(uintptr_t addr)
 	       p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY;
 }
 
-void WriteCrashStr(HANDLE hf, const char *s, int len)
+struct CrashFiles {
+	HANDLE log;
+	HANDLE pending = INVALID_HANDLE_VALUE;
+};
+
+void WriteCrashStr(CrashFiles files, const char *s, int len)
 {
 	if (len > 0) {
 		DWORD w = 0;
-		WriteFile(hf, s, static_cast<DWORD>(len), &w, nullptr);
+		WriteFile(files.log, s, static_cast<DWORD>(len), &w, nullptr);
+		if (files.pending != INVALID_HANDLE_VALUE)
+			WriteFile(files.pending, s, static_cast<DWORD>(len), &w, nullptr);
 	}
 }
 
-void WriteContextStackTrace(HANDLE hf, const CONTEXT &c)
+void WriteContextStackTrace(CrashFiles hf, const CONTEXT &c)
 {
 	char line[384];
 	char loc[320];
@@ -204,7 +211,7 @@ void WriteContextStackTrace(HANDLE hf, const CONTEXT &c)
 	}
 }
 
-void WriteLifecycleRing(HANDLE hf)
+void WriteLifecycleRing(CrashFiles hf)
 {
 	static const char kRingHdr[] = "Recent Lifecycle Ring:\r\n";
 	WriteCrashStr(hf, kRingHdr, static_cast<int>(sizeof(kRingHdr) - 1u));
@@ -281,18 +288,21 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 		                            static_cast<unsigned>(code), loc,
 		                            static_cast<unsigned>(ep->ExceptionRecord->ExceptionInformation[1]),
 		                            static_cast<unsigned long>(GetCurrentThreadId()));
-		WriteCrashStr(hf, out, len);
-		WriteContextStackTrace(hf, c);
-		WriteLifecycleRing(hf);
-		CloseHandle(hf);
-
-		// Drop pending marker in %TEMP% so next launch uploads even if immediate upload cannot finish.
-		HANDLE hp = CreateFileA(PendingCrashPath(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-		                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (hp != INVALID_HANDLE_VALUE) {
-			WriteCrashStr(hp, s_summary, static_cast<int>(strlen(s_summary)));
-			CloseHandle(hp);
+		// PrevLogPath rotates on every boot. Keep this trace with its title through offline retries.
+		CrashFiles files{hf};
+		if (g_cfg.telemetry) {
+			files.pending = CreateFileA(PendingCrashPath(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+			                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (files.pending != INVALID_HANDLE_VALUE) {
+				WriteCrashStr({files.pending}, s_summary, static_cast<int>(strlen(s_summary)));
+				WriteCrashStr({files.pending}, "\r\n", 2);
+			}
 		}
+		WriteCrashStr(files, out, len);
+		WriteContextStackTrace(files, c);
+		WriteLifecycleRing(files);
+		if (files.pending != INVALID_HANDLE_VALUE) CloseHandle(files.pending);
+		CloseHandle(hf);
 
 		// Best-effort immediate upload on a fresh thread (1 MB clean stack, safe even on 0xC00000FD).
 		IssueReportNotifyCrashImmediate(s_summary);
@@ -388,20 +398,20 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 			                           "ModernCore 1.3 beta unstable by Softik Inquisitor | tg: @softik_inquisitor - Hang Watchdog\r\n"
 			                           "Build=%s %s\r\n%s\r\n\r\n=== SimThread (Main) ===\r\n",
 			                           __DATE__, __TIME__, summary);
-			WriteCrashStr(hf, hdr, hl);
+			WriteCrashStr({hf}, hdr, hl);
 			if (gotSim)
-				WriteContextStackTrace(hf, simCtx);
+				WriteContextStackTrace({hf}, simCtx);
 			else
-				WriteCrashStr(hf, "(GetThreadContext failed)\r\n", 26);
+				WriteCrashStr({hf}, "(GetThreadContext failed)\r\n", 26);
 
-			WriteCrashStr(hf, "\r\n=== RenderThread ===\r\n", 24);
+			WriteCrashStr({hf}, "\r\n=== RenderThread ===\r\n", 24);
 			if (gotRen)
-				WriteContextStackTrace(hf, renCtx);
+				WriteContextStackTrace({hf}, renCtx);
 			else
-				WriteCrashStr(hf, "(GetThreadContext failed)\r\n", 26);
+				WriteCrashStr({hf}, "(GetThreadContext failed)\r\n", 26);
 
-			WriteCrashStr(hf, "\r\n", 2);
-			WriteLifecycleRing(hf);
+			WriteCrashStr({hf}, "\r\n", 2);
+			WriteLifecycleRing({hf});
 			CloseHandle(hf);
 		}
 		IssueReportNotifyCrashImmediate(summary);

@@ -18,6 +18,7 @@
 #include <string>
 
 #include "core/config.h"
+#include "core/crash_record.h"
 #include "core/issue_reporter.h"
 #include "core/log.h"
 #include "core/patch.h"
@@ -214,6 +215,32 @@ int main(int argc, char **argv)
 	Check(logTxt.find("Crash Observer") != std::string::npos &&
 	      logTxt.find("Addr=0x0000002C") != std::string::npos,
 	      "Real unhandled AV was not appended to ModernCore.log");
+
+	// Two boots after an offline crash overwrite PrevLogPath. The pending trace must still match its title.
+	for (int i = 0; i < 2; ++i) {
+		mc::LogShutdown();
+		mc::LogInit();
+		mc::LogInfo("Unrelated boot %d", i);
+	}
+	const std::string retry = ReadWholeFile(mc::g_testPendingPath);
+	Check(ReadWholeFile(mc::g_testPrevPath).find("Addr=0x0000002C") == std::string::npos,
+	      "Retry fixture did not rotate the previous session");
+	Check(retry.find(mc::g_lastCrashSummary) == 0 && retry.find("Crash Observer") != std::string::npos &&
+	      retry.find("StackTrace (EBP walk)") != std::string::npos && retry.find("Recent Lifecycle Ring") != std::string::npos,
+	      "Offline crash lost its stack after two boots");
+	const std::string previous = ReadWholeFile(mc::g_testPrevPath);
+	const auto offline = mc::SelectCrashRecord({}, retry, previous);
+	Check(offline.title == mc::g_lastCrashSummary && offline.ownsPending &&
+	      offline.trace.find("StackTrace (EBP walk)") != std::string_view::npos &&
+	      offline.trace.find("Unrelated boot") == std::string_view::npos, "Retry included another session");
+	const auto legacy = mc::SelectCrashRecord({}, mc::g_lastCrashSummary, logTxt);
+	Check(legacy.trace == logTxt && legacy.ownsPending, "Legacy title-only marker lost its matching log");
+	const auto stale = mc::SelectCrashRecord({}, mc::g_lastCrashSummary, "Code=0xC0000005 EIP=other TID=8");
+	Check(stale.trace == stale.title, "Legacy title was paired with another crash");
+	const auto hang = mc::SelectCrashRecord("[AUTO-HANG] SimThread stalled", retry, previous);
+	Check(hang.trace == previous && !hang.ownsPending, "Hang upload must not consume a pending crash");
+	const auto newer = mc::SelectCrashRecord("[AUTO-CRASH] Code=0xC00000FD", retry, previous);
+	Check(!newer.ownsPending, "Immediate upload must not consume another crash");
 
 	CleanupTempPaths();
 

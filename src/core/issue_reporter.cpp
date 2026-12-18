@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "issue_reporter.h"
 #include "config.h"
+#include "crash_record.h"
 #include "debug_diag.h"
 #include "log.h"
 #include "samp_detect.h"
@@ -697,53 +698,25 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 
 	const bool hasPrevLog = (PrevLogPath()[0] != '\0' &&
 	                         GetFileAttributesA(PrevLogPath()) != INVALID_FILE_ATTRIBUTES);
-	std::vector<uint8_t> crashData;
-	if (!args.bootDiagOnly) {
-		const char *srcCrashPath = (args.fromNextBoot && hasPrevLog) ? PrevLogPath() : CrashLogPath();
-		crashData = ReadFileTail(srcCrashPath, 128u * 1024u);
-		if (crashData.empty()) {
-			DeleteFileA(pendingPath);
-			return 0;
-		}
-	} else {
-		crashData = ReadFileTail(hasPrevLog ? PrevLogPath() : LogPath(), 128u * 1024u);
-	}
-
-	std::string desc = args.summary[0] ? std::string(args.summary) : std::string();
-	if (desc.empty() && args.fromNextBoot && !args.bootDiagOnly) {
-		const auto pendData = ReadFileTail(pendingPath, 512u);
-		if (!pendData.empty()) {
-			std::string ptxt(reinterpret_cast<const char *>(pendData.data()), pendData.size());
-			while (!ptxt.empty() && (ptxt.back() == '\r' || ptxt.back() == '\n' || ptxt.back() == '\0'))
-				ptxt.pop_back();
-			if (ptxt.find("[AUTO-") != std::string::npos)
-				desc = ptxt;
-		}
-	}
-	if (desc.empty()) {
-		// Extract the "Code=0x... EIP=..." line from the previous session's log for the report title.
-		std::string txt(reinterpret_cast<const char *>(crashData.data()), crashData.size());
-		const size_t p = txt.find("Code=0x");
-		if (p != std::string::npos) {
-			size_t e = txt.find_first_of("\r\n", p);
-			if (e == std::string::npos || e - p > 180u) e = (std::min)(txt.size(), p + 180u);
-			desc = "[AUTO-CRASH] " + txt.substr(p, e - p);
-		} else {
-			desc = "[AUTO-CRASH] Unhandled exception (from previous session)";
-		}
-	}
-
-	const std::string dir     = GetGameDir();
+	constexpr size_t kMaxTrace = 128u * 1024u;
+	const auto log = ReadFileTail((args.fromNextBoot && hasPrevLog) ? PrevLogPath() : LogPath(), kMaxTrace);
+	const auto pending = args.bootDiagOnly ? std::vector<uint8_t>{} : ReadFileTail(pendingPath, kMaxTrace);
+	auto view = [](const std::vector<uint8_t> &data) {
+		return data.empty() ? std::string_view{} : std::string_view(reinterpret_cast<const char *>(data.data()), data.size());
+	};
+	const CrashRecord record = args.bootDiagOnly ? CrashRecord{args.summary, view(log)}
+	                                            : SelectCrashRecord(args.summary, view(pending), view(log));
+	if (record.title.empty()) return 0;
+	const std::string desc(record.title);
+	const auto *trace = reinterpret_cast<const uint8_t *>(record.trace.data());
+	const auto bytes = record.trace.size();
 	const std::string sysJson = BuildSystemJson(desc);
 	const std::string mods    = CollectModulesText();
 	const auto iniData        = ReadFileTail(IniPath(), 32u * 1024u);
-	// On next boot, the previous session's log was preserved in %TEMP% (PrevLogPath()) by LogInit().
-	const std::string logPath = (args.fromNextBoot && hasPrevLog) ? std::string(PrevLogPath()) : std::string(LogPath());
-	const auto logData = ReadFileTail(logPath, 128u * 1024u);
 
 	const std::string boundary = "----ModernCoreCrashBoundary9B2E41";
 	std::vector<uint8_t> body;
-	body.reserve(sysJson.size() + mods.size() + iniData.size() + logData.size() + crashData.size() + 4096u);
+	body.reserve(sysJson.size() + mods.size() + iniData.size() + bytes * 2u + 4096u);
 
 	AppendPart(body, boundary, "description", nullptr, "text/plain; charset=utf-8",
 	           reinterpret_cast<const uint8_t *>(desc.data()), desc.size());
@@ -752,9 +725,9 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	AppendPart(body, boundary, "modules", "modules.txt", "text/plain",
 	           reinterpret_cast<const uint8_t *>(mods.data()), mods.size());
 	AppendPart(body, boundary, "ini", "ModernCore.ini", "text/plain", iniData.data(), iniData.size());
-	AppendPart(body, boundary, "log", "ModernCore.log", "text/plain", logData.data(), logData.size());
+	AppendPart(body, boundary, "log", "ModernCore.log", "text/plain", trace, bytes);
 	AppendPart(body, boundary, "dump", args.bootDiagOnly ? "ModernCore_prev.log" : "ModernCore_crash.log",
-	           "text/plain", crashData.data(), crashData.size());
+	           "text/plain", trace, bytes);
 
 	const std::string endMark = "--" + boundary + "--\r\n";
 	AppendBytes(body, endMark.data(), endMark.size());
@@ -762,7 +735,7 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	int repId = 0;
 	DWORD status = 0;
 	if (PostMultipartReport(body, boundary, repId, status)) {
-		if (!args.bootDiagOnly)
+		if (record.ownsPending && ReadFileTail(pendingPath, kMaxTrace) == pending)
 			DeleteFileA(pendingPath);
 		if (args.fromNextBoot || args.bootDiagOnly)
 			LogInfo("IssueReporter: uploaded diagnostic report #%d (%zu B)", repId, body.size());
