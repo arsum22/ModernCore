@@ -68,8 +68,9 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	auto &loop = mc::sim::DecoupledLoop::Instance();
 	auto &cam  = mc::input::Camera1000Hz::Instance();
 	if (has3DView) {
-		cam.SetFrameHasMovingEntities(mc::retained::MotionTracker::Instance().HasMovingEntities());
-		cam.PublishSimView(simView, simProj, frameId, loop.SimPeriodQpc());
+		const auto &motion = mc::retained::MotionTracker::Instance();
+		cam.SetFrameHasMovingEntities(motion.HasMovingEntities());
+		cam.PublishSimView(simView, simProj, frameId, loop.SimPeriodQpc(), motion.SnappedLocalVehicle(frameId));
 		if (g_activeDev) {
 			const int64_t simPubQpc = cam.LastSimPublishQpc();
 			const int64_t subPerQpc = cam.LastSubPeriodQpc();

@@ -46,6 +46,7 @@ struct CamProbeState {
 	float       transMouseGain      = 1.0f;
 	float       transMouseGainPitch = 1.0f;
 	const void *targetEnt       = nullptr;
+	const void *targetRoot      = nullptr;
 	float       targetPos[3]    = {};
 	float       ccamPos[3]      = {};
 	float       camSrcPos[3]    = {};
@@ -92,6 +93,7 @@ void ProbeGtaCameraState(CamProbeState &out, float nextStepMs)
 			if (rwObj && reinterpret_cast<uintptr_t>(rwObj) >= 0x10000u && rwObj->parent && reinterpret_cast<uintptr_t>(rwObj->parent) >= 0x10000u) {
 				const auto *fr = static_cast<const rw::RwFrame *>(rwObj->parent);
 				const auto *root = (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u) ? fr->root : fr;
+				out.targetRoot = root;
 				p = ((root->object.privateFlags & 0x03u) != 0u) ? &root->modelling.pos.x : &root->ltm.pos.x;
 			}
 			const uint8_t *mat = *reinterpret_cast<const uint8_t *const *>(ent + kPlaceableOffMatrixPtr);
@@ -452,7 +454,7 @@ void Camera1000Hz::OnPadUpdateMouse()
 	m_tickBaseRawX = m_baseRawX; m_tickBaseRawY = m_baseRawY;
 }
 
-void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc)
+void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle)
 {
 	if (!g_cfg.cameraInterp) {
 		m_worldHandoff = {};
@@ -574,7 +576,8 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		// Snap only on genuine teleports (speed-aware), unexplained >150deg cuts, flipRight, or real mode/target switches.
 		const bool hardJustSwitched = probe.justSwitched && !smoothAimBlend && (!sameMode || (dYawAbs > 1.35f && abs(m_tickConsumedDx) < 4) || dLoc2 > 6.25f);
 		const float expYaw = (!m_prevSnap.mouseIgnored && abs(m_tickConsumedDx) >= 8) ? (static_cast<float>(m_tickConsumedDx) * m_prevSnap.scaleYaw * ((m_prevSnap.fovScale > 0.05f) ? m_prevSnap.fovScale : next.fovScale) * m_prevSnap.liveMouseGain) : 0.0f;
-		const float maxCamD = (std::clamp)(0.25f * simDtMs, 12.0f, 60.0f); if ((dx * dx + dy * dy + dz * dz) > maxCamD * maxCamD) snapMask |= 0x01u;
+		if (ShouldSnapCameraPosition(dx * dx + dy * dy + dz * dz, simDtMs, next.mode, probe.targetRoot, snappedVehicle))
+			snapMask |= 0x01u;
 		if (fabsf(WrapPi((next.currYaw - m_prevSnap.currYaw) - expYaw)) > 2.62f || (dYawAbs > 1.30f && abs(m_tickConsumedDx) < 8)) snapMask |= 0x02u;
 		if (dPitAbs > 1.8f) snapMask |= 0x04u; if (next.flipRight != m_prevSnap.flipRight) snapMask |= 0x08u;
 		if (hardJustSwitched)                       snapMask |= 0x10u;

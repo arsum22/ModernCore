@@ -60,6 +60,10 @@ public:
 	uint32_t FindNearestVehicleMotionIdByVelocity(float wx, float wy, float wz,
 	                                              float dx, float dy, float dz, float maxDistSq) const;
 
+	const rw::RwFrame *SnappedLocalVehicle(uint64_t frameId) const
+	{
+		return frameId == m_curFrameId && m_localVehSnapped ? m_localVehRoot : nullptr;
+	}
 	bool HasMovingEntities() const { return m_hasMoving; }
 	float FrameMaxDistSq() const { return m_frameMaxDistSq; }
 
@@ -134,6 +138,7 @@ private:
 	rw::RwFrame                     *m_localPlayerRoot   = nullptr;
 	rw::RwFrame                     *m_localWeaponRoot   = nullptr;
 	rw::RwFrame                     *m_localVehRoot      = nullptr;
+	bool                             m_localVehSnapped   = false; // [SimThread]
 	uint64_t                         m_prevLocalRootFr   = UINT64_MAX;
 	float                            m_prevLocalRootPos[3] = {};
 	float                            m_localRootNegDp[3]   = {};

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <d3d9.h>
 #include <math.h>
@@ -21,6 +22,15 @@ inline float MapSmoothAlpha(float rawA)
 inline bool IsVehicleTarget(int16_t mode)
 {
 	return mode == 3 || mode == 18 || mode == 22;
+}
+
+inline bool ShouldSnapCameraPosition(float distanceSq, float simDtMs, int16_t mode,
+                                     const void *targetRoot, const void *snappedVehicle)
+{
+	// Capture and Present sample different intervals. Never rewind a target whose root already snapped.
+	if (snappedVehicle && targetRoot == snappedVehicle && IsVehicleTarget(mode)) return true;
+	const float maxD = (std::clamp)(0.25f * simDtMs, 12.0f, 60.0f);
+	return distanceSq > maxD * maxD;
 }
 
 struct WorldHandoff {
@@ -87,7 +97,7 @@ public:
 	void Shutdown();
 
 	// [SimThread] Called once per Sim tick when the frame's View/Proj matrices are sealed.
-	void PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc);
+	void PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle);
 	// [SimThread] Called after each subtick (or post-CGame::Process pre-render) so camera orientation & transition gain stay <2ms fresh!
 	void PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender = false);
 

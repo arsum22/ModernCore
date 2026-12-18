@@ -254,6 +254,7 @@ void MotionTracker::ResetAll()
 	m_deltaEntries.resize(1);
 	ResetGrid();
 	m_curFrameId   = UINT64_MAX;
+	m_localVehSnapped = false;
 	m_frameWheelFb   = 0;
 	m_frameSnaps     = 0;
 	m_particleDeltas = 0;
@@ -275,6 +276,7 @@ void MotionTracker::BeginFrameIfNeeded(uint64_t frameId)
 		return;
 	const bool prevConsec = (m_curFrameId != UINT64_MAX && m_curFrameId + 1u == frameId);
 	m_curFrameId   = frameId;
+	m_localVehSnapped = false;
 	LARGE_INTEGER nowLi{}, freqLi{}; QueryPerformanceCounter(&nowLi); QueryPerformanceFrequency(&freqLi);
 	const float dtSec = (prevConsec && m_prevFrameQpc > 0 && freqLi.QuadPart > 0)
 		? static_cast<float>(static_cast<double>(nowLi.QuadPart - m_prevFrameQpc) / static_cast<double>(freqLi.QuadPart)) : 0.0f;
@@ -608,6 +610,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 		// Stationary skip (< 1 mm and < 0.06 deg -> motionId = 0, prevents static CObject tiebreaker flicker)
 		if (d2 > m_frameMaxDistSq || backQ[3] < 0.258f) {
 			++m_frameSnaps;
+			if (isLocalVeh && targetFr == frRoot && key == rawKey && !reusedKey) m_localVehSnapped = true;
 			e->hasPrevDelta = false;
 			e->delegatedKey = 0;
 		} else if (effLocalAim || d2 > 1e-6f || backQ[3] < 0.9999995f) {
@@ -775,6 +778,7 @@ uint32_t MotionTracker::TrackEntity(const void *entity, uint64_t frameId)
 		QuatMulConjB(e->quat, currQuat, backQ);
 		if (d2 > m_frameMaxDistSq || backQ[3] < 0.258f) {
 			++m_frameSnaps;
+			if (rootFr == m_localVehRoot) m_localVehSnapped = true;
 			e->hasPrevDelta = false;
 		} else if (d2 > 1e-8f || backQ[3] < 0.9999995f) {
 			if (m_deltas.size() < gfx::RetainedGpuRenderer::kMaxMotionEntities) {
