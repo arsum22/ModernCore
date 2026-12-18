@@ -976,6 +976,8 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 	// before building liveStretchOffs & replayBindsMainAsSrv (#15).
 	bool replayFilteredCopy = false;
 	if (stretchOverflow) {
+		// The incomplete dependency list cannot exclude any offscreen producer or final copy to MAIN.
+		info.reusesOffscreenRt = true;
 		info.liveStretchCount = 0xFFFFFFFFu; info.bindsMainAsSrv = true; info.replayBindsMainAsSrv = true;
 	} else {
 		StretchLivenessNode nodes[16]{};

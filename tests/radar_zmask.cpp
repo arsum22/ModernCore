@@ -717,6 +717,43 @@ void TestReplayHudBackdrop(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx:
 	for (auto &t : targets) t.Release();
 }
 
+void TestReplayStretchLimit(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec)
+{
+	using namespace mc::gfx;
+	TargetPair scene{}, scratch{}, overlay{};
+	if (!scene.Create(dev, 1u) || !scratch.Create(dev, 1u) || !overlay.Create(dev, 1u)) {
+		Check(false, "Replay copy targets");
+		scene.Release(); scratch.Release(); overlay.Release();
+		return;
+	}
+	const float green[4] = { 0, 1, 0, 1 };
+	ctx->ClearRenderTargetView(overlay.rtv, green);
+	for (unsigned count : { 16u, 17u, 32u }) {
+		FrameCmdBuffer buf;
+		buf.Reset(90u + count);
+		EmitFramePrologue(buf, scene);
+		CmdStretchRect copy{};
+		copy.srcW = copy.dstW = kW;
+		copy.srcH = copy.dstH = kH;
+		copy.srcTex = scene.colorTex;
+		copy.dstTex = scratch.colorTex;
+		for (unsigned i = 1; i < count; ++i)
+			buf.Emit(CmdOp::StretchRect, copy);
+		// The final offscreen -> MAIN copy is the sole source of the on-screen overlay.
+		copy.srcTex = overlay.colorTex;
+		copy.dstTex = scene.colorTex;
+		buf.Emit(CmdOp::StretchRect, copy);
+		for (unsigned pass = 0; pass < 3; ++pass) {
+			exec.Execute(buf, pass != 0, nullptr, scene.rtv);
+			std::vector<Bgra8> px;
+			Check(ReadbackBgra(dev, ctx, scene.colorTex, px) && !px.empty() &&
+			      px[0].g == 255 && px[0].b == 0 && px[0].r == 0,
+			      "Lost final offscreen -> MAIN copy at count %u pass %u", count, pass);
+		}
+	}
+	scene.Release(); scratch.Release(); overlay.Release();
+}
+
 void TestPixelSamplerSlots(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec)
 {
 	using namespace mc::gfx;
@@ -818,6 +855,7 @@ int main()
 	Test3_TightDeltaRhwCoplanarBias(dev, ctx, exec);
 	TestDepthAfterStretch(dev, ctx, exec);
 	TestReplayHudBackdrop(dev, ctx, exec);
+	TestReplayStretchLimit(dev, ctx, exec);
 
 	exec.Shutdown();
 	ctx->Release();
@@ -827,6 +865,6 @@ int main()
 		fprintf(stderr, "radar_zmask: %d failure(s)\n", g_fails);
 		return 1;
 	}
-	printf("radar_zmask: PASS (ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias + DepthAfterStretch + ReplayHudBackdrop)\n");
+	printf("radar_zmask: PASS (ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias + DepthAfterStretch + ReplayHudBackdrop + ReplayStretchLimit)\n");
 	return 0;
 }

@@ -497,21 +497,17 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			const auto &c = *static_cast<const CmdStretchRect *>(pay);
 			flushSimDynPrimBatch();
 			m_canCoalesceDynPrim = false;
-			if (!effReusesOff && isReplay) {
-				if (mtInfo.liveStretchCount <= 16u) {
-					bool isLive = false;
-					for (uint32_t si = 0; si < mtInfo.liveStretchCount; ++si) {
-						if (mtInfo.liveStretchOffs[si] == cmdOff) { isLive = true; break; }
-					}
-					if (!isLive) break;
-					if (mtInfo.smallOffReuseOk && c.dstTex) {
-						bool dstSnap = false;
-						for (uint32_t k = 0; k < mtInfo.smallOffCount; ++k)
-							if (mtInfo.smallOffRes[k] == c.dstTex) { dstSnap = true; break; }
-						if (dstSnap) break;
-					}
-				} else if (!mainColorRes || c.srcTex != mainColorRes) {
-					break;
+			if (!effReusesOff && isReplay && mtInfo.liveStretchCount <= 16u) {
+				bool isLive = false;
+				for (uint32_t si = 0; si < mtInfo.liveStretchCount; ++si) {
+					if (mtInfo.liveStretchOffs[si] == cmdOff) { isLive = true; break; }
+				}
+				if (!isLive) break;
+				if (mtInfo.smallOffReuseOk && c.dstTex) {
+					bool dstSnap = false;
+					for (uint32_t k = 0; k < mtInfo.smallOffCount; ++k)
+						if (mtInfo.smallOffRes[k] == c.dstTex) { dstSnap = true; break; }
+					if (dstSnap) break;
 				}
 			}
 			if (!isReplay && !keepReplay) {
