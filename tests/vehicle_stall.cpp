@@ -113,6 +113,36 @@ int Run(int16_t mode, float step)
 	errors += !Check(resume + 200000, next.pos[0], true);
 	return errors;
 }
+bool CheckOccupant(float carStep, float pedStep, bool pedFirst, bool sameTick, bool follows)
+{
+	g_rtSnapValid = false;
+	g_snap.hasPrev = g_snap.hasPrevVeh = false;
+	g_snap.hasVeh = true;
+	g_snap.boneCount = 1;
+	g_snap.vehPublishQpc = g_snap.publishQpc = kPub;
+	g_snap.vehPeriodQpc = g_snap.periodQpc = kPeriod;
+	RigidPose car{};
+	car.quat[3] = car.scale[0] = car.scale[1] = car.scale[2] = 1;
+	g_snap.currVeh = g_snap.currNode[0] = car;
+	g_reg.invBind[0].right.x = g_reg.invBind[0].up.y = g_reg.invBind[0].at.z = 1;
+	RigidPose ped = car;
+	car.pos[0] = carStep;
+	ped.pos[0] = pedStep;
+	constexpr int64_t pub = kPub + kPeriod;
+	const int64_t carTime = sameTick ? pub : pub - 1;
+	if (pedFirst) AdvancePedSnapLocked(&ped, 1, pub, kPeriod, true);
+	AdvanceVehSnapLocked(car, carTime, kPeriod, true);
+	if (!pedFirst) AdvancePedSnapLocked(&ped, 1, pub, kPeriod, true);
+
+	// The render thread consumes both the skinned mesh and the world-space root.
+	float root[3]{}, skinned[kMaxLocalLiveBones * 12]{};
+	uint32_t count = 0;
+	if (!ReadRtLocalPedRootPos(root, pub + kPeriod / 2) ||
+	    !ReadLocalPedLivePose(skinned, count, pub + kPeriod / 2) || count != 1) return false;
+	const float expected = follows ? pedStep / 2 : pedStep;
+	return fabsf(root[0] - expected) < 0.0001f && fabsf(skinned[3] - expected) < 0.0001f;
+}
+
 }
 
 int main()
@@ -126,6 +156,16 @@ int main()
 	constexpr int16_t modes[]{3, 18, 22};
 	for (const int16_t mode : modes)
 		errors += Run(mode, 669.0f / 360.0f);
+	for (bool pedFirst : { false, true }) {
+		for (float step : { 5.30f, 8.0f, 11.0f, -6.0f, 12.0f })
+			errors += !CheckOccupant(step, step, pedFirst, true, true);
+		errors += !CheckOccupant(5.30f, 5.35f, pedFirst, true, true);
+		errors += !CheckOccupant(0, 6, pedFirst, true, false);
+		errors += !CheckOccupant(6, -6, pedFirst, true, false);
+		errors += !CheckOccupant(6, 6, pedFirst, false, false);
+		errors += !CheckOccupant(13, 13, pedFirst, true, false);
+		errors += !CheckOccupant(2, 2, pedFirst, true, true);
+	}
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }

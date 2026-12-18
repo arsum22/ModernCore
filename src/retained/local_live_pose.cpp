@@ -341,6 +341,24 @@ inline void EvalRootShift(const RigidPose &p0, const RigidPose &c0, float delta,
 	if (dx * dx + dy * dy + dz * dz <= maxD2) { outOff[0] = delta * dx; outOff[1] = delta * dy; outOff[2] = delta * dz; }
 }
 
+void MatchOccupantTravelLimit()
+{
+	// A short tick after a slow frame includes unfinished vehicle travel in the driver's world-space bones.
+	if (!g_snap.hasPrev || !g_snap.hasVeh || !g_snap.hasPrevVeh || !g_snap.boneCount ||
+	    g_snap.publishQpc != g_snap.vehPublishQpc || g_snap.periodQpc != g_snap.vehPeriodQpc ||
+	    g_snap.vehMaxD2 <= g_snap.pedMaxD2 || g_snap.prevVeh.flipped != g_snap.currVeh.flipped) return;
+
+	float travelSq = 0, relativeSq = 0;
+	for (int i = 0; i < 3; ++i) {
+		const float travel = g_snap.currVeh.pos[i] - g_snap.prevVeh.pos[i];
+		const float relative = (g_snap.currNode[0].pos[i] - g_snap.prevNode[0].pos[i]) - travel;
+		travelSq += travel * travel;
+		relativeSq += relative * relative;
+	}
+	if (travelSq > g_snap.pedMaxD2 && travelSq <= g_snap.vehMaxD2 && relativeSq <= g_snap.pedMaxD2)
+		g_snap.pedMaxD2 = g_snap.vehMaxD2;
+}
+
 void AdvancePedSnapLocked(const RigidPose *nodes, uint32_t nBones, int64_t nowQpc, int64_t perQpc, bool lockToCamPeriod = false, bool forceSnap = false)
 {
 	const int64_t dtQpc = (g_snap.publishQpc > 0) ? (nowQpc - g_snap.publishQpc) : 0;
@@ -375,6 +393,7 @@ void AdvancePedSnapLocked(const RigidPose *nodes, uint32_t nBones, int64_t nowQp
 		: ((perQpc > 0 && g_emaPedDtQpc <= (basePer * 5LL) / 4LL) ? basePer : (std::max)(basePer, g_emaPedDtQpc));
 	g_snap.periodQpc = (std::min)((g_qpcFreq * (lockToCamPeriod ? 250LL : 35LL)) / 1000LL, effPer);
 	g_snap.pedMaxD2  = cont ? PoseMaxDistSqInternal((std::max)(dtQpc, g_snap.periodQpc), g_qpcFreq, 4.0f) : 16.0f;
+	MatchOccupantTravelLimit();
 }
 
 void AdvanceVehSnapLocked(const RigidPose &veh, int64_t nowQpc, int64_t perQpc, bool lockToCamPeriod = false, bool forceSnap = false)
@@ -397,6 +416,7 @@ void AdvanceVehSnapLocked(const RigidPose &veh, int64_t nowQpc, int64_t perQpc, 
 		: ((perQpc > 0 && g_emaVehDtQpc <= (basePer * 5LL) / 4LL) ? basePer : (std::max)(basePer, g_emaVehDtQpc));
 	g_snap.vehPeriodQpc = (std::min)((g_qpcFreq * (lockToCamPeriod ? 250LL : 35LL)) / 1000LL, effPer);
 	g_snap.vehMaxD2     = cont ? PoseMaxDistSqInternal((std::max)(dtQpc, g_snap.vehPeriodQpc), g_qpcFreq, 12.0f) : 144.0f;
+	MatchOccupantTravelLimit();
 }
 
 } // namespace
