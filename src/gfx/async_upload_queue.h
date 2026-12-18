@@ -8,37 +8,66 @@
 
 namespace mc::gfx {
 
+inline constexpr size_t kMidFrameUploadBytes = 32u * 1024u * 1024u;
+
 template<class Op>
 class AsyncUploadQueue {
 public:
 	bool HasPending() const { return m_hasPending.load(std::memory_order_relaxed); }
 
-	void Push(Op &&op)
+	bool Push(Op &&op, size_t textureBytes = 0)
 	{
 		AcquireSRWLockExclusive(&m_lock);
+		// When recording stalls, do not buffer more than one additional mid-frame flush.
+		if (m_retryActive && textureBytes && (m_pendingBytes >= kMidFrameUploadBytes ||
+		    textureBytes > kMidFrameUploadBytes - m_pendingBytes ||
+		    sizeof(Op) > kMidFrameUploadBytes - m_pendingBytes - textureBytes)) {
+			ReleaseSRWLockExclusive(&m_lock);
+			return false;
+		}
+		m_pendingBytes += sizeof(Op) + textureBytes;
 		m_pending.push_back(std::move(op));
 		m_hasPending.store(true, std::memory_order_release);
 		ReleaseSRWLockExclusive(&m_lock);
+		return true;
 	}
 
-	std::vector<Op> Take()
+	std::vector<Op> Take(bool *retried = nullptr, bool allowRetry = true)
 	{
 		std::vector<Op> batch;
 		AcquireSRWLockExclusive(&m_lock);
-		if (!m_pending.empty()) {
+		if (retried) *retried = !m_retry.empty();
+		if (!m_retry.empty()) {
+			if (allowRetry) {
+				batch.swap(m_retry);
+				m_hasPending.store(!m_pending.empty(), std::memory_order_release);
+			}
+		} else if (!m_pending.empty()) {
 			batch.swap(m_pending);
 			m_pending.swap(m_spare);
+			m_pendingBytes = 0;
 			m_hasPending.store(false, std::memory_order_release);
 		}
 		ReleaseSRWLockExclusive(&m_lock);
 		return batch;
 	}
 
-	void Recycle(std::vector<Op> &batch)
+	// A failed consumer holds the entire suffix ahead of newer producer writes without allocating.
+	void Retry(std::vector<Op> &batch)
+	{
+		AcquireSRWLockExclusive(&m_lock);
+		batch.swap(m_retry);
+		m_retryActive = true;
+		m_hasPending.store(true, std::memory_order_release);
+		ReleaseSRWLockExclusive(&m_lock);
+	}
+
+	void Recycle(std::vector<Op> &batch, bool recovered = false)
 	{
 		// Destroy payloads outside the producer lock, and keep storage for the next handoff.
 		batch.clear();
 		AcquireSRWLockExclusive(&m_lock);
+		if (recovered) m_retryActive = false;
 		if (batch.capacity() > m_spare.capacity()) batch.swap(m_spare);
 		ReleaseSRWLockExclusive(&m_lock);
 	}
@@ -46,6 +75,9 @@ public:
 private:
 	SRWLOCK m_lock = SRWLOCK_INIT; // Leaf lock, shared by upload producers and batch consumers.
 	std::atomic<bool> m_hasPending{false}; // [Atomic: Producer->Consumer]
+	size_t m_pendingBytes = 0; // [Producer/Consumer: m_lock]
+	bool m_retryActive = false; // [Producer/Consumer: m_lock] Includes a retry executing outside the lock.
+	std::vector<Op> m_retry; // [Consumer: m_lock]
 	std::vector<Op> m_pending; // [Producer/Consumer: m_lock]
 	std::vector<Op> m_spare; // [Consumer: m_lock]
 };

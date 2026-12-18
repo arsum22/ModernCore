@@ -1,0 +1,406 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#pragma comment(lib, "build/obj/moderncore_test.lib")
+#pragma comment(lib, "delayimp.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxguid.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#include "core/debug_cpu_profiler.h"
+#include "gfx/d3d11_cmd_stream.h"
+#include "gfx/d3d11_presenter.h"
+#include "gfx/d3d11_resources.h"
+#include "gfx/world2d_reproj.h"
+#include <algorithm>
+#include <new>
+#include <cstdio>
+#include <thread>
+#include "gfx/d3d11_device9.h"
+using namespace mc::gfx;
+
+// Inspect private CPU state using an explicit instantiation, without changing production headers.
+template<class Tag, auto member> struct Access {
+	Access() { Tag::value=member; }
+	static Access inst;
+};
+template<class Tag, auto member> Access<Tag,member> Access<Tag,member>::inst{};
+struct Cur { inline static FrameCmdBuffer *ProxyD3D11Device9::*value{}; };
+static void (*Drain)(ProxyD3D11Device9 *);
+template<auto method> struct DrainAccess {
+	DrainAccess() { Drain = [](ProxyD3D11Device9 *dev) { (dev->*method)(); }; }
+	static DrainAccess inst;
+};
+template<auto method> DrainAccess<method> DrainAccess<method>::inst{};
+template struct DrainAccess<&ProxyD3D11Device9::DrainAsyncUploads>;
+template struct Access<Cur, &ProxyD3D11Device9::m_curCmd>;
+struct CmdSize { inline static size_t FrameCmdBuffer::*value{}; };
+struct CmdCap { inline static size_t FrameCmdBuffer::*value{}; };
+struct Discard { inline static void (ProxyD3D11Device9::*value)(){}; };
+struct Refs { inline static DualRefCount D11Surface9::*value{}; };
+template struct Access<CmdSize, &FrameCmdBuffer::m_cmdBytes>;
+template struct Access<CmdCap, &FrameCmdBuffer::m_cmdCap>;
+template struct Access<Discard, &ProxyD3D11Device9::DiscardAsyncUploads>;
+template struct Access<Refs, &D11Surface9::m_refs>;
+
+static int failures;
+static void Check(bool ok, const char *why)
+{
+	if (!ok) { ++failures; std::printf("FAIL %s\n", why); }
+}
+#pragma comment(lib, "winhttp.lib")
+
+struct Context { inline static ID3D11DeviceContext *D3D11Executor::*value{}; };
+struct Upload { inline static void (D3D11Executor::*value)(const CmdUploadTex2D &, const uint8_t *){}; };
+template struct Access<Context, &D3D11Executor::m_ctx>;
+template struct Access<Upload, &D3D11Executor::UploadTex2DZeroStall>;
+
+static void TestReadback(const CmdUploadTex2D &op, const uint8_t *src, const std::vector<uint8_t> &data)
+{
+	ID3D11Device *gpu = nullptr;
+	op.tex->GetDevice(&gpu);
+	ID3D11DeviceContext *ctx = nullptr;
+	gpu->GetImmediateContext(&ctx);
+	D3D11_TEXTURE2D_DESC t{};
+	op.tex->GetDesc(&t);
+	t.Usage = D3D11_USAGE_STAGING;
+	t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	t.BindFlags = 0;
+	ID3D11Texture2D *staging = nullptr;
+	if (SUCCEEDED(gpu->CreateTexture2D(&t, nullptr, &staging))) {
+		const UINT block = (op.isBlockCompressed & 1u) ? 4u : 1u;
+		const UINT unit = (op.rowPitch * block) / op.w;
+		const UINT pitch = (t.Width >> op.subres) / block * unit;
+		const UINT rows = (t.Height >> op.subres) / block;
+		std::vector<uint8_t> image(pitch * rows, 0xAD);
+		ctx->UpdateSubresource(op.tex, op.subres, nullptr, image.data(), pitch, 0);
+		for (UINT y = 0; y < op.h / block; ++y)
+			memcpy(image.data() + (y + op.y / block) * pitch + op.x / block * unit,
+			       data.data() + y * op.rowPitch, op.rowPitch);
+
+		// Guard the source tail even when testing a driver call that ignores the subrectangle.
+		std::vector<uint8_t> padded(pitch * rows, 0);
+		memcpy(padded.data(), src, data.size());
+		auto *exec = new D3D11Executor;
+		exec->*Context::value = ctx;
+		(exec->*Upload::value)(op, padded.data());
+		delete exec;
+		ctx->CopyResource(staging, op.tex);
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(ctx->Map(staging, op.subres, D3D11_MAP_READ, 0, &mapped))) {
+			bool match = true;
+			for (UINT y = 0; y < rows; ++y)
+				match &= !memcmp(image.data() + y * pitch, static_cast<const uint8_t *>(mapped.pData) + y * mapped.RowPitch, pitch);
+			Check(match, block == 4 ? "WARP BC blocks and border" : "WARP pixels and border");
+			ctx->Unmap(staging, op.subres);
+		} else Check(false, "WARP map");
+		staging->Release();
+	} else Check(false, "WARP staging");
+	ctx->Release();
+	gpu->Release();
+}
+
+static void TestUpload(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Texture2D *tex,
+                       D3DFORMAT fmt, UINT mip, UINT inset, UINT pitch, bool bc)
+{
+	D3DSURFACE_DESC d{};
+	d.Width = d.Height = 64u >> mip;
+	d.Format = fmt;
+	d.Usage = D3DUSAGE_DYNAMIC;
+	auto *s = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, mip, d, false);
+	const UINT w = d.Width - inset, h = d.Height - inset;
+	const UINT bytes = pitch * (bc ? (h + 3u) / 4u : h);
+	std::vector<uint8_t> data(bytes);
+	for (UINT i = 0; i < bytes; ++i) data[i] = static_cast<uint8_t>(i + i / pitch);
+	auto record = [&] { dev->RecordUploadTex2D(s, tex, mip, inset, inset, w, h, data.data(), pitch, bc); };
+	for (int i = 0; i < 2; ++i) {
+		cmd->Reset(i + 1);
+		if (!i) record();
+		else {
+			std::thread worker(record);
+			worker.join();
+			Drain(dev);
+		}
+		if (cmd->CmdBytes() != sizeof(CmdHeader) + sizeof(CmdUploadTex2D)) { Check(false, "missing upload"); break; }
+		CmdHeader header{};
+		memcpy(&header, cmd->CmdData(), sizeof(header));
+		CmdUploadTex2D op{};
+		memcpy(&op, cmd->CmdData() + sizeof(header), sizeof(op));
+		const UINT flags = (bc ? 1u : 0u) | (inset ? 0u : 2u) | (fmt == D3DFMT_A8R8G8B8 ? 4u : 0u);
+		Check(header.op == CmdOp::UploadTex2D && op.isBlockCompressed == flags, "upload flags");
+		Check(op.subres == mip && op.w == w && op.h == h && op.rowPitch == pitch, "upload layout");
+		const bool intact = cmd->ArenaBytes() == bytes && op.arenaOff == 0 && !memcmp(data.data(), cmd->ArenaPtr(0), bytes);
+		Check(intact, "upload bytes");
+		if (intact && op.tex == tex && op.subres == mip && op.x == inset && op.y == inset &&
+		    op.w == w && op.h == h && op.rowPitch == pitch && op.isBlockCompressed == flags)
+			TestReadback(op, cmd->ArenaPtr(0), data);
+		else Check(false, "invalid readback command");
+	}
+	cmd->Reset(3);
+	s->Release();
+}
+
+static void TestLargeUpload(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Device *warp)
+{
+	D3D11_TEXTURE2D_DESC t{};
+	t.Width = t.Height = 128;
+	t.MipLevels = t.ArraySize = t.SampleDesc.Count = 1;
+	t.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	ID3D11Texture2D *tex = nullptr;
+	if (FAILED(warp->CreateTexture2D(&t, nullptr, &tex))) { Check(false, "large test texture"); return; }
+	D3DSURFACE_DESC d{};
+	d.Width = d.Height = t.Width;
+	d.Format = D3DFMT_A8R8G8B8;
+	d.Usage = D3DUSAGE_DYNAMIC;
+	auto *s = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, 0, d, false);
+	std::vector<uint8_t> data(65536, 0x37);
+	cmd->Reset(10);
+	std::thread worker([&] { dev->RecordUploadTex2D(s, tex, 0, 0, 0, 128, 128, data.data(), 512, false); });
+	worker.join();
+	memset(data.data(), 0, data.size());
+	Drain(dev);
+	if (cmd->CmdBytes() == sizeof(CmdHeader) + sizeof(CmdUploadTex2D)) {
+		CmdUploadTex2D op{};
+		memcpy(&op, cmd->CmdData() + sizeof(CmdHeader), sizeof(op));
+		Check(!cmd->ArenaBytes() && op.extData && op.extData[0] == 0x37 && op.extData[65535] == 0x37,
+		      "command retains queued storage after producer returns");
+	} else Check(false, "large upload missing");
+	cmd->Reset(11);
+	s->Release();
+	tex->Release();
+}
+
+// Fail only the worker's next non-throwing byte array allocation after LockRect or GetDC.
+static thread_local bool g_failArray = false;
+void *operator new[](size_t n, const std::nothrow_t &) noexcept
+{
+	if (!g_failArray) return ::operator new(n, std::nothrow);
+	g_failArray = false;
+	return nullptr;
+}
+
+static const uint8_t *Payload(const FrameCmdBuffer &cmd, size_t index)
+{
+	constexpr size_t stride = sizeof(CmdHeader) + sizeof(CmdUploadTex2D);
+	if (index >= cmd.CmdBytes() / stride) return nullptr;
+	CmdUploadTex2D op{};
+	memcpy(&op, cmd.CmdData() + index * stride + sizeof(CmdHeader), sizeof(op));
+	return op.extData ? op.extData : cmd.ArenaPtr(op.arenaOff);
+}
+
+static void TestRetry(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Texture2D *tex)
+{
+	constexpr uint32_t expected[]{ 0x57575757u, 0x57575757u, 0xffff0000u, 0xffab4523u, 0xff2345abu };
+	for (unsigned mode = 0; mode < _countof(expected); ++mode) {
+		D3DSURFACE_DESC d{};
+		d.Width = d.Height = 64;
+		d.Format = mode == 2 ? D3DFMT_R5G6B5 : mode == 4 ? D3DFMT_X8B8G8R8 : D3DFMT_A8R8G8B8;
+		d.Usage = D3DUSAGE_DYNAMIC;
+		auto *surf = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, 0, d, mode == 2);
+		const RECT r{ 2, 2, 12, 18 };
+		HDC dc{};
+		DIBSECTION dib{};
+		if (mode >= 3) {
+			if (FAILED(surf->GetDC(&dc)) || !GetObject(GetCurrentObject(dc, OBJ_BITMAP), sizeof(dib), &dib) || !dib.dsBm.bmBits) {
+				Check(false, "test DIB");
+				surf->Release();
+				continue;
+			}
+			std::fill_n(static_cast<uint32_t *>(dib.dsBm.bmBits), 64 * 64, 0xffab4523u);
+		}
+		for (unsigned i = 0; i < 2; ++i) {
+			cmd->Reset(20 + mode * 2 + i);
+			HRESULT result = E_FAIL;
+			bool triggered = false;
+			std::thread worker([&] {
+				if (mode < 3) {
+					D3DLOCKED_RECT mapped{};
+					if (FAILED(surf->LockRect(&mapped, mode == 1 ? &r : nullptr, 0)) || !mapped.pBits) return;
+					if (mode == 2) std::fill_n(static_cast<uint16_t *>(mapped.pBits), 64, static_cast<uint16_t>(0xf800u));
+					else memset(mapped.pBits, 0x57, mode == 1 ? 40u : 128u);
+				}
+				g_failArray = i == 0;
+				result = mode < 3 ? surf->UnlockRect() : surf->ReleaseDC(dc);
+				triggered = !g_failArray;
+			});
+			worker.join();
+			Drain(dev);
+			if (!i) {
+				Check(triggered && result == E_OUTOFMEMORY && !surf->WasUploadedOnce() && !cmd->CmdBytes(),
+				      "failed queue allocation must not commit surface");
+				if (mode >= 3) Check(*static_cast<uint32_t *>(dib.dsBm.bmBits) == 0xffab4523u, "GDI channels preserved");
+			} else {
+				const auto *bytes = Payload(*cmd, 0);
+				Check(SUCCEEDED(result) && surf->WasUploadedOnce() && bytes && !memcmp(bytes, &expected[mode], 4),
+				      "retry sends expected colors");
+			}
+		}
+		cmd->Reset(31);
+		surf->Release();
+	}
+}
+
+static void FailRecording(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd)
+{
+	// Exhaust the checked size arithmetic without reserving the address space of an x86 process.
+	const size_t oldCap = cmd->*CmdCap::value;
+	cmd->*CmdSize::value = cmd->*CmdCap::value = SIZE_MAX;
+	Drain(dev);
+	cmd->*CmdSize::value = 0;
+	cmd->*CmdCap::value = oldCap;
+	Check(!cmd->CanReplay(), "failed recording prohibits replay");
+	Drain(dev);
+	Check(!cmd->CmdBytes(), "no retry into the failed slot");
+}
+
+static HRESULT WriteSurface(D11Surface9 *surf, uint8_t value)
+{
+	D3DLOCKED_RECT lr{};
+	if (FAILED(surf->LockRect(&lr, nullptr, 0)) || !lr.pBits) return E_FAIL;
+	memset(lr.pBits, value, static_cast<size_t>(lr.Pitch) * surf->Desc().Height);
+	return surf->UnlockRect();
+}
+
+static void TestSequence(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Texture2D *tex)
+{
+	D3DSURFACE_DESC d{};
+	d.Width = d.Height = 64;
+	d.Format = D3DFMT_A8R8G8B8;
+	d.Usage = D3DUSAGE_DYNAMIC;
+	auto *surf = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, 0, d, false);
+	cmd->Reset(35);
+	Check(cmd->AllocArena(nullptr, 129u * 1024u * 1024u) == FrameCmdBuffer::kInvalidArenaOff, "unrelated arena failure");
+	Check(SUCCEEDED(WriteSurface(surf, 0x34)) && cmd->CmdBytes() && !cmd->CanReplay(), "independent upload succeeds");
+	for (unsigned mode = 0; mode < 3; ++mode) {
+		cmd->Reset(40 + mode * 2);
+		HRESULT first{}, second{}, third{};
+		std::thread producer([&] { first = WriteSurface(surf, 0x11); second = WriteSurface(surf, 0x22); });
+		producer.join();
+		if (mode) {
+			FailRecording(dev, cmd);
+			cmd->Reset(41 + mode * 2);
+		}
+		if (mode == 2) {
+			std::thread next([&] { third = WriteSurface(surf, 0x33); });
+			next.join();
+		} else third = WriteSurface(surf, 0x33);
+		Check(SUCCEEDED(first) && SUCCEEDED(second) && SUCCEEDED(third), "three updates accepted");
+		Drain(dev);
+		Check(cmd->CmdBytes() == 3 * (sizeof(CmdHeader) + sizeof(CmdUploadTex2D)), "three updates recorded");
+		for (unsigned i = 0; i < 3; ++i) {
+			const auto *bytes = Payload(*cmd, i);
+			Check(bytes && *bytes == 0x11u * (i + 1), "older worker updates must precede newer writes");
+		}
+		cmd->Reset(50);
+		Drain(dev);
+		Check(!cmd->CmdBytes(), "no duplicate updates");
+	}
+	surf->Release();
+}
+
+static void TestPressure(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Device *warp)
+{
+	D3D11_TEXTURE2D_DESC t{};
+	t.Width = t.Height = 512;
+	t.MipLevels = t.ArraySize = t.SampleDesc.Count = 1;
+	t.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	ID3D11Texture2D *tex = nullptr;
+	if (FAILED(warp->CreateTexture2D(&t, nullptr, &tex))) { Check(false, "pressure texture"); return; }
+	D3DSURFACE_DESC d{};
+	d.Width = d.Height = t.Width;
+	d.Format = D3DFMT_A8R8G8B8;
+	d.Usage = D3DUSAGE_DYNAMIC;
+	auto *surf = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, 0, d, false);
+	const auto initial = (surf->*Refs::value).total;
+	for (unsigned round = 0; round < 2; ++round) {
+		cmd->Reset(100 + round * 2);
+		HRESULT hr{};
+		std::thread first([&] { hr = WriteSurface(surf, 0x11); });
+		first.join();
+		Check(SUCCEEDED(hr), "first queued texture");
+		FailRecording(dev, cmd);
+		unsigned accepted = 0, rejected = 0;
+		std::thread producer([&] {
+			for (unsigned i = 0; i < 48; ++i) {
+				const auto result = WriteSurface(surf, static_cast<uint8_t>(0x20 + i));
+				if (SUCCEEDED(result)) ++accepted;
+				else if (result == E_OUTOFMEMORY) ++rejected;
+			}
+		});
+		producer.join();
+		cmd->Reset(101 + round * 2);
+		const auto held = (surf->*Refs::value).total - initial;
+		Check(accepted && accepted <= 32 && accepted + rejected == 48, "bounded texture backlog during failure");
+		Check(held == static_cast<LONG>(accepted + 1), "no reference retained for refused uploads");
+		if (!round) {
+			Drain(dev);
+			const size_t stride = sizeof(CmdHeader) + sizeof(CmdUploadTex2D);
+			Check(cmd->CmdBytes() == (accepted + 1) * stride, "all accepted textures restored");
+			for (unsigned i = 0; i <= accepted; ++i) {
+				const auto *bytes = Payload(*cmd, i);
+				if (!bytes || *bytes != (i ? 0x20 + i - 1 : 0x11)) {
+					Check(false, "backlog order and data");
+					break;
+				}
+			}
+		} else {
+			(dev->*Discard::value)();
+			(dev->*Discard::value)();
+		}
+		cmd->Reset(200 + round);
+		Check((surf->*Refs::value).total == initial, "recovery or discard releases references");
+		std::thread restored([&] { hr = WriteSurface(surf, 0x99); });
+		restored.join();
+		Drain(dev);
+		Check(SUCCEEDED(hr) && cmd->CmdBytes(), "recording resumes");
+		cmd->Reset(300 + round);
+		Check((surf->*Refs::value).total == initial, "no leaked references after resume");
+	}
+	surf->Release();
+	tex->Release();
+}
+
+int main()
+{
+	ID3D11Device *warp = nullptr;
+	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &warp, nullptr, nullptr))) return 2;
+	D3D11_TEXTURE2D_DESC t{};
+	t.Width = t.Height = 64;
+	t.MipLevels = 3;
+	t.ArraySize = t.SampleDesc.Count = 1;
+	t.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	ID3D11Texture2D *tex = nullptr;
+	if (FAILED(warp->CreateTexture2D(&t, nullptr, &tex))) return 2;
+	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, D3DCREATE_MULTITHREADED);
+	auto *cmd = new FrameCmdBuffer;
+	dev->*Cur::value = cmd;
+	TestUpload(dev, cmd, tex, D3DFMT_A8R8G8B8, 0, 0, 256, false);
+	TestUpload(dev, cmd, tex, D3DFMT_A8R8G8B8, 1, 4, 112, false);
+	TestUpload(dev, cmd, tex, D3DFMT_X8R8G8B8, 0, 0, 256, false);
+	for (bool bc1 : { true, false }) {
+		t.Format = bc1 ? DXGI_FORMAT_BC1_UNORM : DXGI_FORMAT_BC3_UNORM;
+		ID3D11Texture2D *compressed = nullptr;
+		if (FAILED(warp->CreateTexture2D(&t, nullptr, &compressed))) { Check(false, "BC texture"); continue; }
+		const auto format = bc1 ? D3DFMT_DXT1 : D3DFMT_DXT5;
+		TestUpload(dev, cmd, compressed, format, 0, 0, bc1 ? 128u : 256u, true);
+		TestUpload(dev, cmd, compressed, format, 1, 4, bc1 ? 56u : 112u, true);
+		compressed->Release();
+	}
+	TestLargeUpload(dev, cmd, warp);
+	TestRetry(dev, cmd, tex);
+	TestSequence(dev, cmd, tex);
+	TestPressure(dev, cmd, warp);
+	dev->*Cur::value = nullptr;
+	delete cmd;
+	dev->Release();
+	tex->Release();
+	warp->Release();
+	std::printf("Async textures: %d failures\n", failures);
+	return failures != 0;
+}

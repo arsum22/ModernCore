@@ -36,6 +36,7 @@ public:
 
 	RawByteBuf() = default;
 	~RawByteBuf() { clear(); }
+	RawByteBuf(RawByteBuf &&other) noexcept : m_blk(other.m_blk) { other.m_blk = nullptr; }
 	RawByteBuf(const RawByteBuf &) = delete;
 	RawByteBuf &operator=(const RawByteBuf &) = delete;
 

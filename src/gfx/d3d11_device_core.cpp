@@ -928,7 +928,7 @@ void ProxyD3D11Device9::FlushArenaIfNearFull(uint32_t incomingBytes)
 	if (m_curCmd->ArenaBytes() + incomingBytes + 64u > (8u * 1024u * 1024u)) FlushRetainedIfPending();
 	const bool canPreserve = !m_mainColorDirtyThisFrame && !m_emittedRetainedThisFrame;
 	// Stream textures/buffers in 8 MB chunks during pre-render loads (or 32 MB mid-frame) so 32-bit VA never OOMs at 128 MB.
-	const size_t watermark = canPreserve ? (8u * 1024u * 1024u) : (32u * 1024u * 1024u);
+	const size_t watermark = canPreserve ? (8u * 1024u * 1024u) : kMidFrameUploadBytes;
 	if (m_curCmd->ArenaBytes() + incomingBytes + 64u <= watermark)
 		return;
 	if (!canPreserve)

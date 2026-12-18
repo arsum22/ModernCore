@@ -170,13 +170,13 @@ public:
 	                        const void *data, uint32_t size, bool isDyn, bool discard);
 	void RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
 	                        const void *data, uint32_t size, bool isDyn, bool discard);
-	void RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
+	bool RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
 	                       uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 	                       const void *data, uint32_t rowPitch, bool isBC);
-	void RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
+	bool RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
 	                                D3DFORMAT srcFmt, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 	                                const uint8_t *src, int srcPitch);
-	void RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
+	bool RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
 	                           uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 	                           const uint8_t *src, int srcPitch, uint32_t rowBytes);
 	void RecordGenerateMips(D11Texture9 *owner, ID3D11ShaderResourceView *srv);
@@ -430,8 +430,12 @@ private:
 		uint32_t                  a = 0, b = 0, c = 0, d = 0, e = 0;
 		uint8_t                   f0 = 0, f1 = 0;
 		std::vector<uint8_t>      data;
+		RawByteBuf                texData;
 	};
-	void DrainAsyncUploads();
+	bool SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
+	                         uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data,
+	                         uint32_t rowPitch, uint32_t bytes, uint8_t flags, RawByteBuf *queued);
+	bool DrainAsyncUploads();
 	void DiscardAsyncUploads();
 
 	bool CreateMainTargets(UINT w, UINT h);

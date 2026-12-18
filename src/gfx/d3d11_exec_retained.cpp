@@ -683,7 +683,7 @@ void D3D11Executor::UploadTex2DZeroStall(const CmdUploadTex2D &c, const uint8_t 
 	}
 	if (isFullRect && m_ctx1 && m_hasCopyDiscard) {
 		m_ctx1->UpdateSubresource1(c.tex, c.subres, nullptr, src, c.rowPitch, 0u, D3D11_COPY_DISCARD);
-	} else if (isBC || isFullRect) {
+	} else if (isFullRect) {
 		m_ctx->UpdateSubresource(c.tex, c.subres, nullptr, src, c.rowPitch, 0u);
 	} else {
 		const D3D11_BOX box{ c.x, c.y, 0u, c.x + c.w, c.y + c.h, 1u };

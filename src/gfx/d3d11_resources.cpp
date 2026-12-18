@@ -623,24 +623,26 @@ HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 
 	LARGE_INTEGER tu0{}, tu1{};
 	QueryPerformanceCounter(&tu0);
+	bool recorded = false;
 	if (m_needsCpuConv) {
 		const uint8_t *src = m_cpuBuf.data() + static_cast<size_t>(y) * m_cpuPitch +
 		                     static_cast<size_t>(x) * fi.bytesPerPixel;
-		m_dev->RecordUploadTex2DConverted(this, m_tex, m_subresource, m_desc.Format, x, y, w, h, src, m_cpuPitch);
+		recorded = m_dev->RecordUploadTex2DConverted(this, m_tex, m_subresource, m_desc.Format, x, y, w, h, src, m_cpuPitch);
 	} else if (m_hasLockRect && !fi.isBlockCompressed && (x != 0 || w != m_desc.Width)) {
 		const uint32_t rowBytes = w * fi.bytesPerPixel;
 		const uint8_t *src = m_cpuBuf.data() + static_cast<size_t>(y) * m_cpuPitch +
 		                     static_cast<size_t>(x) * fi.bytesPerPixel;
-		m_dev->RecordUploadTex2DRows(this, m_tex, m_subresource, x, y, w, h, src, m_cpuPitch, rowBytes);
+		recorded = m_dev->RecordUploadTex2DRows(this, m_tex, m_subresource, x, y, w, h, src, m_cpuPitch, rowBytes);
 	} else {
 		const uint8_t *src = fi.isBlockCompressed
 			? m_cpuBuf.data()
 			: (m_cpuBuf.data() + static_cast<size_t>(y) * m_cpuPitch);
-		m_dev->RecordUploadTex2D(this, m_tex, m_subresource, x, y, w, h, src,
+		recorded = m_dev->RecordUploadTex2D(this, m_tex, m_subresource, x, y, w, h, src,
 		                         static_cast<uint32_t>(m_cpuPitch), fi.isBlockCompressed);
 	}
 	QueryPerformanceCounter(&tu1);
 	Diag().simTexUpQpc += static_cast<uint64_t>(tu1.QuadPart - tu0.QuadPart);
+	if (!recorded) return E_OUTOFMEMORY;
 	m_gpuWritten    = false;
 	m_uploadedOnce  = true;
 	m_needsFullInit = false;
@@ -715,8 +717,15 @@ HRESULT STDMETHODCALLTYPE D11Surface9::ReleaseDC(HDC hdc)
 		const size_t n = static_cast<size_t>(m_desc.Width) * m_desc.Height;
 		for (size_t i = 0; i < n; ++i) px[i * 4 + 3] = 255u;
 	}
-	m_dev->RecordUploadTex2D(this, m_tex, m_subresource, 0, 0, m_desc.Width, m_desc.Height,
-	                         m_dcBits, m_desc.Width * 4u, false);
+	if (!m_dev->RecordUploadTex2D(this, m_tex, m_subresource, 0, 0, m_desc.Width, m_desc.Height,
+	                         m_dcBits, m_desc.Width * 4u, false)) {
+		// A retry reuses the same DIB, whose pixels must still be in GDI channel order.
+		if (m_desc.Format == D3DFMT_X8B8G8R8) {
+			auto *px = static_cast<uint8_t *>(m_dcBits);
+			TransferXrgbGdiRow(px, px, m_desc.Width * m_desc.Height, true);
+		}
+		return E_OUTOFMEMORY;
+	}
 	// Drop any older CPU shadow so a subsequent LockRect reads back the GDI-drawn pixels cleanly.
 	if (HasInflightUploads() && m_dev) m_dev->DrainStaticTexUploads();
 	m_cpuBuf.clear();
