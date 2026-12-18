@@ -590,6 +590,7 @@ private:
 	UINT                      m_userWinW                = 0;
 	UINT                      m_userWinH                = 0;
 	bool                      m_displayModeChanged      = false;
+	bool                      m_postFxRasterPending     = false;
 	char                      m_dispDevice[32]          = {};
 	UINT                      m_dispW                   = 0;
 	UINT                      m_dispH                   = 0;

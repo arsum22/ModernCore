@@ -90,6 +90,9 @@ constexpr uintptr_t kRwD3D9LastFvf             = 0x008E2440u; // LastFVF cache (
 constexpr uintptr_t kRwD3D9LastVertexDecl      = 0x008E2444u; // LastVertexDeclaration cache (0xFFFFFFFF = invalidated)
 constexpr uintptr_t kRwD3D9RasterExtOffset     = 0x00B4E9E0u;
 constexpr uintptr_t kRwD3D9Device              = 0x00C97C28u;
+constexpr uintptr_t kSceneCamera               = 0x00C1703Cu; // Scene.m_pCamera (RwCamera *)
+constexpr uintptr_t kPostFxFrontRaster         = 0x00C402D8u; // CPostEffects::pRasterFrontBuffer
+constexpr uintptr_t kPostFxSetupBackBuffer     = 0x007043D0u; // CPostEffects::SetupBackBufferVertex()
 constexpr uintptr_t kRwEngineInstance          = 0x00C97B24u;
 constexpr uintptr_t kRxPipelineGlobalsOffset   = 0x00C9BC60u;
 constexpr uintptr_t kRxPipelineCreate          = 0x008057B0u;

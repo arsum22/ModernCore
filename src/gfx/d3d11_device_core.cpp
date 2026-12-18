@@ -2,11 +2,13 @@
 #include "d3d11_device9.h"
 #include "d3d11_formats.h"
 #include "front_buffer.h"
+#include "postfx_raster.h"
 #include "swapchain_transition.h"
 #include "d3d11_state_block.h"
 #include "d3d9_bridge.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
+#include "../core/gta_addrs.h"
 #include "../core/log.h"
 #include "../core/patch.h"
 #include "../core/sentinel.h"
@@ -617,6 +619,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	EmitTargets();
 	ReplayAllStateToCmd();
 	RecordLifecycle(LifecycleEvent::Reset, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
+	m_postFxRasterPending = IsGta10US();
 	LogInfo("Device Reset completed (%ux%u)", m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	return D3D_OK;
 }
@@ -657,8 +660,28 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST REC
 	return PresentInternal();
 }
 
+// Runs on the GTA thread between frames, where the game may create rasters.
+static PostFxRasterAction SyncPostFxRaster(UINT backW, UINT backH)
+{
+	struct Size { int w, h; };
+	const auto rasterSize = [](uintptr_t raster) {
+		return raster ? Size{ *reinterpret_cast<const int *>(raster + 0x0Cu), *reinterpret_cast<const int *>(raster + 0x10u) } : Size{};
+	};
+	const uintptr_t camera = *reinterpret_cast<const uintptr_t *>(gta::kSceneCamera);
+	const Size cam = rasterSize(camera ? *reinterpret_cast<const uintptr_t *>(camera + 0x60u) : 0u);
+	const Size fx  = rasterSize(*reinterpret_cast<const uintptr_t *>(gta::kPostFxFrontRaster));
+	const PostFxRasterAction action = DecidePostFxRaster(cam.w, cam.h, static_cast<int>(backW), static_cast<int>(backH), fx.w, fx.h);
+	if (action == PostFxRasterAction::kRebuild) {
+		reinterpret_cast<void(__cdecl *)()>(gta::kPostFxSetupBackBuffer)();
+		LogInfo("PostFx: rebuilt %dx%d frame copy for %dx%d", fx.w, fx.h, cam.w, cam.h);
+	}
+	return action;
+}
+
 HRESULT ProxyD3D11Device9::PresentInternal()
 {
+	if (m_postFxRasterPending && SyncPostFxRaster(m_pp.BackBufferWidth, m_pp.BackBufferHeight) != PostFxRasterAction::kWait)
+		m_postFxRasterPending = false;
 	m_presentDispatch.Begin();
 	if (m_presentDispatch.sequence == 1u)
 		LogInfo("Boot: entering first D3D9 Present");
