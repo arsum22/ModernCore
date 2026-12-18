@@ -537,19 +537,24 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Reset(D3DPRESENT_PARAMETERS *pPP)
 	static thread_local bool t_inReset = false;
 	if (m_detourReset && !t_inReset && !IsExternalCaptureD3D9Detour(m_detourReset)) {
 		t_inReset = true;
-		HRESULT hr = D3D_OK; const uint32_t seq0 = m_resetInternalSeq;
+		HRESULT hr = D3DERR_DEVICELOST; const uint32_t seq0 = m_resetDispatch.sequence;
 		const bool ok = InvokeD3D9ResetDetourSafe(m_detourReset, this, pPP, hr);
 		t_inReset = false;
-		if (ok || m_resetInternalSeq != seq0) return hr;
+		if (m_resetDispatch.Resolve(seq0, ok, hr)) return hr;
 	}
 	return ResetInternal(pPP);
 }
 
 HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 {
+	m_resetDispatch.Begin();
 	if (m_presenter.IsDeviceRemoved()) { if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u)); return D3DERR_DEVICELOST; }
-	++m_resetInternalSeq; if (m_retainedResetFn) m_retainedResetFn();
-	ApiLockGuard lock(&m_apiLock);
+	if (m_retainedResetFn) m_retainedResetFn();
+	return m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
+}
+
+HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
+{
 	DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
 	// Flush pending resource uploads (e.g. fonts.txd / hud.txd loaded before boot Reset)
 	// before resetting device state, because D3DPOOL_MANAGED textures survive IDirect3DDevice9::Reset!

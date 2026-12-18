@@ -5,6 +5,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
 #include "d3d11_resources.h"
+#include "reset_dispatch.h"
 #include "world2d_reproj.h"
 
 #include <atomic>
@@ -405,6 +406,8 @@ public:
 	void ApplyState(const StateSnapshot &in);
 
 private:
+	HRESULT ResetLocked(D3DPRESENT_PARAMETERS *pPP);
+
 	struct ApiLock {
 		CRITICAL_SECTION cs{};
 		bool             enabled = false;
@@ -551,7 +554,8 @@ private:
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
-	uint32_t                  m_resetInternalSeq = 0, m_endSceneInternalSeq = 0, m_presentInternalSeq = 0;
+	ResetDispatch             m_resetDispatch{}; // [SimThread]
+	uint32_t                  m_endSceneInternalSeq = 0, m_presentInternalSeq = 0;
 	RetainedCallbackFn        m_retainedFlushFn        = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfTransFn = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfLitFn   = nullptr;

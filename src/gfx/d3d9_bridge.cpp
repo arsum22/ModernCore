@@ -1035,7 +1035,7 @@ bool InvokeD3D9ResetDetourSafe(void *detourFn, void *dev, void *pPP, HRESULT &ou
 	__try {
 		outHr = reinterpret_cast<HRESULT(STDMETHODCALLTYPE *)(void *, void *)>(detourFn)(dev, pPP); return true;
 	} __except (excCode = GetExceptionCode(), excEip = reinterpret_cast<uintptr_t>(GetExceptionInformation()->ExceptionRecord->ExceptionAddress), EXCEPTION_EXECUTE_HANDLER) {
-		LogWarn("D3D9Bridge: external Reset hook faulted (code=0x%08X eip=0x%08X) -> falling back to ResetInternal", static_cast<unsigned>(excCode), static_cast<unsigned>(excEip));
+		LogWarn("D3D9Bridge: exception in Reset chain (code=0x%08X eip=0x%08X)", static_cast<unsigned>(excCode), static_cast<unsigned>(excEip));
 		return false;
 	}
 }
