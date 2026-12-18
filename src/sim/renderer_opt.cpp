@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "renderer_opt.h"
+#include "replay_frustum.h"
 #include "decoupled_loop.h"
 
 #include "../core/config.h"
@@ -131,40 +132,7 @@ bool             g_inExtraSectorScan     = false;
 bool             g_inExtraLodScan        = false;
 uint16_t         g_lastGuardScanCode     = 0xFFFFu;
 uint16_t         g_lastGuardLodScanCode  = 0xFFFFu;
-float            g_wideNearShellR        = 0.0f;
-float            g_wideGuardSin          = 0.0f;
-float            g_wideNearPad           = 0.0f;
-int              g_wideSectorRad         = 0;
-
-void UpdateWideFrustumParams()
-{
-	if (!g_cfg.decoupledTick || !g_cfg.cameraInterp || SentinelLevel() < DegradeLevel::kL4UniversalUltra) {
-		g_wideNearShellR = 0.0f;
-		g_wideGuardSin   = 0.0f;
-		g_wideNearPad    = 0.0f;
-		g_wideSectorRad  = 0;
-		return;
-	}
-	// Use configured SimHz (never MeasuredSimHz) so transient lag spikes cannot trigger a draw-call feedback spiral.
-	float simHz = (g_cfg.simHz > 0u) ? static_cast<float>(g_cfg.simHz) : 100.0f;
-	const float simMs = 1000.0f / (simHz > 10.0f ? simHz : 10.0f);
-	float t = (simMs - 12.5f) / 17.5f;
-	if (t < 0.0f) t = 0.0f;
-	if (t > 1.0f) t = 1.0f;
-	if (g_retainedReady) {
-		// Keep wide-guard tight at >=80 Hz Sim so behind-camera entities never overflow GTA's 1000-entity visible list!
-		g_wideNearShellR = (t > 0.05f) ? (12.0f + 30.0f * t) : 8.0f;
-		g_wideGuardSin   = 0.22f + 0.85f * t;
-		g_wideNearPad    = 4.0f  + 20.0f * t;
-		g_wideSectorRad  = (t >= 0.45f) ? 1 : 0;
-	} else {
-		// Passthrough / Virtual GPU: avoid 360-deg near shell & 3x3 sector bloat at >=80 Hz Sim (where 1 tick <= 8 deg).
-		g_wideNearShellR = (t > 0.05f) ? (15.0f + 30.0f * t) : 0.0f;
-		g_wideGuardSin   = 0.18f + 0.47f * t;
-		g_wideNearPad    = 4.0f  + 11.0f * t;
-		g_wideSectorRad  = (t >= 0.25f) ? 1 : 0;
-	}
-}
+ReplayFrustum    g_wide; // [SimThread] Updated once per sector scan.
 
 inline int32_t Rel32(const void *from, const void *to)
 {
@@ -256,17 +224,17 @@ inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float
 	                       (*reinterpret_cast<const uintptr_t *>(0x00C88158u) == 0x00C8815Cu);
 	const bool wideOn = (g_wideFrustumActive || g_wideRenderPhase) && !alphaFull &&
 	                    (*reinterpret_cast<const int32_t *>(kNoOfVisEnts) < 750);
-	if (wideOn && (g_wideNearShellR > 0.0f || g_wideGuardSin > 0.0f)) {
-		if (g_wideNearShellR > 0.0f) {
+	if (wideOn && (g_wide.nearShellR > 0.0f || g_wide.guardSin > 0.0f)) {
+		if (g_wide.nearShellR > 0.0f) {
 			alignas(16) float tv[4];
 			_mm_store_ps(tv, t);
-			const float shellR = g_wideNearShellR + radius;
+			const float shellR = g_wide.nearShellR + radius;
 			if (tv[0] * tv[0] + tv[1] * tv[1] + tv[2] * tv[2] <= shellR * shellR)
 				return true;
 		}
-		if (ty + radius < nearClip - g_wideNearPad)
+		if (ty + radius < nearClip - g_wide.nearPad)
 			return false;
-		effRadius = radius + g_wideGuardSin * (ty > 0.0f ? ty : 0.0f) + g_wideNearPad;
+		effRadius = g_wide.ExpandedRadius(radius, ty);
 	} else if (ty + radius < nearClip) {
 		return false;
 	}
@@ -465,14 +433,20 @@ void __cdecl HkScanSectorList(int sx, int sy)
 	const uint16_t scanCode = *reinterpret_cast<const uint16_t *>(kScanCode);
 	if (!g_inExtraSectorScan && scanCode != g_lastGuardScanCode) {
 		g_lastGuardScanCode = scanCode;
-		UpdateWideFrustumParams();
-		g_wideRenderPhase = (g_wideNearShellR > 0.0f || g_wideGuardSin > 0.0f);
-		if (g_wideSectorRad > 0 && fabsf(cam[0]) < 1e6f && fabsf(cam[1]) < 1e6f) {
+		if (g_cfg.decoupledTick && g_cfg.cameraInterp && SentinelLevel() >= DegradeLevel::kL4UniversalUltra) {
+			float sinH, cosH;
+			GetHeadingSinCos(sinH, cosH);
+			g_wide.Update(g_cfg.simHz, g_retainedReady, IsSubTickInterpActive(), sinH, cosH);
+		} else {
+			g_wide = {};
+		}
+		g_wideRenderPhase = (g_wide.nearShellR > 0.0f || g_wide.guardSin > 0.0f);
+		if (g_wide.sectorRad > 0 && fabsf(cam[0]) < 1e6f && fabsf(cam[1]) < 1e6f) {
 			g_inExtraSectorScan = true;
 			const int camSx = FastFloorToInt((cam[0] + 3000.0f) * 0.02f);
 			const int camSy = FastFloorToInt((cam[1] + 3000.0f) * 0.02f);
 			// Scan center-out by ring, stopping early before crowding out forward-frustum buildings from ms_aVisibleEntityPtrs[1000].
-			for (int ring = 0; ring <= g_wideSectorRad && *reinterpret_cast<const int32_t *>(kNoOfVisEnts) < 650; ++ring) {
+			for (int ring = 0; ring <= g_wide.sectorRad && *reinterpret_cast<const int32_t *>(kNoOfVisEnts) < 650; ++ring) {
 				for (int oy = -ring; oy <= ring && *reinterpret_cast<const int32_t *>(kNoOfVisEnts) < 650; ++oy) {
 					for (int ox = -ring; ox <= ring && *reinterpret_cast<const int32_t *>(kNoOfVisEnts) < 650; ++ox) {
 						if (ring > 0 && abs(ox) < ring && abs(oy) < ring) continue;
@@ -501,7 +475,7 @@ void __cdecl HkScanSectorList(int sx, int sy)
 	reinterpret_cast<SetupScanListsFn>(kFnSetupScanLists)(sx, sy);
 
 	const bool prevWide = g_wideFrustumActive;
-	g_wideFrustumActive = (g_wideNearShellR > 0.0f);
+	g_wideFrustumActive = (g_wide.nearShellR > 0.0f);
 	auto *const *scanLists = reinterpret_cast<PtrNode *const *const *>(kScanLists);
 	const auto *streamStates = reinterpret_cast<const uint8_t *>(g_streamLoadStateBase);
 	auto *const *miTable = reinterpret_cast<uint8_t *const *>(LiveModelInfoPtrs(g_modelInfoPtrsScan));
@@ -614,7 +588,7 @@ void __cdecl HkScanBigBuildingList(int sx, int sy)
 
 	const auto *cam = reinterpret_cast<const float *>(kCamPos);
 	const uint16_t scanCode = *reinterpret_cast<const uint16_t *>(kScanCode);
-	if (!g_inExtraLodScan && scanCode != g_lastGuardLodScanCode && g_wideSectorRad > 0) {
+	if (!g_inExtraLodScan && scanCode != g_lastGuardLodScanCode && g_wide.sectorRad > 0) {
 		g_lastGuardLodScanCode = scanCode;
 		g_inExtraLodScan = true;
 		const int camLx = FastFloorToInt((cam[0] + 3000.0f) * 0.005f);
@@ -649,7 +623,7 @@ void __cdecl HkScanBigBuildingList(int sx, int sy)
 	}
 
 	const bool prevWide = g_wideFrustumActive;
-	g_wideFrustumActive = (g_wideNearShellR > 0.0f);
+	g_wideFrustumActive = (g_wide.nearShellR > 0.0f);
 	while (node) {
 		PtrNode *next = node->next;
 		if (next) {
