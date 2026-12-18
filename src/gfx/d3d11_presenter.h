@@ -78,6 +78,8 @@ public:
 	void            SetUserWindowed(bool windowed) { m_userWindowed.store(windowed, std::memory_order_release); }
 	bool            IsUserWindowed() const { return m_userWindowed.load(std::memory_order_acquire); }
 	bool            IsExclusiveFullscreen() const { return m_isExclusiveFs.load(std::memory_order_acquire); }
+	// [MainThread] False when hybrid policy keeps Borderless Flip, so emulated fullscreen must switch the mode.
+	bool            FseOwnsDisplayMode() const;
 	bool            IsInMainSwapOp() const { return m_inMainSwapOp.load(std::memory_order_acquire); }
 	void            Drain();
 	uint32_t        NotifyActivated()   { const uint32_t seq = m_focusState.OnActivateApp(true); m_focusInvalidated.store(true, std::memory_order_release); return seq; }

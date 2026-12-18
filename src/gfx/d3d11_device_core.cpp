@@ -103,6 +103,12 @@ bool ProxyD3D11Device9::Initialize()
 
 	if (!m_presenter.Init(m_hwnd, swapW, swapH))
 		return false;
+	// The display topology is unknown before Init; a hybrid panel still needs its mode switched at startup.
+	if (g_cfg.exclusiveFullscreen && m_fullscreenEmulated && !m_presenter.FseOwnsDisplayMode() && (baseW != monW || baseH != monH)) {
+		ApplyWindowModeForPP(m_pp);
+		if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
+			m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom));
+	}
 	if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
 		return false;
 	m_swapChain9 = new D11SwapChain9(this);
@@ -986,7 +992,9 @@ void ProxyD3D11Device9::OnWindowRestored(uint32_t actSeq)
 {
 	if (!m_presenter.FocusState().ShouldExecuteDeferredRestore(actSeq))
 		return;
-	if (g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_presenter.IsUserWindowed()) {
+	// A mode switched by the emulated path was released on Alt+Tab and must be re-applied below.
+	const bool reapplyMode = m_displayModeChanged && !m_presenter.FseOwnsDisplayMode();
+	if (g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_presenter.IsUserWindowed() && !reapplyMode) {
 		if (m_hwnd && IsWindow(m_hwnd) && IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
 		m_presenter.NotifyRestored(); m_presenter.SyncExclusiveFullscreenMain(true);
 		if (!m_presenter.IsExclusiveFullscreen() && m_presenter.SwapWidth() >= 64u && m_presenter.SwapHeight() >= 64u &&

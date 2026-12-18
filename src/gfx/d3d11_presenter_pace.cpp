@@ -830,6 +830,12 @@ bool D3D11Presenter::RecreateSwapChainMain()
 	return ok;
 }
 
+bool D3D11Presenter::FseOwnsDisplayMode() const
+{
+	return ExclusiveFullscreenOwnsDisplayMode(g_cfg.exclusiveFullscreen && !g_cfg.borderless, m_crossAdapterDisplay,
+	                                          m_swapChainHasTearing, g_cfg.allowTearing);
+}
+
 void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit)
 {
 	if (!m_dev || !m_hwnd || GetCurrentThreadId() != m_hwndThreadId) return;

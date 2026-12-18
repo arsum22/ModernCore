@@ -387,6 +387,13 @@ inline FseModeAction EvaluateExclusiveFullscreenPolicy(const ExclusiveFullscreen
 	return FseModeAction::kEnterExclusiveFullscreen;
 }
 
+// DXGI switches the monitor mode only when real FSE will be entered. When the policy keeps Borderless
+// Flip, the emulated-fullscreen path must switch it, or a non-native window covers only a corner.
+inline bool ExclusiveFullscreenOwnsDisplayMode(bool cfgFse, bool crossAdapterDisplay, bool swapChainHasTearing, bool allowTearing)
+{
+	return cfgFse && !(crossAdapterDisplay && swapChainHasTearing && allowTearing);
+}
+
 inline float UpdateHybridPresentPaceDelayMs(float curDelayMs, float presMs)
 {
 	// Adaptive pre-Present sleep on Optimus/MSHybrid laptops: rises on real Present stalls (> 0.85 ms,
