@@ -3,6 +3,7 @@
 
 #include "../core/log.h"
 #include "../core/patch.h"
+#include "../core/visibility_lists.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -47,7 +48,12 @@ using DnUpdateFn      = void(__cdecl *)(void *atomic, int force);
 uintptr_t      g_miPtrsPre       = 0x00A9B0C8u;
 uint32_t       g_miCountPre      = 20000u;
 bool           g_unsignedIdPre   = false;
-uintptr_t      g_preArrs[4]      = { 0x00B748F8u, 0x00B75898u, 0x00B74830u, 0x00B745D8u };
+struct PreRenderList {
+	gta::VisibilityOperands ops{};
+	int32_t verified = 0;
+	bool reported = false;
+};
+PreRenderList g_preLists[4]{}; // [SimThread]
 InsertSortedFn g_fnInsertSorted  = nullptr;
 
 inline int32_t Rel32(const void *from, const void *to)
@@ -96,9 +102,31 @@ __forceinline void PreRenderEntityFiltered(uint8_t *ent, uint8_t *const *miPtrs,
 	reinterpret_cast<void(__fastcall *)(uint8_t *, void *)>(fn)(ent, nullptr);
 }
 
+const int32_t *ProbePreRenderList(int k)
+{
+	gta::VisibilityOperands ops{};
+	const auto *load = reinterpret_cast<const uint8_t *>(gta::kPreRenderListLoads[k]);
+	if (!gta::ReadVisibilityOperands(load, ops)) return nullptr;
+	auto &list = g_preLists[k];
+	if (ops.array != list.ops.array || ops.counter != list.ops.counter) {
+		if (!IsReadableRange(reinterpret_cast<const void *>(ops.counter), 4) ||
+		    !IsReadableRange(reinterpret_cast<const void *>(ops.array), 4)) return nullptr;
+		list = { ops, 0, false };
+	}
+	return reinterpret_cast<const int32_t *>(ops.counter);
+}
+
+bool CanProbePreRenderLists()
+{
+	for (int k = 0; k < 4; ++k) {
+		if (!IsReadableRange(reinterpret_cast<const void *>(gta::kPreRenderListLoads[k]), 17) ||
+		    !ProbePreRenderList(k)) return false;
+	}
+	return true;
+}
+
 void __cdecl FastPreRenderAll()
 {
-	static constexpr uintptr_t kCntAddrs[4] = { 0x00B76840u, 0x00B76844u, 0x00B76838u, 0x00B7683Cu };
 	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
 	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u) {
 		uintptr_t liveArr = 0; memcpy(&liveArr, pGet + 3, 4);
@@ -108,12 +136,32 @@ void __cdecl FastPreRenderAll()
 	const int32_t uvOff = *reinterpret_cast<const int32_t *>(0x00C9AB84u);
 
 	for (int k = 0; k < 4; ++k) {
-		const int32_t cnt = *reinterpret_cast<const int32_t *>(kCntAddrs[k]);
-		auto *const *arr  = reinterpret_cast<uint8_t *const *>(g_preArrs[k]);
-		for (int32_t i = 0; i < cnt; ++i) {
-			if (uint8_t *ent = arr[i])
-				PreRenderEntityFiltered(ent, miPtrs, uvOff);
+		auto &list = g_preLists[k];
+		const int32_t *counter = ProbePreRenderList(k);
+		if (!counter) {
+			if (!list.reported) LogWarn("PreRender: unreadable list %d", k);
+			list.reported = true;
+			continue;
 		}
+		const auto &ops = list.ops;
+		const int32_t count = *counter;
+		const int32_t bounded = gta::VisibilityCount(ops.array, count);
+		auto *const *arr = reinterpret_cast<uint8_t *const *>(ops.array);
+		if (bounded > list.verified) {
+			if (!IsReadableRange(arr, static_cast<size_t>(bounded) * sizeof(*arr))) {
+				if (!list.reported) LogWarn("PreRender: unreadable list %d (%d entries)", k, count);
+				list.reported = true;
+				continue;
+			}
+			list.verified = bounded;
+		}
+		if (bounded != count && !list.reported) {
+			LogWarn("PreRender: list %d count=%d available=%d", k, count, bounded);
+			list.reported = true;
+		}
+		gta::VisitVisibilityList(ops.array, arr, bounded, [&](uint8_t *ent) {
+			PreRenderEntityFiltered(ent, miPtrs, uvOff);
+		});
 	}
 
 	auto preRenderAlphaList = [&](uintptr_t headNextAddr, uintptr_t tailAddr) {
@@ -182,17 +230,11 @@ int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, voi
 
 	// 1. Full CRenderer::PreRender (0x553910) replacement covering all 4 arrays + both alpha lists.
 	static constexpr uint8_t kSigPreRnd[14]  = { 0xA1, 0x40, 0x68, 0xB7, 0x00, 0x53, 0x56, 0x33, 0xF6, 0x85, 0xC0, 0x57, 0x7E, 0x18 };
-	static constexpr uint8_t kSigArrOp[3]    = { 0x8B, 0x0C, 0xB5 };
 	static constexpr uint8_t kSigPreTail[6]  = { 0x8B, 0x35, 0x30, 0x81, 0xC8, 0x00 };
 	static constexpr uint8_t kSigPreEnd[10]  = { 0xE8, 0x4F, 0x0D, 0x17, 0x00, 0x5F, 0x5E, 0x5B, 0xE9, 0x97 };
 	if (SafeMatch(0x00553910u, kSigPreRnd, sizeof(kSigPreRnd)) &&
 	    SafeMatch(0x00553999u, kSigPreTail, sizeof(kSigPreTail)) &&
-	    SafeMatch(0x005539FCu, kSigPreEnd, sizeof(kSigPreEnd)) &&
-	    SafeMatch(0x00553920u, kSigArrOp, 3) && SafeMatch(0x00553941u, kSigArrOp, 3) &&
-	    SafeMatch(0x00553962u, kSigArrOp, 3) && SafeMatch(0x00553983u, kSigArrOp, 3)) {
-		static constexpr uintptr_t kArrOps[4] = { 0x00553923u, 0x00553944u, 0x00553965u, 0x00553986u };
-		for (int k = 0; k < 4; ++k)
-			memcpy(&g_preArrs[k], reinterpret_cast<const void *>(kArrOps[k]), 4);
+	    SafeMatch(0x005539FCu, kSigPreEnd, sizeof(kSigPreEnd)) && CanProbePreRenderLists()) {
 		uint8_t jmp[5] = { 0xE9u, 0, 0, 0, 0 };
 		const int32_t rel = Rel32(reinterpret_cast<const void *>(0x00553910u), reinterpret_cast<const void *>(&FastPreRenderAll));
 		memcpy(jmp + 1, &rel, 4);
