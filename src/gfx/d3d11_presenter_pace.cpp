@@ -98,7 +98,6 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 		if (!haveNow) QueryPerformanceCounter(&now);
 		if (now.QuadPart > t0.QuadPart) {
 			const int64_t dq = now.QuadPart - t0.QuadPart;
-			m_localWaitQpcSum += dq;
 			m_framePaceWaitQpc += dq;
 		}
 	};
@@ -254,9 +253,6 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 		m_replayCount.fetch_add(m_localReplayBatch, std::memory_order_relaxed);
 		m_localReplayBatch = 0u;
 		m_emaRepExecMs.store(m_localEmaRepMs, std::memory_order_relaxed);
-		const float avgWait = static_cast<float>(static_cast<double>(m_localWaitQpcSum) * m_qpcToMs / 64.0);
-		m_avgWaitMs.store(avgWait, std::memory_order_relaxed);
-		m_localWaitQpcSum = 0LL;
 		if (m_localWsdBatch > 0u) {
 			m_wsdCount.fetch_add(m_localWsdBatch, std::memory_order_relaxed);
 			m_localWsdBatch = 0u;
@@ -471,6 +467,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		}
 	}
 	const float framePaceMs = static_cast<float>(static_cast<double>(m_framePaceWaitQpc) * m_qpcToMs);
+	m_localWaitQpcSum += m_framePaceWaitQpc;
 	m_framePaceWaitQpc = 0LL;
 	m_localEmaPaceWaitMs = (m_localEmaPaceWaitMs <= 0.0f) ? framePaceMs : (m_localEmaPaceWaitMs * 0.9f + framePaceMs * 0.1f);
 	m_lastPresentQpc = nowQpc;
@@ -484,6 +481,10 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		const float fps = static_cast<float>(static_cast<double>(m_fpsFrames) * static_cast<double>(m_qpcFreq) /
 		                                     static_cast<double>(elapsed));
 		m_measuredRenderFps.store(fps, std::memory_order_relaxed);
+		// Sim and Replay both wait on the fence. A window can contain zero Replay frames.
+		m_avgWaitMs.store(GpuPaceDepthPolicy::AverageWaitMs(m_localWaitQpcSum, m_qpcToMs, m_fpsFrames),
+		                  std::memory_order_relaxed);
+		m_localWaitQpcSum = 0LL;
 		if (m_localPresentBatch > 0u) {
 			m_presentCount.fetch_add(m_localPresentBatch, std::memory_order_relaxed);
 			m_localPresentBatch = 0u;

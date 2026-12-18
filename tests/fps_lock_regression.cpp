@@ -59,6 +59,20 @@ void TestGpuWaitAcrossReplayAndSim()
 	Check(remaining(false, 0.75f, 3, 80000) == 350000, "Three-buffer pacing unchanged");
 }
 
+void TestPaceWaitAverage()
+{
+	using Policy = mc::gfx::GpuPaceDepthPolicy;
+	constexpr double qpcToMs = 1000.0 / 10000000.0;
+	// #83306: 1294 Sim + 68 Replay frames. The wait accumulator includes both kinds.
+	Check(Policy::AverageWaitMs(1362LL * 150000, qpcToMs, 1362u) == 15.0f,
+	      "Sparse Replay inflated the reported wait per frame");
+	Check(Policy::AverageWaitMs(30LL * 125000, qpcToMs, 30u) == 12.5f,
+	      "A Sim-only window must publish its own wait");
+	Check(Policy::AverageWaitMs(62500, qpcToMs, 2u) == 3.125f,
+	      "A frame without a fence stall must count in the average");
+	Check(Policy::AverageWaitMs(0, qpcToMs, 64u) == 0.0f, "A clean window must clear the previous value");
+}
+
 void TestSparseReplayGpuPace()
 {
 	using Policy = mc::gfx::GpuPaceDepthPolicy;
@@ -299,6 +313,7 @@ int main()
 {
 	TestReadbackDoesNotThrottle();
 	TestGpuWaitAcrossReplayAndSim();
+	TestPaceWaitAverage();
 	TestSparseReplayGpuPace();
 	TestGpuBoundNoReplayCpuBoundVsGpuBound();
 	TestCefGpuPaceDepthNo1InFlightTrap();

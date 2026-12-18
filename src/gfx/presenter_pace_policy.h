@@ -70,6 +70,11 @@ struct GpuBoundNoReplayState {
 struct GpuPaceDepthPolicy {
 	static constexpr uint32_t kReplaySampleInterval = 128u;
 
+	static float AverageWaitMs(int64_t totalQpc, double qpcToMs, uint32_t frameCount)
+	{
+		return frameCount ? static_cast<float>(static_cast<double>(totalQpc) * qpcToMs / static_cast<double>(frameCount)) : 0.0f;
+	}
+
 	static uint32_t ReplayReadSlot(uint32_t writer, const bool (&pending)[2])
 	{
 		// When both slots are pending the writer points at the oldest query.
