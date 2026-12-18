@@ -58,15 +58,6 @@ const char *GetCurrentBuildStamp()
 	return g_buildStamp;
 }
 
-uint32_t QueryFreeVaMB()
-{
-	MEMORYSTATUSEX ms{};
-	ms.dwLength = sizeof(ms);
-	if (!GlobalMemoryStatusEx(&ms))
-		return 0;
-	return static_cast<uint32_t>(ms.ullAvailVirtual / (1024ull * 1024ull));
-}
-
 bool FileExistsInExeDir(const char *name)
 {
 	char path[MAX_PATH] = {};
@@ -101,6 +92,15 @@ void WriteStateFile(bool bootInProgress)
 
 } // namespace
 
+uint32_t SentinelQueryFreeVaMB()
+{
+	MEMORYSTATUSEX ms{};
+	ms.dwLength = sizeof(ms);
+	if (!GlobalMemoryStatusEx(&ms))
+		return 0;
+	return static_cast<uint32_t>(ms.ullAvailVirtual / (1024ull * 1024ull));
+}
+
 void SentinelBootBegin()
 {
 	g_bootStartMs = GetTickCount();
@@ -123,7 +123,7 @@ void SentinelBootBegin()
 	g_env.hasSAMPFUNCS  = GetModuleHandleA("SAMPFUNCS.asi") != nullptr || FileExistsInExeDir("SAMPFUNCS.asi");
 	g_env.hasMoonLoader = GetModuleHandleA("MoonLoader.asi") != nullptr || FileExistsInExeDir("MoonLoader.asi");
 	g_env.hasOBS        = GetModuleHandleA("graphics-hook32.dll") != nullptr;
-	g_env.initFreeVaMB  = QueryFreeVaMB();
+	g_env.initFreeVaMB  = SentinelQueryFreeVaMB();
 
 	// M1-M4 unlock L4 (Universal D3D11.1 + Retained 2-Phase Hi-Z + Skinned/Im3D + Decoupled 1000Hz) on 1.0 US.
 	uint32_t target = g_env.isGta10US
@@ -288,9 +288,9 @@ void SentinelOnTdr()
 		SentinelStepDown("2 TDRs within 60s");
 }
 
-bool SentinelCheckVaPressure(uint32_t &outFreeVaMB)
+bool SentinelTakeVaTrimRequest(uint32_t &outFreeVaMB)
 {
-	outFreeVaMB = QueryFreeVaMB();
+	outFreeVaMB = SentinelQueryFreeVaMB();
 	if (outFreeVaMB == 0u || outFreeVaMB >= kLowVaSoftThresholdMB)
 		return false;
 	const DWORD now = GetTickCount();

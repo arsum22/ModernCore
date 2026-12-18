@@ -716,7 +716,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	bool wantTrimPools = false;
 	if ((nextFrameId & 0x7Fu) == 0u) {
 		uint32_t freeVa = 0;
-		if (SentinelCheckVaPressure(freeVa)) {
+		if (SentinelTakeVaTrimRequest(freeVa)) {
 			RecordLifecycle(LifecycleEvent::VaTrim, freeVa, 0);
 			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools", freeVa);
 			RawByteBufTrim();

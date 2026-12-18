@@ -172,8 +172,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	if (g_activeDev && (g_lastTelMs == 0 || (now - g_lastTelMs) >= 1000u)) {
 		g_lastTelMs = now;
 		const auto ds = g_activeDev->LastFrameDrawStats();
-		uint32_t freeVaMB = 0;
-		mc::SentinelCheckVaPressure(freeVaMB);
+		const uint32_t freeVaMB = mc::SentinelQueryFreeVaMB();
 		mc::TelemetrySetDrawsAndVa(ds.rigid, ds.skinned, ds.im3d, ds.passthrough, ds.worldText,
 		                           static_cast<uint32_t>(mc::SentinelLevel()), freeVaMB);
 	}
@@ -192,8 +191,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		s_maxSimGapMs = 0.0f;
 		const uint32_t rawPkts  = mc::input::RawInputThread::Instance().TakePacketCount();
 		const auto ds = g_activeDev->LastFrameDrawStats();
-		uint32_t freeVaMB = 0;
-		mc::SentinelCheckVaPressure(freeVaMB);
+		const uint32_t freeVaMB = mc::SentinelQueryFreeVaMB();
 		const auto &dg = mc::Diag();
 		float simExMs = 0.0f, repExMs = 0.0f, presMs = 0.0f;
 		g_activeDev->GetRenderTimingMs(simExMs, repExMs, presMs);
