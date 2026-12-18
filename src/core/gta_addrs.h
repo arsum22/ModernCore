@@ -143,4 +143,126 @@ constexpr uintptr_t kHudDraw                   = 0x0058FAE0u;
 constexpr uintptr_t kRadarTransformToScreen    = 0x00583480u;
 constexpr uintptr_t kMenuDrawRadarOrMap        = 0x00BA67A1u;
 
+// CPU sample labels require the 1.0 US executable layout, not just a familiar filename.
+constexpr uint32_t kProfileImageBase = 0x00400000u;
+
+constexpr bool IsProfileLayout(uintptr_t base, uint32_t size, uint32_t stamp)
+{
+	return base == kProfileImageBase && size == 0x01177000u &&
+	       (stamp == 0x427101CAu || stamp == 0x437101CAu);
+}
+
+struct ProfileRange {
+	uint32_t begin;
+	uint32_t end;
+	uint32_t entry;
+	const char *name;
+};
+
+// Reachable instruction ranges shared by the four checked builds. Exclude padding, data and jump targets outside the function.
+inline constexpr ProfileRange kProfileRanges[] = {
+	{ 0x004087E0u, 0x004087F9u, 0x004087E0u, "CStreaming::RequestModel" },
+	{ 0x0040E170u, 0x0040E391u, 0x0040E170u, "CStreaming::ProcessLoadingChannel" },
+	{ 0x0040E670u, 0x0040E951u, 0x0040E670u, "CStreaming::Update" },
+	{ 0x00410860u, 0x00410865u, 0x00410860u, "CColStore::LoadCollision" },
+	{ 0x00413070u, 0x00413075u, 0x00413070u, "CCollision::TestLineBox" },
+	{ 0x004165B0u, 0x004165B6u, 0x004165B0u, "CCollision::TestSphereTriangle" },
+	{ 0x004185C0u, 0x004185C5u, 0x004185C0u, "CCollision::ProcessColModels" },
+	{ 0x004A92A0u, 0x004A933Au, 0x004A92A0u, "FxManager_c::Render" },
+	{ 0x004A98E0u, 0x004A99A5u, 0x004A98E0u, "FxManager_c::Init" },
+	{ 0x004A9A80u, 0x004A9AE0u, 0x004A9A80u, "FxManager_c::Update" },
+	{ 0x004D34F0u, 0x004D3774u, 0x004D34F0u, "RpAnimBlendClumpUpdateAnimations" },
+	{ 0x004D41C0u, 0x004D4299u, 0x004D41C0u, "CAnimManager::UncompressAnimation" },
+	{ 0x004D5620u, 0x004D56E1u, 0x004D5620u, "CAnimManager::LoadAnimFiles" },
+	{ 0x00507750u, 0x00507759u, 0x00507750u, "CAudioEngine::Service" },
+	{ 0x005078A0u, 0x005078ECu, 0x005078A0u, "CAudioEngine::ServiceLoadingTune" },
+	{ 0x00534310u, 0x005343EEu, 0x00534310u, "CEntity::Render" },
+	{ 0x00535FA0u, 0x00536982u, 0x00535FA0u, "CEntity::PreRender" },
+	{ 0x00536B8Bu, 0x00536BB5u, 0x00535FA0u, "CEntity::PreRender" },
+	{ 0x0053BEE0u, 0x0053C23Fu, 0x0053BEE0u, "CGame::Process" },
+	{ 0x0053DF40u, 0x0053E15Eu, 0x0053DF40u, "RenderScene" },
+	{ 0x0053E170u, 0x0053E22Cu, 0x0053E170u, "RenderEffects" },
+	{ 0x0053E230u, 0x0053E530u, 0x0053E230u, "Render2dStuff" },
+	{ 0x0053E920u, 0x0053EC0Du, 0x0053E920u, "Idle" },
+	{ 0x005531E0u, 0x00553218u, 0x005531E0u, "CRenderer::RenderFadingInEntities" },
+	{ 0x005534B0u, 0x005534C0u, 0x005534B0u, "CRenderer::AddEntityToRenderList" },
+	{ 0x00553540u, 0x005535CBu, 0x00553540u, "CRenderer::SetupScanLists" },
+	{ 0x00553910u, 0x005539DDu, 0x00553910u, "CRenderer::PreRender" },
+	{ 0x005539E0u, 0x00553A09u, 0x00553910u, "CRenderer::PreRender" },
+	{ 0x00553A10u, 0x00553AA0u, 0x00553A10u, "CRenderer::RenderRoads" },
+	{ 0x00553AA0u, 0x00553AF8u, 0x00553AA0u, "CRenderer::RenderEverythingBarRoads" },
+	{ 0x00553B00u, 0x00553CF8u, 0x00553AA0u, "CRenderer::RenderEverythingBarRoads" },
+	{ 0x00553F60u, 0x0055422Au, 0x00553F60u, "CRenderer::SetupMapEntityVisibility" },
+	{ 0x00554230u, 0x0055464Fu, 0x00554230u, "CRenderer::SetupEntityVisibility" },
+	{ 0x00554650u, 0x0055483Fu, 0x00554650u, "CRenderer::SetupBigBuildingVisibility" },
+	{ 0x00554840u, 0x0055494Fu, 0x00554840u, "CRenderer::ScanSectorList" },
+	{ 0x00554AD5u, 0x00554AFFu, 0x00554840u, "CRenderer::ScanSectorList" },
+	{ 0x00554B10u, 0x00554C53u, 0x00554B10u, "CRenderer::ScanBigBuildingList" },
+	{ 0x00554FE0u, 0x00555677u, 0x00554FE0u, "CRenderer::ScanWorld" },
+	{ 0x005556E0u, 0x005558F1u, 0x005556E0u, "CRenderer::ConstructRenderList" },
+	{ 0x00561760u, 0x00561796u, 0x00561760u, "CTimeCycle::Update" },
+	{ 0x00563430u, 0x00563465u, 0x00563430u, "CWorld::ProcessPedsAfterPreRender" },
+	{ 0x005684A0u, 0x005684DAu, 0x005684A0u, "CWorld::Process" },
+	{ 0x005684E0u, 0x005687BDu, 0x005684A0u, "CWorld::Process" },
+	{ 0x005687C0u, 0x00568ACAu, 0x005684A0u, "CWorld::Process" },
+	{ 0x00569660u, 0x00569694u, 0x00569660u, "CWorld::FindGroundZForCoord" },
+	{ 0x0056BA00u, 0x0056C145u, 0x0056BA00u, "CWorld::ProcessLineOfSight" },
+	{ 0x0056C150u, 0x0056C5ADu, 0x0056BA00u, "CWorld::ProcessLineOfSight" },
+	{ 0x0056C5B0u, 0x0056C775u, 0x0056BA00u, "CWorld::ProcessLineOfSight" },
+	{ 0x0056C780u, 0x0056C848u, 0x0056BA00u, "CWorld::ProcessLineOfSight" },
+	{ 0x0056C850u, 0x0056C919u, 0x0056BA00u, "CWorld::ProcessLineOfSight" },
+	{ 0x0056C920u, 0x0056CDD7u, 0x0056BA00u, "CWorld::ProcessLineOfSight" },
+	{ 0x00586B00u, 0x00586D57u, 0x00586B00u, "CRadar::DrawMap" },
+	{ 0x0058D490u, 0x0058D576u, 0x0058D490u, "CHud::DrawAfterFade" },
+	{ 0x0058FAE0u, 0x0058FD14u, 0x0058FAE0u, "CHud::Draw" },
+	{ 0x005E7680u, 0x005E7976u, 0x005E7680u, "CPed::Render" },
+	{ 0x005E8A20u, 0x005E8A2Fu, 0x005E8A20u, "CPed::PreRender" },
+	{ 0x005E8CD0u, 0x005E9531u, 0x005E8CD0u, "CPed::ProcessControl" },
+	{ 0x006B1880u, 0x006B22BDu, 0x006B1880u, "CAutomobile::ProcessControl" },
+	{ 0x006B22C0u, 0x006B3780u, 0x006B1880u, "CAutomobile::ProcessControl" },
+	{ 0x006D0E60u, 0x006D0E8Eu, 0x006D0E60u, "CVehicle::Render" },
+	{ 0x006D6480u, 0x006D64ECu, 0x006D6480u, "CVehicle::PreRender" },
+	{ 0x006EF650u, 0x006EF673u, 0x006EF650u, "CWaterLevel::RenderWater" },
+	{ 0x006F00C3u, 0x006F00CBu, 0x006EF650u, "CWaterLevel::RenderWater" },
+	{ 0x00708300u, 0x00708368u, 0x00708300u, "CShadows::RenderStaticShadows" },
+	{ 0x00708370u, 0x007085D9u, 0x00708300u, "CShadows::RenderStaticShadows" },
+	{ 0x007085E0u, 0x007086A1u, 0x00708300u, "CShadows::RenderStaticShadows" },
+	{ 0x0070A960u, 0x0070AA5Du, 0x0070A960u, "CShadows::RenderStoredShadows" },
+	{ 0x0070AA60u, 0x0070AC57u, 0x0070A960u, "CShadows::RenderStoredShadows" },
+	{ 0x0070AC60u, 0x0070AFA7u, 0x0070A960u, "CShadows::RenderStoredShadows" },
+	{ 0x0070AFB0u, 0x0070B728u, 0x0070A960u, "CShadows::RenderStoredShadows" },
+	{ 0x0070BA00u, 0x0070BA05u, 0x0070BA00u, "CShadows::StoreStaticShadow" },
+	{ 0x00713950u, 0x00714641u, 0x00713950u, "CClouds::Render" },
+	{ 0x00719800u, 0x00719833u, 0x00719800u, "CFont::InitPerFrame" },
+	{ 0x00719840u, 0x00719B3Fu, 0x00719840u, "CFont::RenderFontBuffer" },
+	{ 0x00732260u, 0x00732282u, 0x00732260u, "CVisibilityPlugins::GetModelInfo" },
+	{ 0x00732820u, 0x0073284Au, 0x00732820u, "CVisibilityPlugins::RenderVehicleReallyLowDetailCB_BigVehicle" },
+	{ 0x00732B40u, 0x00732C73u, 0x00732B40u, "CVisibilityPlugins::RenderEntity" },
+	{ 0x007335B0u, 0x00733630u, 0x007335B0u, "CVisibilityPlugins::RenderPedCB" },
+	{ 0x00733E90u, 0x00733EBAu, 0x00733E90u, "CVisibilityPlugins::RenderAlphaAtomics" },
+	{ 0x00733F10u, 0x00733F3Eu, 0x00733F10u, "CVisibilityPlugins::RenderFadingEntities" },
+};
+
+struct ProfileLocation {
+	const ProfileRange *range;
+	uint32_t bucketVa;
+};
+
+constexpr ProfileLocation LocateSample(uint32_t va)
+{
+	uint32_t lo = 0, hi = sizeof(kProfileRanges) / sizeof(kProfileRanges[0]);
+	while (lo < hi) {
+		const uint32_t mid = lo + (hi - lo) / 2u;
+		if (kProfileRanges[mid].begin <= va) lo = mid + 1u;
+		else hi = mid;
+	}
+	const uint32_t bucket = va & ~0x3fu;
+	if (lo == 0u) return {nullptr, bucket};
+	const auto &r = kProfileRanges[lo - 1u];
+	const bool inside = va < r.end;
+	// A 64-byte bucket can contain two functions or a gap. Never borrow the first sample's label across a boundary.
+	const uint32_t boundary = inside ? r.begin : r.end;
+	return {inside ? &r : nullptr, boundary > bucket ? boundary : bucket};
+}
+
 } // namespace mc::gta

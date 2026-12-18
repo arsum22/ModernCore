@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_cpu_profiler.h"
 #include "debug_session.h"
+#include "gta_addrs.h"
+#include "patch.h"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -27,7 +29,9 @@ struct ModuleSpan {
 	uintptr_t execLo   = 0;
 	uintptr_t execHi   = 0;
 	uint32_t  size     = 0;
+	uint32_t  stamp    = 0;
 	bool      isSystem = false;
+	bool      gtaLayout = false;
 	char      name[64]{};
 };
 
@@ -42,68 +46,6 @@ struct ThreadSnap {
 	uint64_t  kern100  = 0;
 	uint64_t  user100  = 0;
 	uintptr_t startAdr = 0;
-};
-
-struct GtaSym {
-	uint32_t    va;
-	const char *name;
-};
-
-// Sorted GTA:SA 1.0 US (gta_sa.exe / amazing.exe) key CPU hotspot addresses.
-static const GtaSym kGtaSyms[] = {
-	{ 0x004057F0u, "CStreaming::Update" },
-	{ 0x0040E170u, "CStreaming::RequestModel" },
-	{ 0x00414170u, "CCollision::ProcessColModels" },
-	{ 0x00418580u, "CCollision::TestLineBox" },
-	{ 0x00419B00u, "CCollision::TestSphereTriangle" },
-	{ 0x004A98E0u, "FxManager_c::Update" },
-	{ 0x004A9B80u, "FxManager_c::Render" },
-	{ 0x004D3AA0u, "CAnimManager::Update" },
-	{ 0x004D41C0u, "RpAnimBlendClumpUpdateAnimations" },
-	{ 0x004E3140u, "CColStore::LoadCollision" },
-	{ 0x005078A0u, "CAudioEngine::Service" },
-	{ 0x00534310u, "CEntity::Render" },
-	{ 0x00535FA0u, "CEntity::PreRender" },
-	{ 0x0053B300u, "CGame::Process" },
-	{ 0x0053BE30u, "RenderEffects" },
-	{ 0x0053DF40u, "RenderScene" },
-	{ 0x0053E230u, "Render2dStuff" },
-	{ 0x0053E920u, "Idle" },
-	{ 0x005534B0u, "CRenderer::RenderRoads" },
-	{ 0x00553540u, "CRenderer::RenderEverythingBarRoads" },
-	{ 0x00553600u, "CRenderer::RenderFadingInEntities" },
-	{ 0x00553910u, "CRenderer::PreRender" },
-	{ 0x00553F60u, "CRenderer::ScanSectorList" },
-	{ 0x00554650u, "CRenderer::ScanBigBuildingList" },
-	{ 0x00554FE0u, "CRenderer::ScanWorld" },
-	{ 0x00563430u, "CWorld::Process" },
-	{ 0x00569660u, "CWorld::ProcessLineOfSight" },
-	{ 0x0058D490u, "CHud::Draw" },
-	{ 0x0058FBB0u, "CRadar::DrawMap" },
-	{ 0x005B2E60u, "CTimeCycle::Update" },
-	{ 0x005D6850u, "CDarkel/BuildingDnVertCol" },
-	{ 0x005E88E0u, "CPed::PreRender" },
-	{ 0x005E8C30u, "CPed::Render" },
-	{ 0x005E8FF0u, "CPed::ProcessControl" },
-	{ 0x006AB980u, "CAutomobile::ProcessControl" },
-	{ 0x006B18B0u, "CAutomobile::PreRender" },
-	{ 0x006D6480u, "CVehicle::Render" },
-	{ 0x006E8600u, "CWaterLevel::RenderWater" },
-	{ 0x00706F30u, "CShadows::RenderStaticShadows" },
-	{ 0x00707390u, "CShadows::RenderStoredShadows" },
-	{ 0x00707930u, "CShadows::StoreStaticShadow" },
-	{ 0x00719800u, "CFont::RenderFontBuffer" },
-	{ 0x0071A700u, "CClouds::Render" },
-	{ 0x00728350u, "CSprite2d::Draw" },
-	{ 0x00732260u, "CVisibilityPlugins::RenderEntity" },
-	{ 0x00732820u, "CVisibilityPlugins::RenderPedCB" },
-	{ 0x00733F10u, "CVisibilityPlugins::RenderAlphaAtomics" },
-	{ 0x00749B70u, "RpClumpRender" },
-	{ 0x00756DF0u, "RpWorldRender" },
-	{ 0x007F09B0u, "RwFrameUpdateObjects" },
-	{ 0x007F20B0u, "RwMatrixMultiply" },
-	{ 0x007F87B0u, "RwD3D9RenderStateFlush" },
-	{ 0x007FA300u, "RwD3D9DrawIndexedPrim" },
 };
 
 HANDLE                   g_profThread   = nullptr;
@@ -146,6 +88,9 @@ std::vector<ModuleSpan> SnapshotModules()
 				if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew >= 0 && static_cast<uint32_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS) <= ms.size) {
 					const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(b + dos->e_lfanew);
 					if (nt->Signature == IMAGE_NT_SIGNATURE) {
+						ms.stamp = nt->FileHeader.TimeDateStamp;
+						ms.gtaLayout = gta::IsProfileLayout(ms.base, ms.size, ms.stamp) &&
+						               me.hModule == GetModuleHandleA(nullptr) && IsGta10US();
 						const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
 						for (WORD si = 0; si < nt->FileHeader.NumberOfSections; ++si) {
 							if ((sec[si].Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
@@ -221,25 +166,15 @@ std::vector<ThreadSnap> SnapshotThreads()
 	return out;
 }
 
-bool IsGtaMainExe(const char *modName) noexcept
-{
-	return _stricmp(modName, "gta_sa.exe") == 0 || _stricmp(modName, "amazing.exe") == 0;
-}
-
 void ResolveSymbolName(const ModuleSpan &m, uint32_t rva, char *buf, size_t bufSz)
 {
 	buf[0] = '\0';
-	if (IsGtaMainExe(m.name)) {
-		const uint32_t va = 0x00400000u + rva;
-		const GtaSym *best = nullptr;
-		for (const auto &s : kGtaSyms) {
-			if (s.va <= va) best = &s;
-			else break;
-		}
-		if (best && (va - best->va) < 0x1800u) {
-			_snprintf_s(buf, bufSz, _TRUNCATE, "%s+0x%X", best->name, va - best->va);
-			return;
-		}
+	if (rva >= m.size) return;
+	if (m.gtaLayout) {
+		const uint32_t va = gta::kProfileImageBase + rva;
+		if (const auto *r = gta::LocateSample(va).range)
+			_snprintf_s(buf, bufSz, _TRUNCATE, "%s+0x%X", r->name, va - r->entry);
+		return;
 	}
 	// Pure in-memory PE Export Table lookup (SEH-protected against wiped headers / unloaded modules).
 	__try {
@@ -510,7 +445,10 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs)
 		auto makeBucketKey = [&](uintptr_t ip, const ModuleSpan *&outMod) -> uint64_t {
 			outMod = FindMod(modsRef, ip);
 			if (!outMod) return (ip & ~0x3Full);
-			const uint32_t rvaB = static_cast<uint32_t>(ip - outMod->base) & ~0x3Fu;
+			const uint32_t rva = static_cast<uint32_t>(ip - outMod->base);
+			const uint32_t rvaB = outMod->gtaLayout
+				? gta::LocateSample(gta::kProfileImageBase + rva).bucketVa - gta::kProfileImageBase
+				: rva & ~0x3Fu;
 			return (static_cast<uint64_t>(outMod->base) << 32u) | rvaB;
 		};
 
@@ -681,8 +619,8 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs)
 		uint32_t col = 0;
 		for (const auto &m : modsRef) {
 			if (m.isSystem) continue;
-			_snprintf_s(line, sizeof(line), _TRUNCATE, "  %-28s base=0x%08X size=%uKB",
-			            m.name, static_cast<uint32_t>(m.base), m.size >> 10u);
+			_snprintf_s(line, sizeof(line), _TRUNCATE, "  %-28s base=0x%08X size=%uKB PE=%08X_%08X%s",
+			            m.name, static_cast<uint32_t>(m.base), m.size >> 10u, m.stamp, m.size, m.gtaLayout ? " gta10us" : "");
 			out += line;
 			if ((++col & 1u) == 0u) out += "\n";
 			else                    out += " |";
