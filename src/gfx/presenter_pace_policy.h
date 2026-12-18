@@ -16,6 +16,37 @@ inline PresentWork ClassifyPresentWork(bool minimized, bool hasColor)
 	return minimized ? PresentWork::Minimized : PresentWork::Visible;
 }
 
+struct PresentSchedule {
+	int64_t nextQpc = 0;
+	int64_t lastEvalQpc = 0;
+	uint32_t capFps = 0;
+
+	int64_t ClampEvalQpc(int64_t candidate, int64_t freq) const
+	{
+		// A shorter camera lead must not rewind time across consecutive frames.
+		if (lastEvalQpc > 0 && candidate < lastEvalQpc && lastEvalQpc - candidate < freq / 20LL)
+			return lastEvalQpc;
+		return candidate;
+	}
+
+	bool SetCap(uint32_t cap)
+	{
+		if (capFps == cap) return false;
+		capFps = cap;
+		nextQpc = 0;
+		return true;
+	}
+
+	bool TryAdvance(int64_t now, int64_t period)
+	{
+		if (nextQpc > now) return false;
+		if (nextQpc == 0) nextQpc = now;
+		nextQpc += period;
+		if (now - nextQpc > period) nextQpc = now + period;
+		return true;
+	}
+};
+
 struct GpuBoundNoReplayState {
 	uint32_t noReplaySimStreak = 0u;
 	uint32_t gpuRecoverStreak  = 0u;

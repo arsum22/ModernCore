@@ -165,9 +165,12 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	}
 
 	const uint32_t cap = GetMaxFps();
+	// A cancelled Replay must not consume the slot or advance the camera clock.
+	PresentSchedule replaySchedule = m_presentSchedule;
+	replaySchedule.SetCap(cap);
 	if (cap > 0u) {
 		m_presPaceDelayMs = 0.0f;
-		if (!WaitForPresentSlot(cap, true)) {
+		if (!WaitForPresentSlot(replaySchedule, true)) {
 			DebugSessionRecordReplaySkip(1u);
 			return false;
 		}
@@ -208,20 +211,18 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	const int64_t repLeadQpc = (repEmaMs > 0.02f)
 		? static_cast<int64_t>(static_cast<double>((std::min)(repEmaMs, 4.0f)) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
 
-	int64_t repEvalQpc = now.QuadPart + repLeadQpc;
-	if (m_lastEvalQpc > 0 && repEvalQpc < m_lastEvalQpc && (m_lastEvalQpc - repEvalQpc) < (m_qpcFreq / 20LL))
-		repEvalQpc = m_lastEvalQpc;
-	m_lastEvalQpc = repEvalQpc;
+	replaySchedule.lastEvalQpc = replaySchedule.ClampEvalQpc(now.QuadPart + repLeadQpc, m_qpcFreq);
 
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
 	const bool hasLive = g_cfg.cameraInterp && m_liveViewFn &&
-	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, repEvalQpc, m_replayFrameId);
+	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, replaySchedule.lastEvalQpc, m_replayFrameId);
 	if (!hasLive) {
 		DebugSessionRecordReplaySkip(4u);
 		if (sleepIfIdle) WaitForSingleObject(m_evWake, 8);
 		return false;
 	}
+	m_presentSchedule = replaySchedule;
 	DebugSessionRecordReplaySkip(6u);
 	const bool doRepDiag = (++m_repDiagTick % GpuPaceDepthPolicy::kReplaySampleInterval) == 0u;
 	bool doRepTs = false;
@@ -431,7 +432,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		if (IsDebugSessionActive()) {
 			const float gMs = fromReplay ? m_repGpuMs.load(std::memory_order_relaxed) : m_lastGpuMs;
 			DebugSessionRecordRenderFrame(fromReplay, dtMs, frameExecMs, presMs, gMs, false, m_lastCmdBytes);
-			DebugDeepRecordPresent({ !fromReplay, m_lastEvalQpc, nowQpc, frameExecMs, presMs, gMs });
+			DebugDeepRecordPresent({ !fromReplay, m_presentSchedule.lastEvalQpc, nowQpc, frameExecMs, presMs, gMs });
 		}
 		if (!fromReplay || dtMs >= 4.0f || windowElapsed) {
 			const auto &dg = Diag();
@@ -552,29 +553,17 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 	}
 }
 
-bool D3D11Presenter::WaitForPresentSlot(uint32_t cap, bool yieldOnWake)
+bool D3D11Presenter::WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake)
 {
-	if (cap == 0u)
-		return true;
-	if (cap != m_lastCapFps) {
-		m_lastCapFps     = cap;
-		m_nextPresentQpc = 0;
-	}
-	const int64_t minPeriod  = m_qpcFreq / static_cast<int64_t>(cap);
+	if (schedule.capFps == 0u) return true;
+	const int64_t minPeriod  = m_qpcFreq / static_cast<int64_t>(schedule.capFps);
 	const int64_t spinMargin = m_qpcFreq / 2000LL; // 0.5 ms spin tail for microsecond pacing
 
 	for (;;) {
 		LARGE_INTEGER now{};
 		QueryPerformanceCounter(&now);
-		if (m_nextPresentQpc == 0)
-			m_nextPresentQpc = now.QuadPart;
-		const int64_t rem = m_nextPresentQpc - now.QuadPart;
-		if (rem <= 0) {
-			m_nextPresentQpc += minPeriod;
-			if (now.QuadPart - m_nextPresentQpc > minPeriod)
-				m_nextPresentQpc = now.QuadPart + minPeriod;
-			return true;
-		}
+		if (schedule.TryAdvance(now.QuadPart, minPeriod)) return true;
+		const int64_t rem = schedule.nextQpc - now.QuadPart;
 		if (rem > spinMargin && m_paceTimer) {
 			const int64_t wait100ns = ((rem - spinMargin) * 10000000LL) / m_qpcFreq;
 			if (wait100ns > 1000LL) {
@@ -1130,10 +1119,8 @@ bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirec
 	const float repEmaMs = m_localEmaRepMs;
 	const int64_t repLeadQpc = (repEmaMs > 0.02f)
 		? static_cast<int64_t>(static_cast<double>((std::min)(repEmaMs, 4.0f)) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
-	int64_t evalQpc = tFresh.QuadPart + repLeadQpc;
-	if (m_lastEvalQpc > 0 && evalQpc < m_lastEvalQpc && (m_lastEvalQpc - evalQpc) < (m_qpcFreq / 20LL))
-		evalQpc = m_lastEvalQpc;
-	m_lastEvalQpc = evalQpc;
+	const int64_t evalQpc = m_presentSchedule.ClampEvalQpc(tFresh.QuadPart + repLeadQpc, m_qpcFreq);
+	m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX freshView{};
 	float freshAlpha = 1.0f, freshProj = 1.0f, freshRadar = 0.0f;
 	if (!m_liveViewFn(freshView, freshAlpha, freshProj, freshRadar, evalQpc, wi.frameId))

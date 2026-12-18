@@ -782,11 +782,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	ComputeSimPacing(effCfgSimHz, cap, effSimHz, presentStride);
 	const bool lockStepDownsample = !subtickDownsample && (presentStride > 1u);
 
-	if (cap != m_lastCapFps) {
-		m_lastCapFps        = cap;
-		m_nextPresentQpc    = 0;
-		m_downsampleCounter = 0;
-	}
+	if (m_presentSchedule.SetCap(cap)) m_downsampleCounter = 0;
 
 	// Enable sub-tick interpolation only when True-3D Replay has headroom (skip when GPU-bound below SimHz to avoid alpha=1.35 snapbacks).
 	const float curFps = m_measuredRenderFps.load(std::memory_order_relaxed);
@@ -809,8 +805,9 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	// Sim frame takes simEmaMs (1-4 ms) to execute before Present, unlike Replay (0.02 ms):
 	// always lead Sim evalQpc by simLeadQpc so Sim Present lands smoothly in time with Replay #1 (zero 60 Hz sawtooth jump!).
 	int64_t evalQpc = t0.QuadPart + simLeadQpc;
-	if (paceWithCap && m_nextPresentQpc > 0) {
-		const int64_t wakeAt = m_nextPresentQpc - simLeadQpc;
+	const int64_t nextPresentQpc = m_presentSchedule.nextQpc;
+	if (paceWithCap && nextPresentQpc > 0) {
+		const int64_t wakeAt = nextPresentQpc - simLeadQpc;
 		if (wakeAt > t0.QuadPart) {
 			const int64_t spinMargin = m_qpcFreq / 2000LL;
 			for (;;) {
@@ -830,10 +827,9 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 				YieldProcessor();
 			}
 		}
-		evalQpc = (m_nextPresentQpc > t0.QuadPart + simLeadQpc) ? m_nextPresentQpc : (t0.QuadPart + simLeadQpc);
+		evalQpc = (nextPresentQpc > t0.QuadPart + simLeadQpc) ? nextPresentQpc : (t0.QuadPart + simLeadQpc);
 	}
-	if (m_lastEvalQpc > 0 && evalQpc < m_lastEvalQpc && (m_lastEvalQpc - evalQpc) < (m_qpcFreq / 20LL))
-		evalQpc = m_lastEvalQpc;
+	evalQpc = m_presentSchedule.ClampEvalQpc(evalQpc, m_qpcFreq);
 	const bool hudActive = UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud();
 	static uint32_t s_hiddenGpuQ = 0u;
 	const bool periodicGpuQ = !hudActive && ((++s_hiddenGpuQ & (s_hiddenGpuQ < 256u ? 7u : 31u)) == 0u);
@@ -864,7 +860,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
 	const bool willRefreshSim = canPinReplay && wantInterp && m_liveViewFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
 	                            simCanDirectBb && m_exec.LastSimDirectBb() && (m_lastCmdBytes >= 65536u || m_localEmaSimLeadMs >= 1.2f);
-	if (!willRefreshSim) m_lastEvalQpc = evalQpc;
+	if (!willRefreshSim) m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
 	const bool hasLive = !willRefreshSim && wantInterp && wi.allowReplay && g_cfg.decoupledTick && m_liveViewFn &&
@@ -891,7 +887,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		bool allowPresent = true;
 		if (subtickDownsample || presentStride == 1u) allowPresent = true;
 		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
-		else if (cap > 0 && (effCfgSimHz == 0u || cap != effCfgSimHz)) allowPresent = WaitForPresentSlot(cap, false);
+		else if (cap > 0 && (effCfgSimHz == 0u || cap != effCfgSimHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
 		if (allowPresent) {
 			const bool wantRef = prepSkipped || ((m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (canPinReplay && hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
 			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {

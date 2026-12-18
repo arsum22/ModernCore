@@ -41,6 +41,52 @@ void TestReadbackDoesNotThrottle()
 	Check(ClassifyPresentWork(false, true) == PresentWork::Visible, "Visible game must present");
 }
 
+void TestCappedReplayHandoff()
+{
+	using mc::gfx::PresentSchedule;
+	constexpr int64_t freq = 10000000;
+	constexpr int64_t start = 1000000;
+	for (uint32_t fps : { 120u, 144u, 240u, 500u }) {
+		const int64_t period = freq / fps;
+		PresentSchedule sim{};
+		sim.SetCap(fps);
+		Check(sim.TryAdvance(start, period) && sim.nextQpc == start + period, "First slot at %u FPS", fps);
+		const int64_t due = sim.nextQpc;
+		sim.lastEvalQpc = start;
+		for (int attempt = 0; attempt < 2; ++attempt) {
+			auto replay = sim;
+			Check(!replay.TryAdvance(due - 1, period), "Early Replay must wait at %u FPS", fps);
+			Check(replay.TryAdvance(due, period), "Cancelled Replay must leave the same slot available at %u FPS", fps);
+			replay.lastEvalQpc = replay.ClampEvalQpc(due + 20000, freq);
+			Check(replay.lastEvalQpc > due, "Replay with a 2 ms camera lead must evaluate ahead");
+		}
+		Check(sim.ClampEvalQpc(due + 2500, freq) == due + 2500,
+		      "Cancelled Replay shifted the Sim camera evaluation at %u FPS", fps);
+		Check(sim.TryAdvance(due + period / 10, period) && sim.nextQpc == due + period,
+		      "Sim must take the cancelled slot without waiting another interval at %u FPS", fps);
+
+		auto replay = sim;
+		Check(replay.TryAdvance(due + period, period), "Replay due at %u FPS", fps);
+		replay.lastEvalQpc = replay.ClampEvalQpc(due + period + 20000, freq);
+		sim = replay;
+		Check(sim.ClampEvalQpc(due + period, freq) == replay.lastEvalQpc,
+		      "A completed Replay must preserve the monotonic camera timestamp");
+		Check(sim.ClampEvalQpc(sim.lastEvalQpc - freq / 20, freq) == sim.lastEvalQpc - freq / 20,
+		      "Retain the 50 ms clock discontinuity boundary");
+		Check(!sim.TryAdvance(due + period + 1, period) && sim.nextQpc == due + 2 * period,
+		      "Completed Replay must consume exactly one slot at %u FPS", fps);
+		Check(sim.TryAdvance(due + 5 * period, period) && sim.nextQpc == due + 6 * period,
+		      "Retain long-stall resync at %u FPS", fps);
+		Check(!sim.SetCap(fps) && sim.nextQpc == due + 6 * period, "Stable cap must preserve phase");
+		auto changed = sim;
+		Check(changed.SetCap(60u) && changed.nextQpc == 0 && changed.TryAdvance(start, freq / 60),
+		      "New cap must start immediately");
+		Check(sim.capFps == fps && sim.nextQpc == due + 6 * period,
+		      "Aborted Replay must leave both the old cap and deadline intact");
+		Check(sim.SetCap(0) && sim.nextQpc == 0, "Disabling the cap must clear the deadline");
+	}
+}
+
 void TestGpuWaitAcrossReplayAndSim()
 {
 	using mc::gfx::GpuPaceDepthPolicy;
@@ -312,6 +358,7 @@ void TestVsyncLockDetectionAndBoundedRecovery()
 int main()
 {
 	TestReadbackDoesNotThrottle();
+	TestCappedReplayHandoff();
 	TestGpuWaitAcrossReplayAndSim();
 	TestPaceWaitAverage();
 	TestSparseReplayGpuPace();
@@ -322,6 +369,6 @@ int main()
 		fprintf(stderr, "fps_lock_regression: FAILED (%d errors)\n", g_fails);
 		return 1;
 	}
-	printf("fps_lock_regression: PASS (Issue #6 GpuBoundNoReplay, CEF 2-in-flight pace, VSync lock recovery + false-positive guards)\n");
+	printf("fps_lock_regression: PASS (capped Replay handoff, Issue #6 GpuBoundNoReplay, CEF 2-in-flight pace, VSync lock recovery + false-positive guards)\n");
 	return 0;
 }
