@@ -319,7 +319,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 
 } // namespace
 
-BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID)
+BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
 		DisableThreadLibraryCalls(hInst);
@@ -363,6 +363,11 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID)
 		if (g_isDuplicateInst)
 			return TRUE;
 		mc::LogMarkShutdown();
+		// ExitProcess may have stopped the log lock owner. Clear the boot marker before any logging or joins.
+		if (reserved) {
+			mc::SentinelShutdown();
+			return TRUE;
+		}
 		mc::LogInfo("DLL_PROCESS_DETACH: shutting down");
 		mc::RecordLifecycle(mc::LifecycleEvent::Shutdown);
 		mc::sim::ShutdownSubtickEngine();
