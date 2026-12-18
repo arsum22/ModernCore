@@ -67,17 +67,24 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		if (ShouldLogAnomaly(Diag().texCreateFail, 8u)) LogWarn("CreateTexture failed: no D3D11 device (%ux%u fmt=0x%X)", w, h, static_cast<unsigned>(fmt));
 		return D3DERR_DEVICELOST;
 	}
+	if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
+	auto &loss = m_presenter.TextureLoss();
 	if (w == 0) w = 1;
 	if (h == 0) h = 1;
 
 	// Arizona RP CEF publishes browser HUD via D3D9Ex legacy KMT shared handles.
 	if (pShared && *pShared) {
 		ID3D11Texture2D *sharedTex = nullptr;
-		if (SUCCEEDED(dev->OpenSharedResource(*pShared, IID_PPV_ARGS(&sharedTex))) && sharedTex) {
+		const HRESULT openHr = dev->OpenSharedResource(*pShared, IID_PPV_ARGS(&sharedTex));
+		if (loss.Observe(dev, openHr)) return D3DERR_DEVICELOST;
+		if (SUCCEEDED(openHr) && sharedTex) {
 			D3D11_TEXTURE2D_DESC td{};
 			sharedTex->GetDesc(&td);
 			ID3D11ShaderResourceView *srv = nullptr;
-			dev->CreateShaderResourceView(sharedTex, nullptr, &srv);
+			if (loss.Observe(dev, dev->CreateShaderResourceView(sharedTex, nullptr, &srv))) {
+				sharedTex->Release();
+				return D3DERR_DEVICELOST;
+			}
 			*pp = new D11Texture9(this, sharedTex, srv, td.Width, td.Height, td.MipLevels,
 			                      usage, fmt, pool, false);
 			if (srv) srv->Release();
@@ -112,12 +119,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		LARGE_INTEGER tc0{}, tc1{};
 		const bool trackSim = (__readfsdword(0x24u) == m_simThreadId);
 		if (trackSim) QueryPerformanceCounter(&tc0);
-		HRESULT hr = dev->CreateTexture2D(&td, nullptr, &tex);
-		if ((FAILED(hr) || !tex) && !isRT && !isDS && !fi.isDepth && ((td.MiscFlags & D3D11_RESOURCE_MISC_GENERATE_MIPS) != 0u || (td.BindFlags & D3D11_BIND_RENDER_TARGET) != 0u)) {
+		const bool canRetry = !isRT && !isDS && !fi.isDepth &&
+			((td.MiscFlags & D3D11_RESOURCE_MISC_GENERATE_MIPS) != 0u || (td.BindFlags & D3D11_BIND_RENDER_TARGET) != 0u);
+		const HRESULT hr = loss.Create(dev, td, tex, canRetry, [&]() {
 			if (isGen && levels == 0u) { mips = 1u; td.MipLevels = 1u; wantMip0 = false; }
 			td.MiscFlags &= ~D3D11_RESOURCE_MISC_GENERATE_MIPS; td.BindFlags = D3D11_BIND_SHADER_RESOURCE; isGen = false; canGenMips = false;
-			hr = dev->CreateTexture2D(&td, nullptr, &tex);
-		}
+		});
 		if (trackSim) {
 			QueryPerformanceCounter(&tc1); const uint64_t dq = static_cast<uint64_t>(tc1.QuadPart - tc0.QuadPart);
 			Diag().simTexCrQpc += dq; ++Diag().simTexCrCnt;
@@ -129,12 +136,22 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 				        w, h, mips, static_cast<unsigned>(usage), static_cast<unsigned>(fmt),
 				        static_cast<unsigned>(td.Format), static_cast<unsigned>(hr));
 			}
-			return D3DERR_OUTOFVIDEOMEMORY;
+			return TextureCreateError(hr);
 		}
 		D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
 		sd.Format = fi.srvFmt; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels = mips;
-		dev->CreateShaderResourceView(tex, &sd, &srv);
-		if (wantMip0) { sd.Texture2D.MipLevels = 1u; dev->CreateShaderResourceView(tex, &sd, &srvMip0); }
+		if (loss.Observe(dev, dev->CreateShaderResourceView(tex, &sd, &srv))) {
+			tex->Release();
+			return D3DERR_DEVICELOST;
+		}
+		if (wantMip0) {
+			sd.Texture2D.MipLevels = 1u;
+			if (loss.Observe(dev, dev->CreateShaderResourceView(tex, &sd, &srvMip0))) {
+				if (srv) srv->Release();
+				tex->Release();
+				return D3DERR_DEVICELOST;
+			}
+		}
 	}
 	auto *outTex = new D11Texture9(this, tex, srv, w, h, mips, usage, fmt, pool, fi.needsCpuConv, srvMip0, isGen, canGenMips);
 	if (poolable && (td.MiscFlags == pkey.miscFlags && td.BindFlags == pkey.bindFlags)) outTex->MarkPoolable(fi.texFmt, fi.srvFmt, td.BindFlags, td.MiscFlags, fromPool);

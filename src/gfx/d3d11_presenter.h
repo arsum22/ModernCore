@@ -5,6 +5,7 @@
 #include "d3d11_gamma.h"
 #include "presenter_pace_policy.h"
 #include "present_fps_accounting.h"
+#include "texture_device_loss.h"
 #include "window_focus_policy.h"
 
 #include <atomic>
@@ -56,7 +57,8 @@ public:
 	ID3D11Device *Device() const { return m_dev; }
 	UINT          SwapWidth() const { return m_swapW; }
 	UINT          SwapHeight() const { return m_swapH; }
-	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire); }
+	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
+	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 
 	FrameCmdBuffer &AcquireWriteSlot(int &outSlot);
 	void            SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID3D11RenderTargetView *mainRtv,
@@ -142,6 +144,7 @@ private:
 	void ResumeFromMainThreadSwapOp();
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
+	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
 	void SyncGammaLutOnRenderThread();
 	HRESULT PresentSwapChain(UINT flags, bool fromReplay, bool recordPace, float &outPresMs, int64_t &outEndQpc);
 	bool ShouldBypassGpuPaceQuery(uint32_t cap, float fps) const;
@@ -190,6 +193,7 @@ private:
 	std::atomic<bool>       m_focusInvalidated{false}; // [Atomic: Main->Render] immediate Alt+Tab invalidation
 	WindowFocusState        m_focusState{};
 	std::atomic<bool>       m_deviceRemoved{false}; // [Atomic: Render->Main]
+	TextureDeviceLoss       m_textureLoss;
 	std::atomic<uint64_t>   m_heartbeatMs{0};       // [Atomic: Render->Main]
 	std::atomic<bool>       m_inPresent{false};     // [Atomic: Render->Main]
 

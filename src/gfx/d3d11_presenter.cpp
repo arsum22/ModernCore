@@ -570,6 +570,18 @@ void D3D11Presenter::SetCursorVisible(bool vis)
 		m_cursorCheckDue.store(true, std::memory_order_release);
 }
 
+void D3D11Presenter::HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason)
+{
+	if (m_deviceRemoved.exchange(true, std::memory_order_acq_rel)) return;
+	Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed);
+	m_gpuPaceCompletedSeq = m_gpuPaceIssuedSeq;
+	if (FAILED(hr))
+		LogError("D3D11Presenter: %s device lost (hr=0x%08X, reason=0x%08X)", source, static_cast<unsigned>(hr), static_cast<unsigned>(reason));
+	else
+		LogError("D3D11Presenter: %s device lost (reason=0x%08X)", source, static_cast<unsigned>(reason));
+	SentinelOnTdr();
+}
+
 void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs)
 {
 	if (!m_swapChain || !m_bbRtv || m_deviceRemoved.load(std::memory_order_acquire)) {
@@ -717,11 +729,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 				m_fseSyncDue.store(true, std::memory_order_release);
 				LogWarn("D3D11Presenter: display/MUX switch invalidated swapchain (hr=0x%08X, reason=0x00000000) -> auto-recreating", static_cast<unsigned>(hr));
 			}
-		} else if (!m_deviceRemoved.exchange(true, std::memory_order_acq_rel)) {
-			Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed);
-			m_gpuPaceCompletedSeq = m_gpuPaceIssuedSeq;
-			LogError("D3D11Presenter: Present device lost (hr=0x%08X, reason=0x%08X)", static_cast<unsigned>(hr), static_cast<unsigned>(reason));
-			SentinelOnTdr();
+		} else {
+			HandleDeviceLoss("Present", hr, reason);
 		}
 	}
 	UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, presMs, endQpc, fromReplay, hr);
@@ -930,6 +939,13 @@ void D3D11Presenter::ThreadLoop()
 	for (;;) {
 		if ((++m_hbCounter & 63u) == 0u)
 			m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
+
+		// Resource creation can observe removal before the next Present, or prevent that Present entirely.
+		const HRESULT textureLoss = m_textureLoss.Reason();
+		if (FAILED(textureLoss) && !m_deviceRemoved.load(std::memory_order_acquire))
+			HandleDeviceLoss("CreateTexture", S_OK, textureLoss);
+		// Nothing can replay this slot again. Keep draining the queue and signalling synchronous waiters.
+		if (m_replaySlot >= 0 && m_deviceRemoved.load(std::memory_order_acquire)) ReleaseReplaySlot();
 
 		WorkItem wi{};
 		bool hasWork = false, sPreserveReplay = false, syncWaiting = false;
