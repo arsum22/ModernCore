@@ -36,7 +36,7 @@
 #include "gfx/shader_cache.h"
 #include "gfx/world_text_gpu.h"
 
-static unsigned g_discards, g_appends, g_boxBytes;
+static unsigned g_discards, g_appends, g_boxBytes, g_drawnGlyphs;
 static bool g_legacySrv, g_hideMapData;
 static D3D11_FEATURE_DATA_D3D11_OPTIONS g_ignoredOptions{};
 static D3D11_MAPPED_SUBRESOURCE g_hiddenMapping{};
@@ -138,7 +138,9 @@ const D3D11_SAMPLER_DESC *ProbeSampler(const D3D11_SAMPLER_DESC *desc, ID3D11Tex
 #define CheckFeatureSupport(f, out, size) CheckFeatureSupport(f, g_legacySrv ? &g_ignoredOptions : (out), size)
 #define Map(buf, sub, mode, flags, out) Map(buf, sub, ObserveMap(buf, mode), flags, g_hideMapData ? &g_hiddenMapping : (out))
 #define UpdateSubresource(res, sub, box, data, row, depth) UpdateSubresource(res, sub, ObserveBox(res, box), data, row, depth)
+#define DrawInstanced(verts, instances, firstVert, firstInst) DrawInstanced(verts, (g_drawnGlyphs = (instances)), firstVert, firstInst)
 #include "../src/gfx/world_text_gpu.cpp"
+#undef DrawInstanced
 #undef UpdateSubresource
 #undef Map
 #undef CheckFeatureSupport
@@ -296,6 +298,23 @@ int main()
 		wt.Shutdown();
 	}
 	Check(wt.Init(dev, false), "WorldTextGpuRenderer::Init");
+	{
+		mc::gfx::WorldTextAnchor label{};
+		label.pos[2] = 0.5f;
+		label.color = 0xFFFFFFFFu;
+		strcpy_s(label.text, "A\r\nA\nA\nA\nA\nA\nA\nA\nA\nA\nA\nA\n{FF0000}A");
+		g_drawnGlyphs = 0;
+		wt.Draw(ctx, view, proj, kW, kH, &label, 1u, 0.0f, frameSeq++);
+		Check(g_drawnGlyphs == 13u, "Expected all 13 label lines, got %u glyphs", g_drawnGlyphs);
+
+		static char labelText[4098];
+		labelText[0] = 'X';
+		memset(labelText + 2, 'A', 4095u);
+		label.labelTextOffset = 2u;
+		g_drawnGlyphs = 0;
+		wt.Draw(ctx, view, proj, kW, kH, &label, 1u, 0.0f, frameSeq++, false, nullptr, nullptr, labelText);
+		Check(g_drawnGlyphs == 4095u, "Expected a full-length label, got %u glyphs", g_drawnGlyphs);
+	}
 
 	// Case 1: Alive player with truncated byteHealth == 0 (health == 0.0f, armor == 0.0f) MUST render empty HP bar!
 	{

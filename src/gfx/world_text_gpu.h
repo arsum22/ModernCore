@@ -10,6 +10,9 @@
 
 namespace mc::gfx {
 
+// CLabel text from SA-MP RPC 36 uses a 4096-byte buffer including its terminator.
+inline constexpr uint32_t kWorldLabelTextCapacity = 4096u;
+
 struct WorldTextAnchor {
 	float    pos[3];
 	float    negDeltaPos[3]; // prevPos - currPos (sub-tick nametag/label interpolation)
@@ -18,8 +21,10 @@ struct WorldTextAnchor {
 	uint8_t  pad[3];
 	float    health;         // valid when kWorldTextFlagHealthBar is set (0..100)
 	float    armor;          // valid when kWorldTextFlagHealthBar is set (0..100)
-	char     text[160];
+	uint32_t labelTextOffset; // relative to the batch's label strings in the frame arena
+	char     text[160];      // inline nametag text
 };
+static_assert(sizeof(WorldTextAnchor) == 204u);
 
 static constexpr uint8_t kWorldTextFlagShadow    = 0x01u;
 static constexpr uint8_t kWorldTextFlagNameTag   = 0x02u;
@@ -50,7 +55,8 @@ public:
 	          const WorldTextAnchor *anchors, uint32_t anchorCount,
 	          float subTickBackAlpha = 0.0f,
 	          uint64_t frameSeq = 0u, bool recordingCl = false,
-	          bool *outClUsed = nullptr, bool *outClAbort = nullptr);
+	          bool *outClUsed = nullptr, bool *outClAbort = nullptr,
+	          const char *labelText = nullptr);
 
 	void UpdateReplayClCb(ID3D11DeviceContext *immCtx, const D3DMATRIX &view, const D3DMATRIX &proj,
 	                      uint32_t vpW, uint32_t vpH, float subTickBackAlpha,
@@ -90,7 +96,7 @@ private:
 	                 uint8_t quality, uint8_t pitchAndFamily, const wchar_t *faceName, uint32_t fontGen);
 	const GlyphInfo &GetOrRasterizeGlyph(wchar_t ch, bool &dirtyOut);
 	void UploadAtlas(ID3D11DeviceContext *ctx);
-	void AppendAnchorInstances(const WorldTextAnchor &a);
+	void AppendAnchorInstances(const WorldTextAnchor &a, const char *text);
 
 	ID3D11Device             *m_dev               = nullptr;
 	bool                      m_initOk            = false;

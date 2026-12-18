@@ -321,7 +321,8 @@ public:
 		outPxX = m_hasLast3DView ? (w * 0.5f * fabsf(m_last3DProj._11)) : 0.0f;
 		outPxY = m_hasLast3DView ? (h * 0.5f * fabsf(m_last3DProj._22)) : 0.0f;
 	}
-	uint32_t             SubmitWorldTextBatch(const WorldTextAnchor *items, uint32_t count);
+	uint32_t             SubmitWorldTextBatch(const WorldTextAnchor *items, uint32_t count,
+	                                        const char *labelText = nullptr, uint32_t labelTextBytes = 0u);
 	WorldTextAnchor     *GetSubmittedWorldTextSlice(uint32_t sliceIdx, uint32_t &outCount);
 	void                 SubmitWorld2DAnchors(const D3DMATRIX &simView, const D3DMATRIX &simProj,
 	                                          uint32_t vpW, uint32_t vpH,

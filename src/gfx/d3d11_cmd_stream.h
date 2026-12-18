@@ -365,6 +365,7 @@ struct CmdWorldTextBatch {
 	D3DMATRIX proj;
 	uint32_t  anchorArenaOff;
 	uint32_t  anchorCount;
+	uint32_t  labelTextArenaOff;
 };
 
 // Pure-POD D3D9 state snapshot (ZERO COM pointers -> zero UAF) for bit-exact Sim/Replay/Readback parity.

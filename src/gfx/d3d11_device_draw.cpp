@@ -266,7 +266,8 @@ bool ProxyD3D11Device9::GetLast3DEyePos(float outEye[3])
 	return m_hasLast3DView;
 }
 
-uint32_t ProxyD3D11Device9::SubmitWorldTextBatch(const WorldTextAnchor *items, uint32_t count)
+uint32_t ProxyD3D11Device9::SubmitWorldTextBatch(const WorldTextAnchor *items, uint32_t count,
+                                              const char *labelText, uint32_t labelTextBytes)
 {
 	if (!items || count == 0) return UINT32_MAX;
 	FlushRetainedIfPending();
@@ -276,12 +277,17 @@ uint32_t ProxyD3D11Device9::SubmitWorldTextBatch(const WorldTextAnchor *items, u
 	const uint32_t bytes = count * static_cast<uint32_t>(sizeof(WorldTextAnchor));
 	const uint32_t off   = cmd.AllocArena(items, bytes);
 	if (off == FrameCmdBuffer::kInvalidArenaOff) return UINT32_MAX;
-	m_curStats.worldText += count;
 	CmdWorldTextBatch c{};
 	c.view           = m_last3DView;
 	c.proj           = m_last3DProj;
 	c.anchorArenaOff = off;
 	c.anchorCount    = count;
+	c.labelTextArenaOff = FrameCmdBuffer::kInvalidArenaOff;
+	if (labelTextBytes > 0u) {
+		c.labelTextArenaOff = cmd.AllocArena(labelText, labelTextBytes);
+		if (c.labelTextArenaOff == FrameCmdBuffer::kInvalidArenaOff) return UINT32_MAX;
+	}
+	m_curStats.worldText += count;
 	cmd.Emit(CmdOp::WorldTextBatch, c);
 	const uint32_t sliceIdx = static_cast<uint32_t>(m_worldTextArenaSlices.size());
 	m_worldTextArenaSlices.push_back({ cmd.FrameSeq(), off, count });

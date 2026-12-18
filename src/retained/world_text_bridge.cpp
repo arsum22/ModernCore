@@ -44,6 +44,8 @@ VoidThisFn              g_origHealthBarEnd  = nullptr;
 
 // Pre-allocated flat staging buffers (zero per-frame heap allocations on SimThread).
 gfx::WorldTextAnchor    g_labelStaged[kMaxAnchors]{};
+char                    g_labelText[kMaxAnchors * gfx::kWorldLabelTextCapacity]{}; // [SimThread]
+uint32_t                g_labelTextBytes = 0u; // [SimThread]
 sim::LosRayInput        g_labelRays[kMaxAnchors]{};
 uint8_t                 g_labelVis[kMaxAnchors]{};
 uint32_t                g_labelCount     = 0;
@@ -181,7 +183,8 @@ void MatchBatchAnchorMotion(gfx::WorldTextAnchor *anchors, uint32_t count, bool 
 		anchors[i].negDeltaPos[0] = 0.0f;
 		anchors[i].negDeltaPos[1] = 0.0f;
 		anchors[i].negDeltaPos[2] = 0.0f;
-		g_tmpHashes[i]  = HashAnchorKey(anchors[i].text, isTag);
+		const char *text = isTag ? anchors[i].text : g_labelText + anchors[i].labelTextOffset;
+		g_tmpHashes[i]  = HashAnchorKey(text, isTag);
 		g_tmpMatched[i] = 0u;
 		g_tmpCarry[i]   = AnchorCarryMeta{};
 		g_tmpCarry[i].streamKind = isTag ? 1u : 0u;
@@ -301,13 +304,20 @@ void StageLabelSeh(const float *pos, const char *text, uint32_t color, int shado
 		a.pos[2] = pos[2];
 		a.color  = ((color & 0xFF000000u) == 0u) ? (color | 0xFF000000u) : color;
 		a.flags  = shadow ? gfx::kWorldTextFlagShadow : 0u;
-		CopyAnchorText(a.text, text);
+		if (g_labelCount == 0u) g_labelTextBytes = 0u;
+		a.labelTextOffset = g_labelTextBytes;
+		char *dst = g_labelText + g_labelTextBytes;
+		uint32_t len = 0u;
+		for (; len < gfx::kWorldLabelTextCapacity - 1u && text[len] != '\0'; ++len)
+			dst[len] = text[len];
+		dst[len] = '\0';
 
 		sim::LosRayInput &ray = g_labelRays[g_labelCount];
 		ray.target[0] = pos[0];
 		ray.target[1] = pos[1];
 		ray.target[2] = pos[2];
 		ray.testLos   = (testLos != 0);
+		g_labelTextBytes += len + 1u;
 		++g_labelCount;
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		SentinelStepDown("WorldTextBridge label stage fault");
@@ -337,7 +347,7 @@ void FlushLabelsSeh()
 			}
 		}
 		if (outCnt > 0) {
-			const uint32_t sIdx = g_dev->SubmitWorldTextBatch(g_labelStaged, outCnt);
+			const uint32_t sIdx = g_dev->SubmitWorldTextBatch(g_labelStaged, outCnt, g_labelText, g_labelTextBytes);
 			RecordSubmittedWtBatch(g_dev->CurrentFrameId(), sIdx, g_tmpCarry, outCnt);
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
