@@ -43,7 +43,7 @@
 namespace {
 
 HANDLE                      g_instMutex          = nullptr;
-bool                        g_isDuplicateInst    = false;
+bool                        g_inactive           = false;
 mc::gfx::ProxyD3D11Device9 *g_activeDev  = nullptr;
 DWORD                       g_lastStatMs = 0;
 DWORD                       g_lastTelMs  = 0;
@@ -332,11 +332,19 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		if (g_instMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
 			CloseHandle(g_instMutex);
 			g_instMutex       = nullptr;
-			g_isDuplicateInst = true;
+			g_inactive = true;
 			return TRUE;
 		}
 		mc::InitPaths(hInst);
 		mc::LoadConfig();
+		if (!mc::g_cfg.enabled) {
+			g_inactive = true;
+			if (g_instMutex) {
+				CloseHandle(g_instMutex);
+				g_instMutex = nullptr;
+			}
+			return TRUE;
+		}
 		mc::LogInit();
 		mc::LogInfo("Config: En=%d Tear=%d Async=%d Bdl=%d Font=%d D3dxCopy=%d Ret=%d/%d/%d HiZ=%d Decoupled=%d Raw1000=%d SimHz=%u PedTick=%u MaxFps=%u",
 		            mc::g_cfg.enabled ? 1 : 0, mc::g_cfg.allowTearing ? 1 : 0, mc::g_cfg.asyncPresent ? 1 : 0,
@@ -345,22 +353,21 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		            mc::g_cfg.hiZCulling ? 1 : 0, mc::g_cfg.decoupledTick ? 1 : 0, mc::g_cfg.rawInput1000Hz ? 1 : 0,
 		            mc::g_cfg.simHz, mc::g_cfg.pedTickHz, mc::g_cfg.maxFps);
 		mc::InstallModloaderExceptionGuard();
-		if (mc::g_cfg.enabled) mc::InstallRxPipelineInitGuard();
+		mc::InstallRxPipelineInitGuard();
 		mc::InstallPassiveCrashObserver();
 		mc::RecordLifecycle(mc::LifecycleEvent::Boot);
 		mc::SentinelBootBegin();
 
 		if (mc::SentinelLevel() == mc::DegradeLevel::kL1PassiveSafe) {
 			mc::IssueReportUploadPendingCrashAsync();
-			if (mc::g_cfg.enabled)
-				mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-L1]", mc::SentinelBootReason());
+			mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-L1]", mc::SentinelBootReason());
 		} else {
 			mc::InstallSupersededPluginGuard();
 			mc::gfx::SetDeviceReadyCallback(&OnMainDeviceReady);
 			mc::gfx::InstallD3D9Bridge();
 		}
 	} else if (reason == DLL_PROCESS_DETACH) {
-		if (g_isDuplicateInst)
+		if (g_inactive)
 			return TRUE;
 		mc::LogMarkShutdown();
 		// ExitProcess may have stopped the log lock owner. Clear the boot marker before any logging or joins.

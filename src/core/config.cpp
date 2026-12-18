@@ -397,7 +397,10 @@ void InitPaths(void *hModule)
 		_snprintf_s(g_prevLogPath, sizeof(g_prevLogPath), _TRUNCATE, "%s\\ModernCore_prev.log",      g_dir);
 		_snprintf_s(g_pendingPath, sizeof(g_pendingPath), _TRUNCATE, "%s\\ModernCore_crash.pending", g_dir);
 	}
-	// Clean up legacy ModernCore.state / ModernCore_prev.log left in the game folder by older builds.
+}
+
+static void CleanLegacyDiagnostics()
+{
 	if (g_dir[0] != '\0') {
 		char oldFile[MAX_PATH] = {};
 		_snprintf_s(oldFile, sizeof(oldFile), _TRUNCATE, "%s\\ModernCore.state", g_dir);
@@ -418,13 +421,16 @@ const char *PendingCrashPath() { return g_pendingPath; }
 
 void LoadConfig()
 {
-	const uint32_t defaultSimHz = DetectDefaultSimHz();
-	g_cfg.simHz = defaultSimHz;
-	WriteIniUtf8(true);
 	auto getBool = [](const char *k, int def) {
 		return GetPrivateProfileIntA("ModernCore", k, def, g_iniPath) != 0;
 	};
-	g_cfg.enabled           = getBool("Enabled", 1);
+	g_cfg.enabled = getBool("Enabled", 1);
+	if (!g_cfg.enabled) return;
+
+	CleanLegacyDiagnostics();
+	const uint32_t defaultSimHz = DetectDefaultSimHz();
+	g_cfg.simHz = defaultSimHz;
+	WriteIniUtf8(true);
 	g_cfg.allowTearing      = getBool("AllowTearing", 1);
 	g_cfg.asyncPresent      = getBool("AsyncPresent", 1);
 	g_cfg.borderless        = getBool("Borderless", 0);

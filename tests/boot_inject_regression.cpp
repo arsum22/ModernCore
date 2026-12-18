@@ -354,6 +354,33 @@ void TestAmazingInterruptedBoot()
 	g_simulateGta10US = false;
 }
 
+int RunDisabledChild(const char *asiSrcPath, const char *dirArg)
+{
+	const std::string dir(dirArg);
+	const auto dll = dir + "\\CustomInjectedMC.dll";
+	const auto ini = dir + "\\ModernCore.ini";
+	const auto log = dir + "\\ModernCore.log";
+	const auto prev = dir + "\\ModernCore_prev.log";
+	const char settings[] = "[ModernCore]\r\nEnabled=0\r\nTelemetry=0\r\nConfigVersion=20\r\n";
+	FILE *file = nullptr;
+	if (fopen_s(&file, ini.c_str(), "wb")) return 2;
+	fputs(settings, file);
+	fclose(file);
+	if (!CopyFileA(asiSrcPath, dll.c_str(), FALSE) || !CopyFileA(ini.c_str(), prev.c_str(), FALSE)) return 3;
+	HMODULE module = LoadLibraryExA(dll.c_str(), nullptr, 0);
+	if (!module) return 4;
+	Check(GetFileAttributesA(log.c_str()) == INVALID_FILE_ATTRIBUTES, "Enabled=0 opened the session log");
+	Check(ReadWholeFile(ini.c_str()) == settings, "Enabled=0 migrated an inactive config");
+	Check(ReadWholeFile(prev.c_str()) == settings, "Enabled=0 removed previous diagnostics");
+	char name[64]{};
+	sprintf_s(name, "Local\\ModernCore_Inst_%lu", GetCurrentProcessId());
+	HANDLE guard = OpenMutexA(SYNCHRONIZE, FALSE, name);
+	Check(!guard && GetLastError() == ERROR_FILE_NOT_FOUND, "Enabled=0 retained the instance guard");
+	if (guard) CloseHandle(guard);
+	if (g_fails) return 1;
+	return FreeLibrary(module) ? 0 : 5;
+}
+
 int RunE2eChild(const char *asiSrcPath, const char *dirArg, bool loadNonSysAfterMc)
 {
 	const std::string dir(dirArg);
@@ -481,6 +508,7 @@ void RunE2eSubprocess(const char *flag, const char *tag, const char *asiPath)
 		      flag, static_cast<unsigned long>(wr), static_cast<unsigned long>(ec));
 	}
 	DeleteFileA((dir + "\\ModernCore.log").c_str());
+	DeleteFileA((dir + "\\ModernCore_prev.log").c_str());
 	DeleteFileA((dir + "\\ModernCore.ini").c_str());
 	DeleteFileA((dir + "\\CustomInjectedMC.dll").c_str());
 	DeleteFileA((dir + "\\ModernCore(tg @softik_inquisitor).dll").c_str());
@@ -518,6 +546,7 @@ void Test4_LiveModernCoreEndToEnd()
 	}
 	RunE2eSubprocess("--e2e-early", "e2e_early", asiPath);
 	RunE2eSubprocess("--e2e-late", "e2e_late", asiPath);
+	RunE2eSubprocess("--e2e-disabled", "e2e_disabled", asiPath);
 }
 
 void TestVaTelemetryPreservesTrim()
@@ -546,6 +575,8 @@ void TestVaTelemetryPreservesTrim()
 
 int main(int argc, char **argv)
 {
+	if (argc >= 4 && strcmp(argv[1], "--e2e-disabled") == 0)
+		return RunDisabledChild(argv[2], argv[3]);
 	if (argc >= 4 && strcmp(argv[1], "--e2e-early") == 0)
 		return RunE2eChild(argv[2], argv[3], false);
 	if (argc >= 4 && strcmp(argv[1], "--e2e-late") == 0)
