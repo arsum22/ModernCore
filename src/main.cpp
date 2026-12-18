@@ -289,6 +289,13 @@ bool IsD3DCursorVisibleBridge()
 	return IsExternalD3DCursorVisibleBridge() || mc::UiIsMenuOpen();
 }
 
+void OnMainDeviceShutdown()
+{
+	mc::ui::ShutdownOverlayOnRenderThread();
+	// Join after presentation stops, outside the DLL loader lock.
+	mc::JobSystem::Instance().Shutdown();
+}
+
 void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 {
 	g_activeDev  = dev;
@@ -301,7 +308,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::JobSystem::Instance().InitLazy();
 	mc::ui::InitOverlayController();
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
-	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &mc::ui::ShutdownOverlayOnRenderThread);
+	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &OnMainDeviceShutdown);
 	mc::gfx::SetWndProcFilter(&mc::ui::HandleOverlayWndProc);
 	mc::sim::InstallRefPoolFix();
 	mc::sim::InstallStaticShadowCache();
@@ -409,7 +416,6 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		mc::gfx::ShutdownD3D9Bridge();
 		mc::ShutdownSupersededPluginGuard();
 		mc::ShutdownRxPipelineInitGuard();
-		mc::JobSystem::Instance().Shutdown();
 		mc::SentinelShutdown();
 		mc::LogShutdown();
 		if (g_instMutex) {

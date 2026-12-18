@@ -11,6 +11,9 @@ namespace mc {
 
 namespace {
 
+// Serializes cold start/stop only. ParallelFor never holds it while running user work.
+SRWLOCK g_poolLifecycle = SRWLOCK_INIT;
+
 using WaitOnAddressFn      = BOOL(WINAPI *)(volatile void *, void *, SIZE_T, DWORD);
 using WakeByAddressSingleFn = void(WINAPI *)(void *);
 using WakeByAddressAllFn    = void(WINAPI *)(void *);
@@ -99,16 +102,23 @@ JobSystem &JobSystem::Instance()
 
 void JobSystem::InitLazy()
 {
-	if (InterlockedCompareExchange(&m_state, 1, 0) != 0) {
-		while (InterlockedCompareExchange(&m_state, 2, 2) == 1)
-			YieldProcessor();
+	Start(true);
+}
+
+void JobSystem::Start(bool allowRestart)
+{
+	AcquireSRWLockExclusive(&g_poolLifecycle);
+	const LONG state = InterlockedCompareExchange(&m_state, 0, 0);
+	if (state != 0 && !(allowRestart && state == 4)) {
+		ReleaseSRWLockExclusive(&g_poolLifecycle);
 		return;
 	}
-
+	InterlockedExchange(&m_state, 1);
 	m_mainMxcsr = _mm_getcsr();
-	m_shutdown  = 0;
+	InterlockedExchange(&m_shutdown, 0);
 
-	HMODULE synch = GetModuleHandleA("api-ms-win-core-synch-l1-2-0.dll");
+	HMODULE synch = static_cast<HMODULE>(m_synchMod);
+	if (!synch) synch = GetModuleHandleA("api-ms-win-core-synch-l1-2-0.dll");
 	if (!synch) synch = LoadLibraryA("api-ms-win-core-synch-l1-2-0.dll");
 	m_synchMod = synch;
 	if (synch) {
@@ -117,6 +127,7 @@ void JobSystem::InitLazy()
 		m_fnWakeAll = reinterpret_cast<void *>(GetProcAddress(synch, "WakeByAddressAll"));
 	}
 	if (!m_fnWait || !m_fnWakeAll) {
+		m_fnWait = m_fnWakeOne = m_fnWakeAll = nullptr;
 		m_srwLock = new SRWLOCK(SRWLOCK_INIT);
 		m_cvWave  = new CONDITION_VARIABLE(CONDITION_VARIABLE_INIT);
 		m_cvDone  = new CONDITION_VARIABLE(CONDITION_VARIABLE_INIT);
@@ -138,36 +149,48 @@ void JobSystem::InitLazy()
 			delete arg;
 		}
 	}
-	m_workerCount = spawned;
+	m_workerCount.store(spawned, std::memory_order_relaxed);
+	const bool nativeWait = m_fnWait != nullptr;
 	InterlockedExchange(&m_state, 2);
-	LogInfo("JobSystem: started %u workers (%s, l3Pin=%d)", m_workerCount, m_fnWait ? "WaitOnAddress" : "SRW+CV", l3Mask ? 1 : 0);
+	ReleaseSRWLockExclusive(&g_poolLifecycle);
+	LogInfo("JobSystem: started %u workers (%s, l3Pin=%d)", spawned, nativeWait ? "WaitOnAddress" : "SRW+CV", l3Mask ? 1 : 0);
 }
 
 void JobSystem::Shutdown()
 {
-	if (InterlockedCompareExchange(&m_state, 3, 2) != 2)
+	AcquireSRWLockExclusive(&g_poolLifecycle);
+	if (InterlockedCompareExchange(&m_state, 3, 2) != 2) {
+		ReleaseSRWLockExclusive(&g_poolLifecycle);
 		return;
+	}
 
+	// Let the current producer finish before waking workers for the last time.
+	while (InterlockedCompareExchange(&m_busy, 1, 0) != 0) SwitchToThread();
 	InterlockedExchange(&m_shutdown, 1);
 	InterlockedIncrement(&m_waveGen);
 	if (m_fnWakeAll) {
 		reinterpret_cast<WakeByAddressAllFn>(m_fnWakeAll)(const_cast<LONG *>(&m_waveGen));
 	} else if (m_cvWave) {
+		AcquireSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
+		ReleaseSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
 		WakeAllConditionVariable(static_cast<PCONDITION_VARIABLE>(m_cvWave));
 	}
 
-	for (uint32_t i = 0; i < m_workerCount; ++i) {
+	for (uint32_t i = 0; i < WorkerCount(); ++i) {
 		if (m_threads[i]) {
-			WaitForSingleObject(static_cast<HANDLE>(m_threads[i]), 2000);
+			WaitForSingleObject(static_cast<HANDLE>(m_threads[i]), INFINITE);
 			CloseHandle(static_cast<HANDLE>(m_threads[i]));
 			m_threads[i] = nullptr;
 		}
 	}
-	m_workerCount = 0;
+	m_workerCount.store(0, std::memory_order_relaxed);
 	delete static_cast<SRWLOCK *>(m_srwLock);
 	delete static_cast<CONDITION_VARIABLE *>(m_cvWave);
 	delete static_cast<CONDITION_VARIABLE *>(m_cvDone);
 	m_srwLock = m_cvWave = m_cvDone = nullptr;
+	InterlockedExchange(&m_busy, 0);
+	InterlockedExchange(&m_state, 4);
+	ReleaseSRWLockExclusive(&g_poolLifecycle);
 }
 
 unsigned __stdcall JobSystem::WorkerProc(void *param)
@@ -199,7 +222,7 @@ void JobSystem::WorkerLoop(uint32_t)
 		if (curGen == seenGen) {
 			// Short user-mode spin (~2 us) before kernel WaitOnAddress park cuts fork-join latency from ~30 us to ~1.5 us.
 			bool woke = false;
-			const int maxSpins = (m_workerCount <= 2u) ? 32 : 256;
+			const int maxSpins = (WorkerCount() <= 2u) ? 32 : 256;
 			for (int spin = 0; spin < maxSpins; ++spin) {
 				YieldProcessor();
 				curGen = InterlockedCompareExchange(&m_waveGen, 0, 0);
@@ -215,7 +238,7 @@ void JobSystem::WorkerLoop(uint32_t)
 					reinterpret_cast<WaitOnAddressFn>(m_fnWait)(&m_waveGen, &seenGen, sizeof(LONG), INFINITE);
 				} else if (m_srwLock && m_cvWave) {
 					AcquireSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
-					if (InterlockedCompareExchange(&m_waveGen, 0, 0) == seenGen && !m_shutdown)
+					if (InterlockedCompareExchange(&m_waveGen, 0, 0) == seenGen && InterlockedCompareExchange(&m_shutdown, 0, 0) == 0)
 						SleepConditionVariableSRW(static_cast<PCONDITION_VARIABLE>(m_cvWave),
 						                          static_cast<PSRWLOCK>(m_srwLock), INFINITE, 0);
 					ReleaseSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
@@ -249,8 +272,11 @@ void JobSystem::WorkerLoop(uint32_t)
 				if (InterlockedDecrement(&slot.chunksLeft) == 0) {
 					if (m_fnWakeAll)
 						reinterpret_cast<WakeByAddressAllFn>(m_fnWakeAll)(const_cast<LONG *>(&slot.chunksLeft));
-					else if (m_cvDone)
+					else if (m_cvDone) {
+						AcquireSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
+						ReleaseSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
 						WakeAllConditionVariable(static_cast<PCONDITION_VARIABLE>(m_cvDone));
+					}
 				}
 			}
 		}
@@ -271,9 +297,15 @@ void JobSystem::ParallelFor(uint32_t count, uint32_t grain, RangeFn fn, void *ct
 	}
 
 	if (InterlockedCompareExchange(&m_state, 0, 0) == 0)
-		InitLazy();
-	if (m_workerCount == 0 || InterlockedCompareExchange(&m_busy, 1, 0) != 0) {
+		Start(false);
+	if (WorkerCount() == 0 || InterlockedCompareExchange(&m_busy, 1, 0) != 0) {
 		// Reentrant or concurrent caller (e.g. RenderThread while SimThread runs a wave): run inline safely.
+		fn(0, count, ctx);
+		return;
+	}
+
+	if (InterlockedCompareExchange(&m_state, 0, 0) != 2 || WorkerCount() == 0) {
+		InterlockedExchange(&m_busy, 0);
 		fn(0, count, ctx);
 		return;
 	}
