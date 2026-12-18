@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "d3d9_halfpx.h"
 #include "../core/config.h"
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
@@ -306,9 +307,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		}
 		if (!prepSkip) {
 			const uint32_t effVsBool = (m_vsConstB & ~c.defBoolMask) | c.defBoolVal;
-			const bool is3dDepth = (m_curDsv != nullptr) && (m_rs[D3DRS_ZENABLE] != 0u) && (m_rs[D3DRS_ZFUNC] != D3DCMP_ALWAYS);
 			uint32_t halfPxX = 0u, halfPxY = 0u;
-			if (!is3dDepth) {
+			if (UsesD3D9HalfPxOffset(m_curDsv != nullptr, m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZFUNC])) {
 				const uint32_t vpW = m_vp.Width ? m_vp.Width : m_curRtW, vpH = m_vp.Height ? m_vp.Height : m_curRtH;
 				if (vpW > 0u && vpH > 0u) { const float hx = 1.0f / static_cast<float>(vpW), hy = -1.0f / static_cast<float>(vpH); memcpy(&halfPxX, &hx, 4u); memcpy(&halfPxY, &hy, 4u); }
 			}
@@ -435,6 +435,12 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		const bool dynWorld = isCamAnchored;
 		if (!dynWorld && ((!isReplay && !m_preserveReplayActive && m_curFfpVsRingCount == 0u) || (m_boundVsDrawCb && m_boundVsDrawCb != m_cbVsDraw))) m_dirtyFlags |= 0x0002u;
 
+		// A depth-only state change can move a shared sky edge even if the material is unchanged.
+		const bool ffpNoDepthHalfPx = !isRhw && UsesD3D9HalfPxOffset(m_curDsv != nullptr, m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZFUNC]);
+		if (ffpNoDepthHalfPx != m_boundFfpNoDepthHalfPx) {
+			m_boundFfpNoDepthHalfPx = ffpNoDepthHalfPx;
+			m_dirtyFlags |= 0x0002u;
+		}
 		if (m_dirtyFlags & 0x0002u) {
 			if (cbHit && cbHit->vsCount > 0u && !dynWorld) {
 				if (m_boundFfpVsRingFirst != cbHit->vsFirst || m_boundFfpVsRingCount != cbHit->vsCount) {
@@ -458,7 +464,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				memcpy(dcb.matEmissive, &m_material.Emissive, 16);
 				uint32_t fx = attrMask | (m_rs[D3DRS_LIGHTING] ? (1u << 7) : 0u) | (m_rs[D3DRS_COLORVERTEX] ? (1u << 8) : 0u) |
 				              (m_rs[D3DRS_SPECULARENABLE] ? (1u << 9) : 0u) | (m_rs[D3DRS_NORMALIZENORMALS] ? (1u << 10) : 0u) |
-				              (m_rs[D3DRS_LOCALVIEWER] ? (1u << 11) : 0u) | (m_rs[D3DRS_FOGENABLE] ? (1u << 12) : 0u);
+				              (m_rs[D3DRS_LOCALVIEWER] ? (1u << 11) : 0u) | (m_rs[D3DRS_FOGENABLE] ? (1u << 12) : 0u) |
+				              (ffpNoDepthHalfPx ? kFfpFlagNoDepthHalfPx : 0u);
 				uint32_t fy = (m_rs[D3DRS_DIFFUSEMATERIALSOURCE] & 3u) | ((m_rs[D3DRS_AMBIENTMATERIALSOURCE] & 3u) << 2) |
 				              ((m_rs[D3DRS_SPECULARMATERIALSOURCE] & 3u) << 4) | ((m_rs[D3DRS_EMISSIVEMATERIALSOURCE] & 3u) << 6) |
 				              ((m_rs[D3DRS_FOGVERTEXMODE] ? m_rs[D3DRS_FOGVERTEXMODE] : m_rs[D3DRS_FOGTABLEMODE]) << 8) | (activeLights << 16);

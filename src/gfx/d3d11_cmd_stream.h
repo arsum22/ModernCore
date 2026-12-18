@@ -736,6 +736,7 @@ private:
 	uint16_t                  m_dirtySmpMask    = kPixelSamplerMask;
 	bool                      m_highSrvBound    = false; // [RenderThread]
 	bool                      m_boundFfpVsCbs   = false;
+	bool                      m_boundFfpNoDepthHalfPx = false; // [RenderThread]
 	bool                      m_boundFfpPsCb    = false;
 	bool                      m_boundPsIsFfp    = false;
 	bool                      m_boundFfpUsedLiveView = false;

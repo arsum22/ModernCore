@@ -109,6 +109,7 @@ static const uint kStateSpecEn      = 1u << 9;
 static const uint kStateNormNorm    = 1u << 10;
 static const uint kStateLocalViewer = 1u << 11;
 static const uint kStateFogEn    = 1u << 12;
+static const uint kStateNoDepthHalfPx = 1u << 13; // == kFfpFlagNoDepthHalfPx (d3d9_halfpx.h)
 
 float4 PickMatCol(uint src, float4 matCol, float4 vDiff, float4 vSpec, uint f)
 {
@@ -185,12 +186,12 @@ VsToPs VsFfp3D(FfpVsIn inp)
 	float4 posW   = float4(posRel + camPosWorld.xyz, 1.0f);
 	float4 posV   = mul(float4(posRel, 1.0f), mView);
 	o.pos = mul(posV, mProj); // mProj already holds exact Reversed-Z (near=1.0, far=0.0)
-	// D3D9 -> D3D11 half-pixel alignment ONLY for 2D orthographic projections (ID3DXSprite),
-	// keeping 3D perspective projections 100% aligned with Retained GPU geometry.
-	if (viewportZ.z > 0.5f) {
+	// Match the transpiled sky edge without shifting depth-tested world geometry or doubling the sprite offset.
+	bool ortho = viewportZ.z > 0.5f;
+	if (ortho || (flags.x & kStateNoDepthHalfPx) != 0u) {
 		o.pos.x += viewport.z * o.pos.w;
 		o.pos.y -= viewport.w * o.pos.w;
-		if (inp.anchorId != 0u) {
+		if (ortho && inp.anchorId != 0u) {
 			float4 ad = w2dAnchorDelta[inp.anchorId & 511u];
 			if (ad.z < 0.0f) { o.pos = float4(0.0f, 0.0f, -2.0f, 1.0f); return o; }
 			o.pos.xy += ad.xy * o.pos.w;
