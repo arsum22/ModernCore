@@ -84,6 +84,8 @@ private:
 	static constexpr uint32_t kMaxCachedBatches = 16u;
 
 	bool EnsureResources(uint32_t vpH);
+	bool CreateGpuResources();
+	void ReleaseGpuResources();
 	bool RebuildFont(int32_t lfHeight, uint32_t weight, uint8_t italic, uint8_t charSet,
 	                 uint8_t quality, uint8_t pitchAndFamily, const wchar_t *faceName, uint32_t fontGen);
 	const GlyphInfo &GetOrRasterizeGlyph(wchar_t ch, bool &dirtyOut);

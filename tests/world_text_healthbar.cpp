@@ -83,7 +83,37 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
 } // namespace gfx
 } // namespace mc
 
+namespace {
+
+// Hold one diagnostic reference per resource so Release reports any surviving renderer references.
+bool g_failSampler = false;
+bool g_failDib = false;
+ID3D11Texture2D *g_atlas = nullptr;
+std::vector<ID3D11Buffer *> g_instances;
+
+template <size_t N>
+const D3D11_SAMPLER_DESC *ProbeSampler(const D3D11_SAMPLER_DESC *desc, ID3D11Texture2D *atlas,
+                                      ID3D11Buffer *const (&buffers)[N])
+{
+	if (!g_failSampler) return desc;
+	g_atlas = atlas;
+	g_atlas->AddRef();
+	for (auto *buffer : buffers) {
+		if (!buffer) continue;
+		buffer->AddRef();
+		g_instances.push_back(buffer);
+	}
+	static const D3D11_SAMPLER_DESC invalid{}; // AddressU = 0 is invalid on WARP.
+	return &invalid;
+}
+
+} // namespace
+
+#define CreateSamplerState(desc, out) CreateSamplerState(ProbeSampler(desc, m_atlasTex, m_instBuf), out)
+#define CreateDIBSection(...) (g_failDib ? nullptr : CreateDIBSection(__VA_ARGS__))
 #include "../src/gfx/world_text_gpu.cpp"
+#undef CreateDIBSection
+#undef CreateSamplerState
 
 namespace {
 
@@ -171,7 +201,6 @@ int main()
 	Check(SUCCEEDED(dev->CreateRenderTargetView(rtTex, nullptr, &rtv)) && rtv, "Create RTV");
 
 	mc::gfx::WorldTextGpuRenderer wt{};
-	Check(wt.Init(dev, false), "WorldTextGpuRenderer::Init");
 
 	const D3DMATRIX view = IdentityMat();
 	const D3DMATRIX proj = IdentityMat();
@@ -198,6 +227,45 @@ int main()
 	auto at = [&](const std::vector<Rgba8> &px, uint32_t x, uint32_t y) -> Rgba8 {
 		return px[static_cast<size_t>(y) * kW + x];
 	};
+
+	// Fail after allocating the atlas and instance buffers, then retry on the same device.
+	for (bool virt : { false, true }) {
+		Check(wt.Init(dev, virt), "World text init, virtual=%d", virt);
+		std::vector<Rgba8> px;
+		g_failSampler = true;
+		for (int i = 0; i < 2; ++i) {
+			renderBar(50.0f, 0.0f, px);
+			Check(g_atlas && g_instances.size() == (virt ? 4u : 1u), "Did not reach sampler creation");
+			Check(NearCol(at(px, 50, 84), 0, 128, 255), "Failed init must skip the draw");
+			if (g_atlas) Check(g_atlas->Release() == 0, "Leaked glyph atlas on failed init");
+			g_atlas = nullptr;
+			for (auto *buffer : g_instances)
+				Check(buffer->Release() == 0, "Leaked glyph instance buffer on failed init");
+			g_instances.clear();
+		}
+		g_failSampler = false;
+		g_failDib = true;
+		renderBar(50.0f, 0.0f, px);
+		Check(NearCol(at(px, 50, 84), 0, 128, 255), "Incomplete glyph surface was marked ready");
+		g_failDib = false;
+		renderBar(50.0f, 0.0f, px);
+		Check(NearCol(at(px, 50, 84), 0xB9, 0x22, 0x28), "Retry failed, virtual=%d", virt);
+		mc::gfx::WorldTextAnchor text{};
+		text.pos[2] = 0.5f;
+		text.color = 0xFFFFFFFFu;
+		text.text[0] = 'A';
+		const float clear[4]{};
+		ctx->ClearRenderTargetView(rtv, clear);
+		ctx->OMSetRenderTargets(1, &rtv, nullptr);
+		ctx->RSSetViewports(1, &vp);
+		wt.Draw(ctx, view, proj, kW, kH, &text, 1u, 0.0f, frameSeq++, false);
+		ReadbackTex2D(dev, ctx, rtTex, kW, kH, px);
+		bool visible = false;
+		for (const auto &p : px) if (p.r > 0u) visible = true;
+		Check(visible, "Glyph rasterization did not recover after DIB failure, virtual=%d", virt);
+		wt.Shutdown();
+	}
+	Check(wt.Init(dev, false), "WorldTextGpuRenderer::Init");
 
 	// Case 1: Alive player with truncated byteHealth == 0 (health == 0.0f, armor == 0.0f) MUST render empty HP bar!
 	{
