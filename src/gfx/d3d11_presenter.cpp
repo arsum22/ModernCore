@@ -109,10 +109,11 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 		auto fn = reinterpret_cast<CreateWaitableTimerExWFn>(GetProcAddress(k32, "CreateWaitableTimerExW"));
 		if (fn) m_paceTimer = fn(nullptr, nullptr, kHiResTimerFlag, TIMER_ALL_ACCESS);
 	}
-	for (int i = 0; i < kNumSlots; ++i) {
-		m_evSlotFree[i] = CreateEventW(nullptr, TRUE, TRUE, nullptr);
-		m_slotFree[i].store(true, std::memory_order_relaxed);
+	if (!m_slotEvents.Init()) {
+		LogError("D3D11Presenter: failed to create slot events");
+		return false;
 	}
+	for (auto &slot : m_slotFree) slot.store(true, std::memory_order_relaxed);
 
 	m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
 	m_stop.store(false, std::memory_order_release);
@@ -190,9 +191,7 @@ void D3D11Presenter::Shutdown()
 	if (m_evSyncDone)   { CloseHandle(m_evSyncDone);   m_evSyncDone   = nullptr; }
 	if (m_evMainPaused) { CloseHandle(m_evMainPaused); m_evMainPaused = nullptr; }
 	if (m_evMainResume) { CloseHandle(m_evMainResume); m_evMainResume = nullptr; }
-	for (int i = 0; i < kNumSlots; ++i) {
-		if (m_evSlotFree[i]) { CloseHandle(m_evSlotFree[i]); m_evSlotFree[i] = nullptr; }
-	}
+	m_slotEvents.Shutdown();
 }
 
 bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
@@ -314,7 +313,7 @@ FrameCmdBuffer &D3D11Presenter::AcquireWriteSlot(int &outSlot)
 		const uint64_t t0 = GetTickCount64();
 		bool warned = false;
 		for (;;) {
-			const DWORD r = MsgWaitForMultipleObjects(kNumSlots, m_evSlotFree, FALSE, 50, QS_SENDMESSAGE);
+			const DWORD r = MsgWaitForMultipleObjects(kNumSlots, m_slotEvents.free, FALSE, 50, QS_SENDMESSAGE);
 			if (r >= WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + static_cast<DWORD>(kNumSlots)) {
 				slot = static_cast<int>(r - WAIT_OBJECT_0);
 				break;
@@ -350,18 +349,17 @@ void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID
 	if (colorSrv) colorSrv->AddRef();
 	if (mainRtv)  mainRtv->AddRef();
 	m_slotFree[slot].store(false, std::memory_order_release);
-	ResetEvent(m_evSlotFree[slot]);
+	const HANDLE executed = m_slotEvents.Begin(slot, g_cfg.asyncPresent);
 
 	AcquireSRWLockExclusive(&m_queueLock);
-	m_pendingWork[m_qTail] = { slot, colorSrv, mainRtv, releaseQueue, frameId, isMinimized, allowReplay, preserveReplay };
+	m_pendingWork[m_qTail] = { slot, colorSrv, mainRtv, releaseQueue, frameId, isMinimized, allowReplay, preserveReplay, executed };
 	m_qTail = (m_qTail + 1) % kNumSlots;
 	++m_qCount;
 	m_hasPendingWork.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_queueLock);
 	SetEvent(m_evWake);
 
-	if (!g_cfg.asyncPresent)
-		WaitWithMsgPump(m_evSlotFree[slot]);
+	if (executed) WaitWithMsgPump(executed);
 }
 
 void D3D11Presenter::RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay)
@@ -390,7 +388,7 @@ void D3D11Presenter::BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *m
 	if (slot >= 0 && slot < kNumSlots) {
 		if (mainRtv) mainRtv->AddRef();
 		m_slotFree[slot].store(false, std::memory_order_release);
-		ResetEvent(m_evSlotFree[slot]);
+		m_slotEvents.Begin(slot, true);
 	}
 	m_inSyncWait = true;
 	ResetEvent(m_evSyncDone);
@@ -747,7 +745,7 @@ void D3D11Presenter::ReleaseReplaySlot()
 	if (m_replayMainRtv)  { m_replayMainRtv->Release();  m_replayMainRtv  = nullptr; }
 	m_cmdBufs[m_replaySlot].ReleaseRetained();
 	m_slotFree[m_replaySlot].store(true, std::memory_order_release);
-	SetEvent(m_evSlotFree[m_replaySlot]);
+	SetEvent(m_slotEvents.free[m_replaySlot]);
 	m_replaySlot = -1; m_lastCanPinReplay = false; m_replayFrameId = 0; m_replayMatchSwap = false;
 	m_replaySlotAtomic.store(-1, std::memory_order_release);
 }
@@ -762,7 +760,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		if (wi.mainRtv)  wi.mainRtv->Release();
 		m_cmdBufs[wi.slot].ReleaseRetained();
 		m_slotFree[wi.slot].store(true, std::memory_order_release);
-		SetEvent(m_evSlotFree[wi.slot]);
+		SetEvent(m_slotEvents.free[wi.slot]);
 		return;
 	}
 
@@ -926,7 +924,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		m_replayMatchSwap = simMatchSwap; m_replayColorTex = simColorTex;
 	} else {
 		if (simColorTex) simColorTex->Release(); if (wi.colorSrv) wi.colorSrv->Release(); if (wi.mainRtv) wi.mainRtv->Release();
-		m_cmdBufs[wi.slot].ReleaseRetained(); m_slotFree[wi.slot].store(true, std::memory_order_release); SetEvent(m_evSlotFree[wi.slot]);
+		m_cmdBufs[wi.slot].ReleaseRetained(); m_slotFree[wi.slot].store(true, std::memory_order_release); SetEvent(m_slotEvents.free[wi.slot]);
 	}
 }
 
@@ -982,6 +980,7 @@ void D3D11Presenter::ThreadLoop()
 			RenderHeartbeat();
 			DrainStaticTexUploads(0, !syncWaiting);
 			ExecutePresent(wi);
+			m_slotEvents.Complete(wi.executed);
 			// During heavy streaming bursts (preserveReplay), interleave a live Replay frame
 			// whenever >=2 ms elapsed since last Present (unless SimThread is waiting on a sync readback).
 			if (wi.preserveReplay && !syncWaiting && m_replaySlot >= 0 && m_cachedFocused && g_cfg.decoupledTick &&

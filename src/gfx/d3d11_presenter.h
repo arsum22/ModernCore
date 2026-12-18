@@ -6,6 +6,7 @@
 #include "presenter_pace_policy.h"
 #include "present_fps_accounting.h"
 #include "texture_device_loss.h"
+#include "slot_events.h"
 #include "readback_staging.h"
 #include "window_focus_policy.h"
 
@@ -135,6 +136,7 @@ private:
 		bool                      isMinimized    = false;
 		bool                      allowReplay    = true;
 		bool                      preserveReplay = false;
+		HANDLE                    executed       = nullptr;
 	};
 
 	static DWORD WINAPI ThreadEntry(LPVOID param);
@@ -205,7 +207,7 @@ private:
 	HANDLE                  m_thread = nullptr;
 	HANDLE                  m_evWake = nullptr;
 	HANDLE                  m_paceTimer = nullptr;
-	HANDLE                  m_evSlotFree[kNumSlots] = {};
+	SlotEvents<kNumSlots>   m_slotEvents;
 	std::atomic<bool>       m_slotFree[kNumSlots];
 	HANDLE                  m_evSyncDone   = nullptr;
 	HANDLE                  m_evMainPaused = nullptr;
