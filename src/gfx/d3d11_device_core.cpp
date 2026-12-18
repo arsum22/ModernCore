@@ -569,6 +569,8 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 	if (m_blitTmpRtv) { DeferRelease(m_blitTmpRtv); m_blitTmpRtv = nullptr; }
 	if (m_blitTmpTex) { DeferRelease(m_blitTmpTex); m_blitTmpTex = nullptr; }
 	m_blitTmpW = m_blitTmpH = 0u; m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
+	const bool restoreDisplay = m_displayModeChanged || m_presenter.IsExclusiveFullscreen() || g_cfg.exclusiveFullscreen ||
+	                            (pPP && (m_pp.Windowed != FALSE) != (pPP->Windowed != FALSE));
 	if (pPP) {
 		if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
 		if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
@@ -581,11 +583,13 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 	if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
 		return D3DERR_DEVICELOST;
 
+	// A fresh swap chain already has the right flip state until the first frame or a display-mode change.
+	const bool forceSwapResize = CurrentFrameId() > 1u || restoreDisplay || m_displayModeChanged;
 	RECT cr{};
 	if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
-		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), true);
+		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), forceSwapResize);
 	else
-		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, true);
+		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
 
 	// D3D9 Reset resets all device state to spec defaults; sync both CPU shadow and RenderThread executor.
 	for (int i = 0; i < 8; ++i) m_tex[i] = nullptr;

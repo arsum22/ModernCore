@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include <cstdio>
 #include <dxgi.h>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 namespace {
 struct TestSwapChain {
@@ -48,6 +51,15 @@ int main()
 	check(S_OK, DXGI_ERROR_INVALID_CALL, 1, false, true);
 	check(S_OK, DXGI_ERROR_DEVICE_REMOVED, 1, false, true);
 	check(S_OK, DXGI_ERROR_DEVICE_RESET, 1, false, true);
+	std::ifstream source("src/gfx/d3d11_device_core.cpp");
+	const std::string code((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+	const auto reset = code.find("HRESULT ProxyD3D11Device9::ResetInternal(");
+	const auto end = code.find("HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndScene()", reset);
+	const auto unconditional = code.find("m_pp.BackBufferHeight, true);", reset);
+	if (reset == std::string::npos || end == std::string::npos || unconditional < end) {
+		puts("[FAIL] D3D9 Reset forces a DXGI resize even before submitting the first frame");
+		++failures;
+	}
 	if (failures) return 1;
 	puts("swapchain_transition: PASS");
 	return 0;
