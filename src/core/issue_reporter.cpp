@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -269,19 +270,78 @@ void AppendPart(std::vector<uint8_t> &body, const std::string &boundary,
 	AppendBytes(body, "\r\n", 2);
 }
 
-bool PostMultipartReport(const std::vector<uint8_t> &body, const std::string &boundary, int &outId, DWORD &outStatus)
+enum class ReportResult { Failed, SampledOut, Stored };
+
+// Both stored and sampled-out reports return HTTP 200. Only a complete storage receipt retires a crash.
+ReportResult ParseReportReceipt(std::string_view text, int &outId)
+{
+	auto trim = [&]() { text.remove_prefix((std::min)(text.size(), text.find_first_not_of(" \r\n\t"))); };
+	auto take = [&](std::string_view literal) {
+		trim();
+		if (!text.starts_with(literal)) return false;
+		text.remove_prefix(literal.size());
+		return true;
+	};
+	if (!take("{")) return ReportResult::Failed;
+	bool ok = false, hasSampled = false, sampled = true;
+	int id = -1;
+	do {
+		if (!ok && take("\"ok\"")) {
+			if (!take(":") || !take("true")) return ReportResult::Failed;
+			ok = true;
+		} else if (id < 0 && take("\"id\"")) {
+			if (!take(":")) return ReportResult::Failed;
+			trim();
+			if (text.empty() || text.front() < '0' || text.front() > '9') return ReportResult::Failed;
+			const auto n = std::from_chars(text.data(), text.data() + text.size(), id);
+			if (n.ec != std::errc{} || (text.front() == '0' && n.ptr != text.data() + 1)) return ReportResult::Failed;
+			text.remove_prefix(n.ptr - text.data());
+		} else if (!hasSampled && take("\"sampled\"")) {
+			if (!take(":")) return ReportResult::Failed;
+			sampled = take("true");
+			if (!sampled && !take("false")) return ReportResult::Failed;
+			hasSampled = true;
+		} else {
+			return ReportResult::Failed;
+		}
+	} while (take(","));
+	if (!ok || !take("}")) return ReportResult::Failed;
+	trim();
+	if (!text.empty()) return ReportResult::Failed;
+	if (!sampled && id == 0) return ReportResult::SampledOut;
+	if (!sampled || id <= 0) return ReportResult::Failed;
+	outId = id;
+	return ReportResult::Stored;
+}
+
+ReportResult ReadReportReceipt(HINTERNET request, int &outId)
+{
+	char data[4096];
+	DWORD used = 0;
+	for (;;) {
+		DWORD available = 0;
+		if (!WinHttpQueryDataAvailable(request, &available)) return ReportResult::Failed;
+		if (available == 0) return ParseReportReceipt({data, used}, outId);
+		if (available > sizeof(data) - used) return ReportResult::Failed;
+		DWORD got = 0;
+		if (!WinHttpReadData(request, data + used, available, &got) || got == 0) return ReportResult::Failed;
+		used += got;
+	}
+}
+
+ReportResult PostMultipartReport(const std::vector<uint8_t> &body, const std::string &boundary, int &outId, DWORD &outStatus)
 {
 	outId = 0;
 	outStatus = 0;
 	HINTERNET hSess = WinHttpOpen(L"ModernCore/1.3-beta-unstable", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 	                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-	if (!hSess) return false;
+	if (!hSess) return ReportResult::Failed;
 	WinHttpSetTimeouts(hSess, 5000, 5000, 15000, 15000);
 
 	HINTERNET hConn = WinHttpConnect(hSess, kReportHost, kReportPort, 0);
 	HINTERNET hReq  = hConn ? WinHttpOpenRequest(hConn, L"POST", kReportPath, nullptr,
 	                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : nullptr;
-	bool ok = false;
+	ReportResult result = ReportResult::Failed;
 	if (hReq) {
 		std::wstring ctype = L"Content-Type: multipart/form-data; boundary=";
 		for (char c : boundary) ctype.push_back(static_cast<wchar_t>(c));
@@ -291,34 +351,16 @@ bool PostMultipartReport(const std::vector<uint8_t> &body, const std::string &bo
 			static_cast<DWORD>(body.size()), 0);
 		if (sent && WinHttpReceiveResponse(hReq, nullptr)) {
 			DWORD statusSize = sizeof(outStatus);
-			WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-			                    WINHTTP_HEADER_NAME_BY_INDEX, &outStatus, &statusSize, WINHTTP_NO_HEADER_INDEX);
-			std::string resp;
-			for (;;) {
-				DWORD avail = 0;
-				if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0) break;
-				const size_t prev = resp.size();
-				resp.resize(prev + avail);
-				DWORD got = 0;
-				if (!WinHttpReadData(hReq, &resp[prev], avail, &got)) break;
-				resp.resize(prev + got);
-				if (resp.size() > 4096) break;
-			}
-			if (outStatus == 200u) {
-				const size_t p = resp.find("\"id\"");
-				if (p != std::string::npos) {
-					const size_t colon = resp.find(':', p);
-					if (colon != std::string::npos)
-						outId = atoi(resp.c_str() + colon + 1);
-				}
-				ok = true;
-			}
+			if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+			                        WINHTTP_HEADER_NAME_BY_INDEX, &outStatus, &statusSize, WINHTTP_NO_HEADER_INDEX) &&
+			    outStatus == 200u)
+				result = ReadReportReceipt(hReq, outId);
 		}
 		WinHttpCloseHandle(hReq);
 	}
 	if (hConn) WinHttpCloseHandle(hConn);
 	WinHttpCloseHandle(hSess);
-	return ok;
+	return result;
 }
 
 struct WorkerArgs {
@@ -388,8 +430,8 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 
 	int repId = 0;
 	DWORD status = 0;
-	const bool ok = PostMultipartReport(body, boundary, repId, status);
-	if (ok) {
+	const auto result = PostMultipartReport(body, boundary, repId, status);
+	if (result == ReportResult::Stored) {
 		LogInfo("IssueReporter: uploaded report #%d (%zu B, silent=%d)",
 		        repId, body.size(), silent ? 1 : 0);
 		if (!silent) {
@@ -398,12 +440,14 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 			            repId, static_cast<unsigned>(body.size() / 1024u));
 			SetPendingChat(msg);
 		}
+	} else if (silent && result == ReportResult::SampledOut) {
+		LogInfo("IssueReporter: background report skipped by server sampling");
 	} else {
 		LogWarn("IssueReporter: upload failed (HTTP %lu, body=%zu B, silent=%d)",
 		        static_cast<unsigned long>(status), body.size(), silent ? 1 : 0);
 		if (!silent) {
 			char msg[160];
-			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> ModernCore: saved to ModernCore.log (server upload HTTP %lu)",
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> ModernCore: upload not confirmed (HTTP %lu). See ModernCore.log",
 			            static_cast<unsigned long>(status));
 			SetPendingChat(msg);
 		}
@@ -735,7 +779,7 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 
 	int repId = 0;
 	DWORD status = 0;
-	if (PostMultipartReport(body, boundary, repId, status)) {
+	if (PostMultipartReport(body, boundary, repId, status) == ReportResult::Stored) {
 		if (record.ownsPending && ReadFileTail(pendingPath, kMaxTrace) == pending)
 			DeleteFileA(pendingPath);
 		if (args.fromNextBoot || args.bootDiagOnly)
