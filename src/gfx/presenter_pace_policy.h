@@ -59,6 +59,16 @@ struct GpuBoundNoReplayState {
 };
 
 struct GpuPaceDepthPolicy {
+	static int64_t WaitBudgetQpc(bool yieldOnWork, float effGpu, uint32_t buffers, int64_t freq, int64_t waited)
+	{
+		if (yieldOnWork || !(effGpu > 0.0f && effGpu < 4.0f) || buffers < 4u)
+			return (freq * 35LL) / 1000LL;
+
+		// A new Sim can interrupt Replay on the same outstanding fence. Both waits precede one Present.
+		const int64_t limitMs = (std::max)(8LL, static_cast<int64_t>(effGpu * 4.0f + 4.0f));
+		return (std::max)(0LL, (freq * limitMs) / 1000LL - waited);
+	}
+
 	// On CEF servers (Amazing/Arizona), keep 2-in-flight up to 7.5/9.5 ms so mid/low-end GPUs (Vega 8, GT 740M,
 	// MX130 at 4.5-7.5 ms, #57229/#71973) pipeline smoothly instead of serializing in 1-in-flight lockstep;
 	// wsdCool still drops immediately to 1-in-flight on any real Chromium CEF preemption stall.

@@ -91,11 +91,9 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 	const float rGpu        = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu      = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
 	const bool hasCefGpu    = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
-	// 35 ms safety cap on slow/unknown GPUs; on fast discrete GPUs (<4 ms, >=4 swap buffers) bound NEW_SIM wait so
-	// a transient WDDM preemption never stalls the screen for 35 ms (#49996).
-	const int64_t safetyMs  = (!yieldOnWork && effGpu > 0.0f && effGpu < 4.0f && SwapBufferCount() >= 4u)
-		? (std::max)(8LL, static_cast<int64_t>(effGpu * 4.0f + 4.0f)) : 35LL;
-	const int64_t safetyLimit = (m_qpcFreq * safetyMs) / 1000LL;
+	const int64_t safetyLimit = GpuPaceDepthPolicy::WaitBudgetQpc(
+		yieldOnWork, effGpu, SwapBufferCount(), m_qpcFreq, m_framePaceWaitQpc);
+	if (safetyLimit == 0) return false;
 	auto recordSpinWait = [&](bool haveNow) {
 		if (!haveNow) QueryPerformanceCounter(&now);
 		if (now.QuadPart > t0.QuadPart) {
@@ -460,8 +458,9 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 				const uint64_t nowMs = GetTickCount64();
 				if (nowMs - m_lastRtSpikeLogMs >= 250ull) {
 					m_lastRtSpikeLogMs = nowMs;
-					LogInfo("RT_SPIKE: dt=%.1fms exec=%.1fms pres=%.1fms sim=%.1fms dRB=%u dFull=%u cmd=%uKB",
-					        dtMs, frameExecMs, presMs, simMs, hs.dRb, hs.dFull, hs.cmdBytes / 1024u);
+					LogInfo("RT_SPIKE: dt=%.1fms exec=%.1fms pres=%.1fms sim=%.1fms dRB=%u dFull=%u cmd=%uKB paceWait=%.2fms",
+					        dtMs, frameExecMs, presMs, simMs, hs.dRb, hs.dFull, hs.cmdBytes / 1024u,
+					        static_cast<double>(m_framePaceWaitQpc) * m_qpcToMs);
 				}
 			}
 			IssueReportRecordFrameTiming(hs, m_cachedFocused);

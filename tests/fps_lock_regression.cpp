@@ -30,6 +30,24 @@ void Check(bool cond, const char *fmt, ...)
 	}
 }
 
+void TestGpuWaitAcrossReplayAndSim()
+{
+	using mc::gfx::GpuPaceDepthPolicy;
+	constexpr int64_t freq = 10000000;
+	auto remaining = [](bool replay, float gpu, uint32_t buffers, int64_t spent) {
+		return GpuPaceDepthPolicy::WaitBudgetQpc(replay, gpu, buffers, freq, spent);
+	};
+	// Radmir #66228. A pending Sim interrupts Replay while its GPU event is still outstanding.
+	Check(remaining(false, 0.75f, 8, 0) == 80000, "Fresh fast GPU interval must retain the 8 ms minimum");
+	Check(remaining(false, 0.75f, 8, 67500) == 12500, "NEW_SIM must count the 6.75 ms already waited by Replay");
+	Check(remaining(false, 0.75f, 8, 95000) == 0, "An expired interval cannot get a second wait");
+	Check(remaining(false, 1.5f, 4, 96500) == 3500, "Keep sub-millisecond precision on the adaptive deadline");
+	Check(remaining(true, 0.75f, 8, 80000) == 350000, "Replay must still yield on new work without bypassing GPU pacing");
+	Check(remaining(false, 0.0f, 8, 80000) == 350000, "Unknown GPU keeps conservative pacing");
+	Check(remaining(false, 4.0f, 8, 80000) == 350000, "GPU-bound pacing unchanged");
+	Check(remaining(false, 0.75f, 3, 80000) == 350000, "Three-buffer pacing unchanged");
+}
+
 void TestGpuBoundNoReplayCpuBoundVsGpuBound()
 {
 	using mc::gfx::GpuBoundNoReplayState;
@@ -237,6 +255,7 @@ void TestVsyncLockDetectionAndBoundedRecovery()
 
 int main()
 {
+	TestGpuWaitAcrossReplayAndSim();
 	TestGpuBoundNoReplayCpuBoundVsGpuBound();
 	TestCefGpuPaceDepthNo1InFlightTrap();
 	TestVsyncLockDetectionAndBoundedRecovery();
