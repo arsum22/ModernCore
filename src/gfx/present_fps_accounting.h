@@ -17,6 +17,11 @@ struct PresentFpsAccounting {
 	uint32_t submitted = 0;
 	int64_t lastSubmittedQpc = 0;
 
+	bool IsFirstSubmission(HRESULT result) const
+	{
+		return lastSubmittedQpc == 0 && IsSubmittedPresent(result);
+	}
+
 	int64_t Record(HRESULT result, int64_t nowQpc)
 	{
 		++attempts;

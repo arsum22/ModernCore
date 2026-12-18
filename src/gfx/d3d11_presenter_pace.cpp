@@ -417,6 +417,11 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		nowQpc = li.QuadPart;
 	}
 	const bool windowElapsed = (m_fpsWindowQpc > 0) && ((nowQpc - m_fpsWindowQpc) >= (m_qpcFreq / 2LL));
+	if (m_presentFps.IsFirstSubmission(result)) {
+		RecordLifecycle(LifecycleEvent::PresentFirst, m_swapW, m_swapH);
+		LogInfo("First frame presented (%ux%u, DXGI accepted, frame=%llu, replay=%d)",
+		        m_swapW, m_swapH, static_cast<unsigned long long>(m_lastFrameId), fromReplay);
+	}
 	const int64_t submittedInterval = m_presentFps.Record(result, nowQpc);
 	if (submittedInterval > 0) {
 		const float dtMs = static_cast<float>(static_cast<double>(submittedInterval) * m_qpcToMs);

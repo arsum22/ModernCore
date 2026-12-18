@@ -602,6 +602,7 @@ public:
 		if (g_onDeviceReady)
 			g_onDeviceReady(dev);
 		SentinelSetPhase("RUNNING_M4");
+		LogInfo("Boot: D3D9 device and callbacks ready");
 		*ppDev = dev;
 		return D3D_OK;
 	}

@@ -656,7 +656,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST REC
 
 HRESULT ProxyD3D11Device9::PresentInternal()
 {
-	++m_presentInternalSeq; LARGE_INTEGER tp0{}, tp1{};
+	if (++m_presentInternalSeq == 1u)
+		LogInfo("Boot: entering first D3D9 Present");
+	LARGE_INTEGER tp0{}, tp1{};
 	QueryPerformanceCounter(&tp0); SetSimCpuPhase(kSimPhasePresent);
 	mc::sim::SetRendererOptWidePhase(false);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
@@ -687,14 +689,12 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 		// A failed state command leaves the executor behind the D3D9 shadow until the next full snapshot.
 		const bool complete = m_curCmd->CanReplay();
 		if (!complete) m_needPodSync = true;
+		if (curFrameId == 1u)
+			LogInfo("Boot: submitting first frame (minimized=%d, async=%d)", minimized, g_cfg.asyncPresent);
 		m_presenter.SubmitSlot(m_curSlot,
 		                       m_mainColor ? m_mainColor->Srv() : nullptr,
 		                       m_mainColor ? m_mainColor->Rtv() : nullptr,
 		                       minimized, &m_deferQueue, curFrameId, allowReplay && complete);
-	}
-	if (curFrameId == 1u) {
-		RecordLifecycle(LifecycleEvent::PresentFirst, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
-		LogInfo("First frame presented (%ux%u)", m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	}
 	if (curFrameId == 300u || curFrameId == 600u || curFrameId == 1000u)
 		LogInfo("SimFrame %llu reached (RenderFPS=%.1f)", static_cast<unsigned long long>(curFrameId), m_presenter.MeasuredRenderFps());

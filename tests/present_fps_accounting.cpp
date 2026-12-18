@@ -8,6 +8,25 @@ int main()
 {
 	using mc::gfx::PresentFpsAccounting;
 	PresentFpsAccounting stats{};
+	// A queued frame can be minimized, dropped or refused. Only the first real S_OK counts.
+	auto present = [&](HRESULT result, int64_t tick) {
+		const bool first = stats.IsFirstSubmission(result);
+		stats.Record(result, tick);
+		return first;
+	};
+	const bool occluded = present(DXGI_STATUS_OCCLUDED, 1);
+	const bool failed = present(DXGI_ERROR_DEVICE_REMOVED, 2);
+	stats.ResetWindow();
+	const bool first = present(S_OK, 3);
+	stats.ResetWindow();
+	const bool later = present(S_OK, 4);
+	if (occluded || failed || !first || later) {
+		std::puts("FAIL: boot milestone must wait for the first accepted Present even across FPS windows");
+		return 1;
+	}
+	stats = {};
+	if (!present(S_OK, 1)) return 1;
+	stats = {};
 	if (stats.Record(DXGI_STATUS_OCCLUDED, 1) != 0 || stats.submitted != 0 ||
 	    stats.Record(S_OK, 10) != 0 || stats.submitted != 1 ||
 	    stats.Record(DXGI_ERROR_WAS_STILL_DRAWING, 11) != 0 ||
