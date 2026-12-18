@@ -268,7 +268,23 @@ bool WorldTextGpuRenderer::EnsureResources(uint32_t vpH)
 		return true;
 	}
 	if (!m_dev) return false;
+	if (!CreateGpuResources()) {
+		// Draw retries on the same device. Don't overwrite live COM references on retry.
+		ReleaseGpuResources();
+		return false;
+	}
 
+	m_scratchBmp.reserve(4096u);
+	RebuildFont(spec.lfHeight, spec.weight, spec.italic, spec.charSet,
+	            spec.quality, spec.pitchAndFamily, spec.faceName, spec.generation);
+	m_initOk = true;
+	LogInfo("WorldTextGpuRenderer: initialized (1024x1024 glyph atlas, lfHeight=%d @ %up, max %u glyphs, defBuf=%d)",
+	        m_fontPx, static_cast<unsigned>(vpH), m_maxGlyphInsts, m_useDefaultInstBuf ? 1 : 0);
+	return true;
+}
+
+bool WorldTextGpuRenderer::CreateGpuResources()
+{
 	std::vector<uint8_t> vsBc, psOutBc, psBc;
 	if (!CompileHlsl(kWorldTextShaderSrc, sizeof(kWorldTextShaderSrc) - 1, "WtVSMain", "vs_4_0", vsBc) ||
 	    !CompileHlsl(kWorldTextShaderSrc, sizeof(kWorldTextShaderSrc) - 1, "WtPSOutline", "ps_4_0", psOutBc) ||
@@ -372,12 +388,6 @@ bool WorldTextGpuRenderer::EnsureResources(uint32_t vpH)
 	rd.DepthClipEnable = FALSE;
 	if (FAILED(m_dev->CreateRasterizerState(&rd, &m_rsNoCull))) return false;
 
-	m_scratchBmp.reserve(4096u);
-	RebuildFont(spec.lfHeight, spec.weight, spec.italic, spec.charSet,
-	            spec.quality, spec.pitchAndFamily, spec.faceName, spec.generation);
-	m_initOk = true;
-	LogInfo("WorldTextGpuRenderer: initialized (1024x1024 glyph atlas, lfHeight=%d @ %up, max %u glyphs, defBuf=%d)",
-	        m_fontPx, static_cast<unsigned>(vpH), m_maxGlyphInsts, m_useDefaultInstBuf ? 1 : 0);
 	return true;
 }
 
@@ -391,12 +401,7 @@ void WorldTextGpuRenderer::Shutdown()
 	m_dibBits = nullptr;
 	m_fontPx  = 0;
 	m_fontGen = 0u;
-	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
-	rel(m_rsNoCull); rel(m_dsOff); rel(m_blend); rel(m_sampler);
-	rel(m_atlasSrv); rel(m_atlasTex);
-	for (uint32_t i = 0; i < kInstRing; ++i) { rel(m_instSrv[i]); rel(m_instBuf[i]); }
-	m_instRingIdx = 0u;
-	rel(m_cb); rel(m_identIdsVb); rel(m_il); rel(m_psOutline); rel(m_ps); rel(m_vs);
+	ReleaseGpuResources();
 	m_glyphs.clear();
 	m_atlasCpu.clear();
 	m_atlasDirty       = false;
@@ -409,6 +414,16 @@ void WorldTextGpuRenderer::Shutdown()
 	m_cachedBatchCount = 0u;
 	m_initOk = false;
 	m_dev = nullptr;
+}
+
+void WorldTextGpuRenderer::ReleaseGpuResources()
+{
+	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
+	rel(m_rsNoCull); rel(m_dsOff); rel(m_blend); rel(m_sampler);
+	rel(m_atlasSrv); rel(m_atlasTex);
+	for (uint32_t i = 0; i < kInstRing; ++i) { rel(m_instSrv[i]); rel(m_instBuf[i]); }
+	m_instRingIdx = 0u;
+	rel(m_cb); rel(m_identIdsVb); rel(m_il); rel(m_psOutline); rel(m_ps); rel(m_vs);
 }
 
 const WorldTextGpuRenderer::GlyphInfo &WorldTextGpuRenderer::GetOrRasterizeGlyph(wchar_t ch, bool &dirtyOut)
