@@ -643,6 +643,8 @@ bool ProxyD3D11Device9::TryRenameTexForMidFrameOverwrite(D11Surface9 *owner, ID3
 	}
 	ID3D11Texture2D *oldTex = nullptr;
 	ID3D11ShaderResourceView *oldSrv = nullptr, *oldSrvMip0 = nullptr;
+	// The initial upload can still target the old backing when LockRect detached its CPU bytes.
+	if (owner->HasInflightUploads()) m_presenter.Drain();
 	t->SwapBacking(newTex, newSrv, newSrvMip0, oldTex, oldSrv, oldSrvMip0);
 	auto relUnk = [](void *p) { static_cast<IUnknown *>(p)->Release(); };
 	auto &cmd = Cmd();

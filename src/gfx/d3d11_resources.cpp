@@ -537,11 +537,20 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 	const bool needEvictedRestore = wasEmpty && m_uploadedOnce && !isDiscard &&
 	                                (!isFullRect || isReadOnly || singleLvlRgba);
 	const bool willReadback       = (m_isMainBB || m_gpuWritten || needEvictedRestore) && m_dev && m_tex;
-	if ((!isReadOnly || willReadback) && HasInflightUploads() && m_dev)
+	if (willReadback && HasInflightUploads())
 		m_dev->DrainStaticTexUploads();
 	// Skip pointless 1-8 MB memset(0) when ReadbackSurfaceToCpu or a full-rect write is about to overwrite the entire CPU buffer.
 	const bool wantZero = !willReadback && (!isFullRect || isReadOnly);
-	if (!EnsureCpuBuf(wantZero) || ((!isReadOnly || willReadback) && !m_cpuBuf.ensureWritable())) {
+	bool ready = EnsureCpuBuf(wantZero);
+	if (ready && (!isReadOnly || willReadback) && !m_cpuBuf.ensureWritable()) {
+		// The upload owns its snapshot. Only wait on a CPU write when detaching it failed.
+		ready = false;
+		if (!willReadback && m_dev && HasInflightUploads()) {
+			m_dev->DrainStaticTexUploads();
+			ready = m_cpuBuf.ensureWritable();
+		}
+	}
+	if (!ready) {
 		*pLockedRect = {};
 		return D3DERR_OUTOFVIDEOMEMORY;
 	}
