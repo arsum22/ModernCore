@@ -412,9 +412,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurfac
 
 	ApiLockGuard lock(&m_apiLock);
 	if (!ReadbackSurfaceToCpu(s, "GetRTData")) return E_FAIL;
-	d->EnsureCpuBuf();
-	d->CpuBuf().ensureWritable(true);
-	if (d->CpuBuf().empty() || d->CpuBuf().isShared()) return D3DERR_OUTOFVIDEOMEMORY;
+	if (!d->EnsureCpuBuf() || !d->CpuBuf().ensureWritable()) return D3DERR_OUTOFVIDEOMEMORY;
 	const uint32_t h = (std::min)(s->Desc().Height, d->Desc().Height);
 	const uint32_t row = (std::min)(static_cast<uint32_t>(s->CpuPitch()), static_cast<uint32_t>(d->CpuPitch()));
 	for (uint32_t y = 0; y < h; ++y) {
@@ -961,9 +959,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	RecordLifecycle(LifecycleEvent::F8Readback, surf->Desc().Width, surf->Desc().Height);
 
 	auto &out = cpuDestination ? *cpuDestination : *surf;
-	out.EnsureCpuBuf();
-	out.CpuBuf().ensureWritable(false);
-	if (out.CpuBuf().empty() || out.CpuBuf().isShared()) return false;
+	if (!out.EnsureCpuBuf() || !out.CpuBuf().ensureWritable()) return false;
 	const uint32_t w = surf->Desc().Width;
 	const uint32_t h = surf->Desc().Height;
 	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());

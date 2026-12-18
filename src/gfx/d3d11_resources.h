@@ -57,35 +57,35 @@ public:
 		return m_blk;
 	}
 
-	void ensureWritable(bool preserveContents)
+	[[nodiscard]] bool ensureWritable()
 	{
-		if (!isShared()) return;
+		if (empty()) return false;
+		if (!isShared()) return true;
 		const size_t n = m_blk->sz;
 		uint8_t *p = RawByteBufAlloc(n);
 		auto *nb = p ? new (std::nothrow) SharedBlock{ p, n, { 1u } } : nullptr;
-		if (!nb) { if (p) RawByteBufRecycle(p, n); return; }
-		if (m_blk->ptr)
-			memcpy(p, m_blk->ptr, n);
-		else if (p)
-			memset(p, 0, n);
-		(void)preserveContents;
+		if (!nb) { if (p) RawByteBufRecycle(p, n); return false; }
+		// Full-surface locks can still update only RGB. The queued upload owns the previous alpha.
+		memcpy(p, m_blk->ptr, n);
 		m_blk->Release();
 		m_blk = nb;
+		return true;
 	}
 
-	void allocate(size_t n, bool zeroInit)
+	[[nodiscard]] bool allocate(size_t n, bool zeroInit)
 	{
-		if (n == 0) { clear(); return; }
+		if (n == 0) { clear(); return false; }
 		if (!m_blk || m_blk->sz != n) {
 			clear();
 			uint8_t *p = RawByteBufAlloc(n);
 			m_blk = p ? new (std::nothrow) SharedBlock{ p, n, { 1u } } : nullptr;
 			if (!m_blk && p) RawByteBufRecycle(p, n);
 		}
-		if (zeroInit && m_blk && m_blk->ptr) {
-			ensureWritable(false);
-			if (m_blk && m_blk->ptr) memset(m_blk->ptr, 0, m_blk->sz);
+		if (zeroInit) {
+			if (!ensureWritable()) return false;
+			memset(m_blk->ptr, 0, m_blk->sz);
 		}
+		return !empty();
 	}
 
 private:
@@ -214,7 +214,7 @@ public:
 	void MarkNeedsFullInit() { m_needsFullInit = true; }
 	void AttachGpuShadowTex(ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
 	                        bool pooled = false, DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN);
-	void EnsureCpuBuf(bool zeroInit = false);
+	[[nodiscard]] bool EnsureCpuBuf(bool zeroInit = false);
 	bool TryTrimCpuBufIfTransient(bool forceDrop = false);
 	ID3D11RenderTargetView *EnsureRtv();
 

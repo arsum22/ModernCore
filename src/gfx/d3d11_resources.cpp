@@ -501,13 +501,13 @@ ID3D11RenderTargetView *D11Surface9::EnsureRtv()
 	return m_rtv;
 }
 
-void D11Surface9::EnsureCpuBuf(bool zeroInit)
+bool D11Surface9::EnsureCpuBuf(bool zeroInit)
 {
 	const uint32_t pitch = CalcMipRowPitch(m_desc.Format, m_desc.Width);
 	const uint32_t size  = CalcMipSliceSize(m_desc.Format, m_desc.Width, m_desc.Height);
-	if (m_cpuBuf.size() != size)
-		m_cpuBuf.allocate(size, zeroInit);
+	if (m_cpuBuf.size() != size && !m_cpuBuf.allocate(size, zeroInit)) return false;
 	m_cpuPitch = static_cast<int>(pitch);
+	return !m_cpuBuf.empty();
 }
 
 bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
@@ -541,13 +541,13 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 		m_dev->DrainStaticTexUploads();
 	// Skip pointless 1-8 MB memset(0) when ReadbackSurfaceToCpu or a full-rect write is about to overwrite the entire CPU buffer.
 	const bool wantZero = !willReadback && (!isFullRect || isReadOnly);
-	EnsureCpuBuf(wantZero);
-	if (m_cpuBuf.empty()) return D3DERR_OUTOFVIDEOMEMORY;
+	if (!EnsureCpuBuf(wantZero) || ((!isReadOnly || willReadback) && !m_cpuBuf.ensureWritable())) {
+		*pLockedRect = {};
+		return D3DERR_OUTOFVIDEOMEMORY;
+	}
 
 	m_lockReadOnly = isReadOnly;
 	m_lockDiscard  = isDiscard;
-	if (!isReadOnly || willReadback)
-		m_cpuBuf.ensureWritable(!willReadback && !m_lockDiscard);
 	if (m_lockDiscard) m_hasPartialLock = false;
 	m_hasLockRect  = !isFullRect;
 	if (pRect) m_lockRect = *pRect;

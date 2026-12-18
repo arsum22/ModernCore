@@ -477,9 +477,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetFrontBufferData(UINT swapChain, 
 		return D3D_OK;
 	}
 	if (!ReadbackSurfaceToCpu(m_mainColor, "GetFrontBuf", true)) return E_FAIL;
-	d->EnsureCpuBuf();
-	d->CpuBuf().ensureWritable(false);
-	if (d->CpuBuf().empty() || d->CpuBuf().isShared()) return D3DERR_OUTOFVIDEOMEMORY;
+	if (!d->EnsureCpuBuf() || !d->CpuBuf().ensureWritable()) return D3DERR_OUTOFVIDEOMEMORY;
 	RECT client{0, 0, static_cast<LONG>(d->Desc().Width), static_cast<LONG>(d->Desc().Height)};
 	if (m_hwnd && (d->Desc().Width != m_mainColor->Desc().Width || d->Desc().Height != m_mainColor->Desc().Height)) {
 		RECT cr{};
