@@ -7,6 +7,15 @@
 
 namespace mc::gfx {
 
+enum class PresentWork : uint8_t { Flush, Minimized, Visible };
+
+inline PresentWork ClassifyPresentWork(bool minimized, bool hasColor)
+{
+	// Readback and upload submissions also suppress Present, but their caller may be blocked on the result.
+	if (!hasColor) return PresentWork::Flush;
+	return minimized ? PresentWork::Minimized : PresentWork::Visible;
+}
+
 struct GpuBoundNoReplayState {
 	uint32_t noReplaySimStreak = 0u;
 	uint32_t gpuRecoverStreak  = 0u;

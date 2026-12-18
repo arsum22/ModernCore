@@ -792,10 +792,14 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	const float curFps = m_measuredRenderFps.load(std::memory_order_relaxed);
 	const bool wantInterp = g_cfg.cameraInterp && !subtickDownsample && !lockStepDownsample &&
 	                        (effCfgSimHz > 0u) && (cap == 0u || cap > effCfgSimHz) && !UpdateGpuBoundNoReplay(effCfgSimHz, cap, curFps);
-	const bool paceWithCap = !wi.isMinimized && (wi.colorSrv != nullptr) &&
+	const auto work = ClassifyPresentWork(wi.isMinimized, wi.colorSrv != nullptr);
+	const bool visible = work == PresentWork::Visible;
+	const bool paceWithCap = visible &&
 	                         wantInterp && wi.allowReplay && (cap > 0u) && (effCfgSimHz == 0u || cap != effCfgSimHz);
-	if (wi.isMinimized) { WaitForGpuPaceSlot(1u, false); Sleep(16); }
-	else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundState.active) &&
+	if (!visible) {
+		WaitForGpuPaceSlot(1u, false);
+		if (work == PresentWork::Minimized) Sleep(16);
+	} else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundState.active) &&
 	         g_cfg.decoupledTick && !ShouldBypassGpuPaceQuery(cap, curFps))
 		WaitForGpuPaceSlot(wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u) : 2u, false);
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);
@@ -839,11 +843,11 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	if (doGpuQ) { PollGpuTimer(); m_ctx->Begin(m_tsDisjoint[m_tsWriteIdx]); m_ctx->End(m_tsStart[m_tsWriteIdx]); }
 
 	const bool canPinReplay = wantInterp && wi.allowReplay && g_cfg.decoupledTick && (g_cfg.simHz > 0u) && (cap == 0u || cap > g_cfg.simHz) &&
-	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(g_cfg.simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && !wi.isMinimized && wi.colorSrv != nullptr && wi.mainRtv != nullptr;
+	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(g_cfg.simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && visible && wi.mainRtv != nullptr;
 	m_lastCanPinReplay = canPinReplay;
 	ID3D11Texture2D *simColorTex = nullptr;
 	bool simMatchSwap = false;
-	if (!wi.isMinimized && m_bbTex && m_bbRtv && wi.colorSrv) {
+	if (visible && m_bbTex && m_bbRtv) {
 		ID3D11Resource *srcRes = nullptr;
 		wi.colorSrv->GetResource(&srcRes);
 		if (srcRes) {
@@ -856,7 +860,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 			srcRes->Release();
 		}
 	}
-	const bool simCanDirectBb = !wi.isMinimized && !lockStepDownsample && !m_gammaState.IsActive() && simMatchSwap && m_bbRtv && m_bbTex;
+	const bool simCanDirectBb = visible && !lockStepDownsample && !m_gammaState.IsActive() && simMatchSwap && m_bbRtv && m_bbTex;
 	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
 	const bool willRefreshSim = canPinReplay && wantInterp && m_liveViewFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
 	                            simCanDirectBb && m_exec.LastSimDirectBb() && (m_lastCmdBytes >= 65536u || m_localEmaSimLeadMs >= 1.2f);
@@ -883,7 +887,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	if (wi.releaseQueue && wi.frameId >= 3u)
 		wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
 	bool gpuQEnded = !(doGpuQ && prepSkipped);
-	if (!wi.isMinimized && wi.colorSrv) {
+	if (visible) {
 		bool allowPresent = true;
 		if (subtickDownsample || presentStride == 1u) allowPresent = true;
 		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }

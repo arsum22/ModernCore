@@ -30,6 +30,17 @@ void Check(bool cond, const char *fmt, ...)
 	}
 }
 
+void TestReadbackDoesNotThrottle()
+{
+	using namespace mc::gfx;
+	// A synchronous readback after a main draw and an arena flush both suppress Present.
+	// The Sim thread is waiting on their completion, even when the window is visible.
+	Check(ClassifyPresentWork(true, false) == PresentWork::Flush, "Readback incurred the minimized-window sleep");
+	Check(ClassifyPresentWork(false, false) == PresentWork::Flush, "Colorless work cannot present");
+	Check(ClassifyPresentWork(true, true) == PresentWork::Minimized, "Minimized game lost its throttle");
+	Check(ClassifyPresentWork(false, true) == PresentWork::Visible, "Visible game must present");
+}
+
 void TestGpuWaitAcrossReplayAndSim()
 {
 	using mc::gfx::GpuPaceDepthPolicy;
@@ -286,6 +297,7 @@ void TestVsyncLockDetectionAndBoundedRecovery()
 
 int main()
 {
+	TestReadbackDoesNotThrottle();
 	TestGpuWaitAcrossReplayAndSim();
 	TestSparseReplayGpuPace();
 	TestGpuBoundNoReplayCpuBoundVsGpuBound();
