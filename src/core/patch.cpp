@@ -691,13 +691,21 @@ bool IsSupersededPluginFilename(LPCWSTR path, char *outBase, size_t outCap)
 		const unsigned ch = static_cast<unsigned>(*p);
 		lower[n++] = (ch < 128u) ? static_cast<char>(tolower(static_cast<int>(ch))) : '?';
 	}
+	if (base[n]) return false;
 	lower[n] = '\0';
-	const char *dot = strrchr(lower, '.');
-	if (dot && strcmp(dot, ".asi") != 0 && strcmp(dot, ".dll") != 0)
-		return false;
-	if (strstr(lower, "modernfpsboost") == nullptr &&
-	    strstr(lower, "moderndisplay") == nullptr &&
-	    strstr(lower, "moderntick") == nullptr) {
+	if (char *dot = strrchr(lower, '.')) {
+		if (strcmp(dot, ".asi") != 0 && strcmp(dot, ".dll") != 0) return false;
+		*dot = '\0';
+	}
+	// Loaders use ordering prefixes and browsers append copy numbers. A shared substring
+	// alone also matches unrelated plugins such as ModernTicket.asi (#13).
+	const char *stem = lower + strspn(lower, " !#_-.0123456789");
+	if (char *copy = strrchr(lower, '('); copy && copy > stem && copy[-1] == ' ') {
+		const size_t digits = strspn(copy + 1, "0123456789");
+		if (digits && strcmp(copy + 1 + digits, ")") == 0) copy[-1] = '\0';
+	}
+	if (strcmp(stem, "modernfpsboost") != 0 && strcmp(stem, "moderndisplay") != 0 &&
+	    strcmp(stem, "moderntick") != 0 && strcmp(stem, "moderntickbysoftikinquisitor") != 0) {
 		return false;
 	}
 	if (outBase && outCap > 0) {

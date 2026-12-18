@@ -426,6 +426,27 @@ void RunE2eSubprocess(const char *flag, const char *tag, const char *asiPath)
 	RemoveDirectoryA(dir.c_str());
 }
 
+void TestSupersededPluginNames()
+{
+	char logged[128]{};
+	const auto skipped = [&](const wchar_t *path) {
+		return mc::IsSupersededPluginFilename(path, logged, sizeof(logged));
+	};
+	Check(skipped(L"C:\\Games\\ModernFPSBoost.ASI") && strcmp(logged, "ModernFPSBoost.ASI") == 0,
+	      "#13: standalone booster or original log spelling lost");
+	Check(skipped(L"scripts/ModernTickBySoftikInquisitor.dll") && skipped(L"ModernTick") &&
+	      skipped(L"00_ModernDisplay.asi") && skipped(L"!ModernFPSBoost (1).asi"),
+	      "#13: a known standalone plugin is no longer recognized");
+	Check(!skipped(L"ModernTicket.asi") && !skipped(L"MyModernTick.asi"),
+	      "#13: unrelated ASI skipped because of a partial name");
+	Check(!skipped(L"ModernDisplayHelper.dll") && !skipped(L"ModernFpsBoost_Config.asi"),
+	      "#13: a companion module was treated as a standalone plugin");
+	Check(!skipped(L"x/ModernTick.asi/other.dll") && !skipped(L"ModernDisplay.asi.bak"),
+	      "#13: guard matched a directory or a different extension");
+	const std::wstring longName = L"ModernTick" + std::wstring(128, L'0') + L".other";
+	Check(!skipped(longName.c_str()), "#13: truncated filename matched a plugin");
+}
+
 void Test4_LiveModernCoreEndToEnd()
 {
 	const char *asiPath = "build\\ModernCore.asi";
@@ -449,6 +470,7 @@ int main(int argc, char **argv)
 	Test1_InitPathsDoesNotRenameModule();
 	Test2_SentinelDoesNotDropToL1WithNonSystemD3D9();
 	Test3_BootSentinelMultiLaunchRecovery();
+	TestSupersededPluginNames();
 	Test4_LiveModernCoreEndToEnd();
 
 	if (g_fails == 0) {
