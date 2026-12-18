@@ -88,9 +88,12 @@ private:
 		uint32_t               instCount   = 0u;
 	};
 	static constexpr uint32_t kMaxCachedBatches = 16u;
+	// Four virtual-GPU buffers at this limit consume 32 MiB in the x86 process.
+	static constexpr uint32_t kGlyphInstanceLimit = 131072u;
 
 	bool EnsureResources(uint32_t vpH);
 	bool CreateGpuResources();
+	bool CreateInstanceBuffers(uint32_t capacity);
 	void ReleaseGpuResources();
 	bool RebuildFont(int32_t lfHeight, uint32_t weight, uint8_t italic, uint8_t charSet,
 	                 uint8_t quality, uint8_t pitchAndFamily, const wchar_t *faceName, uint32_t fontGen);
