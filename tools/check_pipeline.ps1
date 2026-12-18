@@ -155,6 +155,7 @@ cl /nologo /std:c++20 /EHsc /O2 /arch:SSE2 /W4 /WX /utf-8 /DNOMINMAX tools\mc_be
 build\tests\mc_bench.exe > "$outFile"
 exit /b %ERRORLEVEL%
 "@
+    if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile -Force }
     $rc = Run-InVs32 $bat
     if (Test-Path $outFile) {
         $txt = Get-Content -Path $outFile -Raw
@@ -168,6 +169,13 @@ exit /b %ERRORLEVEL%
     }
 
     $cur = Parse-BenchMetrics $txt
+    $fpsKeys = @("immediate_fps", "replay_cl_fps", "mega_draw_fps", "msaa1x_fps", "msaa4x_fps", "msaa8x_fps")
+    $msKeys = @("cef_arz_gpu_ms", "cef_amz_gpu_ms", "los_sse2_ms")
+    foreach ($k in ($fpsKeys + $msKeys)) {
+        if (-not $cur.Contains($k) -or [double]$cur[$k] -le 0) {
+            throw "Missing or invalid benchmark metric '$k'. Baseline left unchanged."
+        }
+    }
     if ($SaveBaseline -or -not (Test-Path $BaselinePath)) {
         $cur | ConvertTo-Json -Depth 4 | Set-Content -Path $BaselinePath -Encoding UTF8
         Write-Host "  [BASELINE] Saved local FPS baseline -> build\bench_baseline.json" -ForegroundColor Yellow
@@ -175,35 +183,35 @@ exit /b %ERRORLEVEL%
     }
 
     $base = Get-Content -Path $BaselinePath -Raw | ConvertFrom-Json
+    foreach ($k in ($fpsKeys + $msKeys)) {
+        $value = [double]$base.$k
+        if ($value -le 0 -or [double]::IsNaN($value) -or [double]::IsInfinity($value)) {
+            throw "Missing or invalid baseline metric '$k'. Review the local baseline."
+        }
+    }
     Write-Host ""
     Write-Host "  --- BASELINE DIFF (vs build\bench_baseline.json) ---" -ForegroundColor Cyan
     $regressions = 0
-    $fpsKeys = @("immediate_fps", "replay_cl_fps", "mega_draw_fps", "msaa1x_fps", "msaa4x_fps", "msaa8x_fps")
-    foreach ($k in $fpsKeys) {
-        if ($cur.Contains($k) -and $base.PSObject.Properties[$k]) {
-            $c = [double]$cur[$k]; $b = [double]$base.$k
-            if ($b -gt 0) {
-                $pct = (($c - $b) / $b) * 100.0
-                $tag = if ($pct -lt -15.0) { $regressions++; "[REGR]" } elseif ($pct -gt 5.0) { "[FAST]" } else { "[ OK ]" }
-                $clr = if ($pct -lt -15.0) { "Red" } elseif ($pct -gt 5.0) { "Green" } else { "Gray" }
-                Write-Host ("  {0} {1,-16}: {2,7:N0} FPS  (base {3,7:N0}, {4:+0.0;-0.0;0.0}%)" -f $tag, $k, $c, $b, $pct) -ForegroundColor $clr
-            }
+    foreach ($k in ($fpsKeys + $msKeys)) {
+        # Compare decimal measurements directly so exact boundaries cannot round into failures.
+        $c = [decimal]$cur[$k]
+        $b = [decimal]$base.$k
+        $pct = (($c - $b) / $b) * 100
+        if ($k -in $fpsKeys) {
+            $regressed = $c * 100 -lt $b * 85
+            $faster = $pct -gt 5
+            $fmt = "  {0} {1,-16}: {2,7:N0} FPS  (base {3,7:N0}, {4:+0.0;-0.0;0.0}%)"
+        } else {
+            $regressed = $c * 100 -gt $b * 125
+            $faster = $pct -lt -5
+            $fmt = "  {0} {1,-16}: {2,7:N3} ms   (base {3,7:N3}, {4:+0.0;-0.0;0.0}%)"
         }
-    }
-    $msKeys = @("cef_arz_gpu_ms", "cef_amz_gpu_ms", "los_sse2_ms")
-    foreach ($k in $msKeys) {
-        if ($cur.Contains($k) -and $base.PSObject.Properties[$k]) {
-            $c = [double]$cur[$k]; $b = [double]$base.$k
-            if ($b -gt 0) {
-                $pct = (($c - $b) / $b) * 100.0
-                $tag = if ($pct -gt 25.0 -and ($c - $b) -gt 0.15) { $regressions++; "[REGR]" } elseif ($pct -lt -5.0) { "[FAST]" } else { "[ OK ]" }
-                $clr = if ($tag -eq "[REGR]") { "Red" } elseif ($tag -eq "[FAST]") { "Green" } else { "Gray" }
-                Write-Host ("  {0} {1,-16}: {2,7:N3} ms   (base {3,7:N3}, {4:+0.0;-0.0;0.0}%)" -f $tag, $k, $c, $b, $pct) -ForegroundColor $clr
-            }
-        }
+        $tag = if ($regressed) { $regressions++; "[REGR]" } elseif ($faster) { "[FAST]" } else { "[ OK ]" }
+        $clr = if ($regressed) { "Red" } elseif ($faster) { "Green" } else { "Gray" }
+        Write-Host ($fmt -f $tag, $k, $c, $b, $pct) -ForegroundColor $clr
     }
     if ($regressions -gt 0) {
-        Write-Host "  [WARN] Detected $regressions performance regression(s) vs baseline!" -ForegroundColor Yellow
+        throw "Detected $regressions performance regression(s) vs baseline."
     } else {
         Write-Host "  [PASS] Zero performance regressions vs baseline." -ForegroundColor Green
     }
@@ -221,10 +229,15 @@ cl /nologo /MP /c /O2 /arch:SSE2 /MT /GR- /EHs-c- /W4 /analyze:only /analyze:ext
     src\main.cpp src\core\*.cpp src\input\*.cpp src\sim\*.cpp src\gfx\*.cpp src\retained\*.cpp src\ui\*.cpp > "$AnalyzeLog" 2>&1
 exit /b %ERRORLEVEL%
 "@
+    if (Test-Path -LiteralPath $AnalyzeLog) { Remove-Item -LiteralPath $AnalyzeLog -Force }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $rc = Run-InVs32 $bat
     $sw.Stop()
-    $lines = if (Test-Path $AnalyzeLog) { Get-Content -Path $AnalyzeLog } else { @() }
+    if ($rc -ne 0) { throw "MSVC /analyze failed (exit=$rc). See $AnalyzeLog" }
+    if (-not (Test-Path -LiteralPath $AnalyzeLog) -or (Get-Item -LiteralPath $AnalyzeLog).Length -eq 0) {
+        throw "MSVC /analyze produced no report."
+    }
+    $lines = Get-Content -LiteralPath $AnalyzeLog
     $warns = $lines | Where-Object { $_ -match 'warning C\d+:' }
     Write-Host ("  Completed /analyze in {0:N1}s (exit={1}) | Total analyzer warnings: {2}" -f $sw.Elapsed.TotalSeconds, $rc, $warns.Count) -ForegroundColor Cyan
     if ($warns.Count -gt 0) {
@@ -235,6 +248,8 @@ exit /b %ERRORLEVEL%
         Write-Host "  Full log saved to: build\static_analysis.log" -ForegroundColor Gray
     }
 }
+
+if ($MyInvocation.InvocationName -eq ".") { return }
 
 switch ($Mode.ToLowerInvariant()) {
     "fast" {
