@@ -5,6 +5,7 @@
 //   Suite C: MSAA 4x Alpha-Test cutout (PsRetainedSingleMsaa) resolve pixel proof
 //   Suite D: Circular Radar Stencil Mask (VsFfpRHW + PsFfpColorNoAT) anti-square-radar proof
 //   Suite E: Brightness / Gamma LUT pass (VsBlit + PsBlitGamma) monotonicity proof
+//   Suite H: HBAO pass counts, replay constant uploads, contact shading and destination alpha
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -66,6 +67,7 @@ void ShaderCacheFlush() {}
 // Pull in REAL ModernCore FFP shader & D3D9 transpiler implementations (live compile).
 #include "../src/gfx/d3d11_shaders.cpp"
 #include "../src/gfx/d3d11_shader_transpile.cpp"
+#include "../src/gfx/hbao_pass.cpp"
 
 namespace {
 
@@ -948,6 +950,133 @@ void TestSuiteG_SkinnedPointLights(ID3D11Device *dev, ID3D11DeviceContext *ctx,
 	rtv->Release(); rtTex->Release();
 }
 
+void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
+{
+	constexpr UINT w = 193, h = 141;
+	std::vector<float> z(w * h, 0.025f);
+	for (UINT y = 0; y < h; ++y) {
+		for (UINT x = 0; x < w; ++x) {
+			if (y < 12) z[y * w + x] = 0;
+			else if (x < w / 2 || x > w / 2 + 8) z[y * w + x] = 0.1f / 3.75f;
+		}
+	}
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width = w; td.Height = h; td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+	td.Format = DXGI_FORMAT_R32_FLOAT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA init{z.data(), w * sizeof(float), 0};
+	ID3D11Texture2D *depth = nullptr, *color = nullptr;
+	ID3D11ShaderResourceView *srv = nullptr;
+	ID3D11RenderTargetView *rtv = nullptr;
+	dev->CreateTexture2D(&td, &init, &depth);
+	if (depth) dev->CreateShaderResourceView(depth, nullptr, &srv);
+	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	td.BindFlags = D3D11_BIND_RENDER_TARGET;
+	dev->CreateTexture2D(&td, nullptr, &color);
+	if (color) dev->CreateRenderTargetView(color, nullptr, &rtv);
+	ID3D11Query *stats = nullptr;
+	D3D11_QUERY_DESC query{D3D11_QUERY_PIPELINE_STATISTICS, 0};
+	dev->CreateQuery(&query, &stats);
+	ID3D11DeviceContext *deferred = nullptr;
+	dev->CreateDeferredContext(0, &deferred);
+	mc::gfx::HbaoPass pass{};
+	Check(pass.Init(dev) && srv && rtv && stats && deferred, "HBAO WARP resources");
+	D3DMATRIX proj{};
+	proj._11 = proj._22 = proj._33 = proj._34 = 1.0f;
+	proj._43 = -0.1f;
+	const D3DVIEWPORT9 vp{0, 0, w, h, 0.0f, 1.0f};
+	const float white[] = {1, 1, 1, 0.4f};
+	for (UINT quality = 1; quality <= 2 && srv && rtv && stats && deferred; ++quality) {
+		std::vector<Rgba8> ref, actual;
+		ctx->ClearState();
+		ctx->ClearRenderTargetView(rtv, white);
+		// The diagnostic path keeps the intermediate blur for inspection.
+		pass.Apply(ctx, rtv, nullptr, srv, vp, w, h, proj, 1, quality, 150, false, nullptr, nullptr, true);
+		Check(ReadbackTex2D(dev, ctx, color, w, h, ref), "HBAO reference");
+		int darkest = 255;
+		for (const auto &px : ref) darkest = (std::min)(darkest, int(px.r));
+		Check(darkest < 245 && !ref.empty() && ref[0].r == 255,
+		      "HBAO q%u contact shadow and unobscured sky (min=%d sky=%d)", quality, darkest, ref.empty() ? -1 : ref[0].r);
+		for (int replay = 0; replay <= 1; ++replay) {
+			ctx->ClearRenderTargetView(rtv, white);
+			ctx->Begin(stats);
+			bool used = false, abort = false;
+			pass.Apply(replay ? deferred : ctx, rtv, nullptr, srv, vp, w, h, proj, 1, quality, 150,
+			           replay != 0, &used, &abort);
+			if (replay) {
+				ID3D11CommandList *cl = nullptr;
+				deferred->FinishCommandList(FALSE, &cl);
+				Check(used && !abort && cl, "HBAO q%u replay recorded", quality);
+				uint32_t maps = 0;
+				pass.UpdateReplayClCbs(ctx, 1.0f, true, &maps);
+				Check(maps == 5, "HBAO q%u expected 5 distinct constant uploads, got %u", quality, maps);
+				if (cl) { ctx->ExecuteCommandList(cl, FALSE); cl->Release(); }
+			}
+			ctx->End(stats);
+			Check(ReadbackTex2D(dev, ctx, color, w, h, actual), "HBAO output");
+			D3D11_QUERY_DATA_PIPELINE_STATISTICS result{};
+			const HRESULT resultHr = ctx->GetData(stats, &result, sizeof(result), 0);
+			Check(resultHr == S_OK &&
+			      result.IAPrimitives == (quality == 1 ? 7u : 6u),
+			      "HBAO q%u replay=%d redundant passes, got %llu", quality, replay, result.IAPrimitives);
+			bool ok = !actual.empty() && actual.size() == ref.size();
+			for (size_t i = 0; ok && i < actual.size(); ++i)
+				ok = NearCol(actual[i], ref[i].r, ref[i].g, ref[i].b, 1) && actual[i].a == 102;
+			Check(ok, "HBAO q%u replay=%d RGB within one UNORM step and alpha intact", quality, replay);
+		}
+	}
+	ctx->ClearState();
+	ID3D11Texture2D *msColor = nullptr, *msDepth = nullptr;
+	ID3D11RenderTargetView *msRtv = nullptr;
+	ID3D11DepthStencilView *msDsv = nullptr;
+	ID3D11ShaderResourceView *msSrv = nullptr;
+	td.SampleDesc.Count = 4;
+	dev->CreateTexture2D(&td, nullptr, &msColor);
+	if (msColor) dev->CreateRenderTargetView(msColor, nullptr, &msRtv);
+	td.Format = DXGI_FORMAT_R32_TYPELESS;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL;
+	dev->CreateTexture2D(&td, nullptr, &msDepth);
+	if (msDepth) {
+		D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+		ds.Format = DXGI_FORMAT_D32_FLOAT;
+		ds.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+		dev->CreateDepthStencilView(msDepth, &ds, &msDsv);
+		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+		view.Format = DXGI_FORMAT_R32_FLOAT;
+		view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+		dev->CreateShaderResourceView(msDepth, &view, &msSrv);
+	}
+	Check(msRtv && msDsv && msSrv, "HBAO MSAA4x resources");
+	if (msRtv && msDsv && msSrv && color) {
+		ctx->ClearDepthStencilView(msDsv, D3D11_CLEAR_DEPTH, 0.025f, 0);
+		std::vector<Rgba8> ref, actual;
+		for (int i = 0; i < 2; ++i) {
+			ctx->ClearRenderTargetView(msRtv, white);
+			pass.Apply(ctx, msRtv, msDsv, msSrv, vp, w, h, proj, 1, 2, 150, false, nullptr, nullptr, i == 0);
+			ctx->OMSetRenderTargets(0, nullptr, nullptr);
+			ctx->ResolveSubresource(color, 0, msColor, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+			Check(ReadbackTex2D(dev, ctx, color, w, h, i ? actual : ref), "HBAO MSAA readback");
+		}
+		bool ok = !actual.empty() && actual.size() == ref.size();
+		for (size_t i = 0; ok && i < actual.size(); ++i)
+			ok = NearCol(actual[i], ref[i].r, ref[i].g, ref[i].b, 1) && actual[i].a == 102;
+		Check(ok, "HBAO high MSAA4x blend and alpha");
+	}
+	ctx->ClearState();
+	if (msSrv) msSrv->Release();
+	if (msDsv) msDsv->Release();
+	if (msDepth) msDepth->Release();
+	if (msRtv) msRtv->Release();
+	if (msColor) msColor->Release();
+	pass.Shutdown();
+	if (deferred) deferred->Release();
+	if (stats) stats->Release();
+	if (rtv) rtv->Release();
+	if (color) color->Release();
+	if (srv) srv->Release();
+	if (depth) depth->Release();
+}
+
 } // namespace
 
 int main()
@@ -972,6 +1101,7 @@ int main()
 		TestSuiteDE_RadarStencilAndGamma(dev, ctx, ffpSh);
 		TestSuiteF_PerspectiveTableWFog(dev, ctx, ffpSh);
 		TestSuiteG_SkinnedPointLights(dev, ctx, retSh);
+		TestSuiteH_AmbientOcclusion(dev, ctx);
 	}
 
 	if (retSh.ilSkinned) retSh.ilSkinned->Release();
@@ -988,6 +1118,6 @@ int main()
 		fprintf(stderr, "gpu_regressions: FAILED (%d errors)\n", g_fails);
 		return 1;
 	}
-	printf("gpu_regressions: PASS (FfpDispatch + Prelight Day/Night + Fog 30/100/160m + MSAA4x Cutout + Radar Stencil + Gamma LUT + Persp W-Fog + Skinned PointLights)\n");
+	printf("gpu_regressions: PASS (FfpDispatch + Prelight Day/Night + Fog 30/100/160m + MSAA4x Cutout + Radar Stencil + Gamma LUT + Persp W-Fog + Skinned PointLights + HBAO)\n");
 	return 0;
 }

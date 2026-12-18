@@ -7,18 +7,20 @@
 
 namespace mc::gfx {
 
-// Native D3D11 Variance-Free GTAO/HBAO+ with 4-mip Linear-Z pyramid, plane-aware bilateral blur,
+// Native D3D11 Variance-Free GTAO/HBAO+ with a Linear-Z pyramid, plane-aware bilateral blur,
 // and depth-aware bilateral upsampling. Zero GTA memory reads; zero VRAM allocated when OFF.
 class HbaoPass {
 public:
-	static constexpr uint32_t kLinZMips = 4u;
-	static constexpr uint32_t kCbPasses = 7u;
+	static constexpr uint32_t kLinZMips = 3u; // ComputeGtao clamps the horizon samples to LOD 0..2.
+	static constexpr uint32_t kBlurX = kLinZMips;
+	static constexpr uint32_t kBlurY = kBlurX + 1u;
+	static constexpr uint32_t kCbPasses = kBlurY + 1u;
 
 	bool Init(ID3D11Device *dev);
 	void Shutdown();
 	void ReleaseRuntimeTargets() { ReleaseTargets(); }
 
-	// quality: 1 = Medium (half-res 4x5 + bilateral upsample), 2 = High (full-res 6x6, NVIDIA Inspector HQ look).
+	// Medium uses half-resolution 3x4 sampling and bilateral upsampling. High uses full-resolution 4x5.
 	void Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 	           ID3D11DepthStencilView *curDsv, ID3D11ShaderResourceView *depthSrv,
 	           const D3DVIEWPORT9 &vp, uint32_t rtW, uint32_t rtH,
@@ -45,6 +47,7 @@ private:
 	ID3D11PixelShader        *m_psHbaoMed = nullptr;
 	ID3D11PixelShader        *m_psHbaoHi  = nullptr;
 	ID3D11PixelShader        *m_psBlur    = nullptr;
+	ID3D11PixelShader        *m_psBlurApply = nullptr;
 	ID3D11PixelShader        *m_psApply   = nullptr;
 	ID3D11PixelShader        *m_psApplyMs = nullptr;
 	ID3D11Buffer             *m_cbPass[kCbPasses] = {};

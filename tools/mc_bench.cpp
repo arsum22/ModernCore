@@ -255,6 +255,7 @@ void RunSuite1_Shaders(ID3D11Device *dev, std::string &outFfpVsSrc, std::string 
 		{ "HbaoPsHbaoMed", hbao, "PsHbaoMed", "ps_4_0" },
 		{ "HbaoPsHbaoHi", hbao, "PsHbaoHi", "ps_4_0" },
 		{ "HbaoPsBlur", hbao, "PsBlur", "ps_4_0" },
+		{ "HbaoPsBlurApply", hbao, "PsBlurApply", "ps_4_0" },
 		{ "HbaoPsApply", hbao, "PsApply", "ps_4_0" },
 		{ "HbaoPsLinZMs", hbaoMs, "PsLinZMs", "ps_4_1" },
 		{ "HbaoPsApplyMs", hbaoMs, "PsApplyMs", "ps_4_1" },

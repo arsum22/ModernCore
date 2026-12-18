@@ -134,6 +134,7 @@ int main(int argc, char **argv)
 		{ "PsHbaoMed",                   "ps_4_0", &hbao },
 		{ "PsHbaoHi",                    "ps_4_0", &hbao },
 		{ "PsBlur",                      "ps_4_0", &hbao },
+		{ "PsBlurApply",                 "ps_4_0", &hbao },
 		{ "PsApply",                     "ps_4_0", &hbao },
 		{ "PsLinZMs",                    "ps_4_1", &hbaoMs },
 		{ "PsApplyMs",                   "ps_4_1", &hbaoMs },

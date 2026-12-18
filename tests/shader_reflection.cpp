@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
-// Regression test: compiles & reflects all 61 ModernCore HLSL shaders (register & CB size contracts)
+// Regression test: compiles & reflects all 62 ModernCore HLSL shaders (register & CB size contracts)
 // and verifies real D3D9 SM 2.0/3.0 -> D3D11 shader transpilation on D3D11 WARP.
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -280,6 +280,7 @@ void TestAllBuiltinShaders()
 		{ "PsHbaoMed",   "ps_4_0", &hbao },
 		{ "PsHbaoHi",    "ps_4_0", &hbao },
 		{ "PsBlur",      "ps_4_0", &hbao },
+		{ "PsBlurApply", "ps_4_0", &hbao },
 		{ "PsApply",     "ps_4_0", &hbao },
 		{ "PsLinZMs",    "ps_4_1", &hbaoMs },
 		{ "PsApplyMs",   "ps_4_1", &hbaoMs },
@@ -289,8 +290,14 @@ void TestAllBuiltinShaders()
 		{ "OvVSMain",    "vs_4_0", &ovSrc },
 		{ "OvPSMain",    "ps_4_0", &ovSrc },
 	};
-	for (const auto &it : kExtra)
-		VerifyShaderReflection(it.e, it.p, *it.s, {});
+	const std::vector<BindingExpect> hbaoBindings{
+		{"HbaoCb", 0, 112}, {"gDepth", 0, 0}, {"gDepthMs", 0, 0},
+		{"gAoIn", 1, 0}, {"gLinZ", 2, 0}, {"gPt", 0, 0}
+	};
+	for (const auto &it : kExtra) {
+		if (it.s == &hbao || it.s == &hbaoMs) VerifyShaderReflection(it.e, it.p, *it.s, hbaoBindings);
+		else VerifyShaderReflection(it.e, it.p, *it.s, {});
+	}
 }
 
 bool CompileD3D9Bytecode(const char *hlsl, const char *profile, std::vector<DWORD> &outDwords)
@@ -513,6 +520,6 @@ int main()
 		fprintf(stderr, "shader_reflection: FAILED (%d errors)\n", g_fails);
 		return 1;
 	}
-	printf("shader_reflection: PASS (61 built-in shaders reflected + 4 D3D9 SM2/SM3 transpiler WARP cases)\n");
+	printf("shader_reflection: PASS (62 built-in shaders reflected + 4 D3D9 SM2/SM3 transpiler WARP cases)\n");
 	return 0;
 }

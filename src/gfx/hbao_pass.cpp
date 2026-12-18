@@ -32,6 +32,7 @@ struct alignas(16) HbaoCb {
 	float isHalfRes;      // 1.0 when aoW < rtW
 	float pad[3];         // 112 bytes total (16-byte aligned)
 };
+static_assert(sizeof(HbaoCb) == 112);
 
 #if !defined(MC_HAS_PRECOMPILED_SHADERS)
 static const char kHbaoHlsl[] = R"HLSL(
@@ -331,6 +332,11 @@ float4 PsBlur(VsOut i) : SV_Target {
 	return float4(aoSum / max(wSum, 1e-4), zC, center.z, center.w);
 }
 
+float4 PsBlurApply(VsOut i) : SV_Target {
+	float ao = PsBlur(i).x;
+	return float4(ao, ao, ao, 1.0);
+}
+
 // Aligned 4-tap depth-aware bilateral upsample with closest-depth fallback (ZERO silhouette halos!).
 float4 PsApply(VsOut i) : SV_Target {
 	if (isHalfRes < 0.5) {
@@ -503,7 +509,7 @@ void HbaoPass::Shutdown()
 	rel(m_smpLinear); rel(m_smpPoint);
 	for (uint32_t i = 0; i < kCbPasses; ++i) rel(m_cbPass[i]);
 	rel(m_psApplyMs); rel(m_psLinZMs);
-	rel(m_psApply); rel(m_psBlur); rel(m_psHbaoHi); rel(m_psHbaoMed);
+	rel(m_psApply); rel(m_psBlurApply); rel(m_psBlur); rel(m_psHbaoHi); rel(m_psHbaoMed);
 	rel(m_psDownZ); rel(m_psLinZ); rel(m_vsFull);
 	m_shadersOk = false;
 	m_shaderErr = false;
@@ -515,13 +521,14 @@ bool HbaoPass::EnsureShaders()
 	if (m_shadersOk) return true;
 	if (m_shaderErr || !m_dev) return false;
 
-	std::vector<uint8_t> vsB, lzB, dzB, medB, hiB, blurB, appB;
+	std::vector<uint8_t> vsB, lzB, dzB, medB, hiB, blurB, blurApplyB, appB;
 	const bool ok = CompileShaderVec("VsFull",    "vs_4_0", vsB) &&
 	                CompileShaderVec("PsLinZ",    "ps_4_0", lzB) &&
 	                CompileShaderVec("PsDownZ",   "ps_4_0", dzB) &&
 	                CompileShaderVec("PsHbaoMed", "ps_4_0", medB) &&
 	                CompileShaderVec("PsHbaoHi",  "ps_4_0", hiB) &&
 	                CompileShaderVec("PsBlur",    "ps_4_0", blurB) &&
+	                CompileShaderVec("PsBlurApply", "ps_4_0", blurApplyB) &&
 	                CompileShaderVec("PsApply",   "ps_4_0", appB);
 	if (ok) {
 		ShaderCacheFlush();
@@ -531,6 +538,7 @@ bool HbaoPass::EnsureShaders()
 		m_dev->CreatePixelShader(medB.data(), medB.size(), nullptr, &m_psHbaoMed);
 		m_dev->CreatePixelShader(hiB.data(),  hiB.size(),  nullptr, &m_psHbaoHi);
 		m_dev->CreatePixelShader(blurB.data(),blurB.size(),nullptr, &m_psBlur);
+		m_dev->CreatePixelShader(blurApplyB.data(), blurApplyB.size(), nullptr, &m_psBlurApply);
 		m_dev->CreatePixelShader(appB.data(), appB.size(), nullptr, &m_psApply);
 		if (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_10_1) {
 			std::vector<uint8_t> lzMsB, appMsB;
@@ -587,14 +595,14 @@ bool HbaoPass::EnsureShaders()
 	rd.CullMode = D3D11_CULL_NONE;
 	m_dev->CreateRasterizerState(&rd, &m_rsNoCull);
 
-	m_shadersOk = (m_vsFull && m_psLinZ && m_psDownZ && m_psHbaoMed && m_psHbaoHi && m_psBlur && m_psApply &&
+	m_shadersOk = (m_vsFull && m_psLinZ && m_psDownZ && m_psHbaoMed && m_psHbaoHi && m_psBlur && m_psBlurApply && m_psApply &&
 	               allCbsOk && m_smpPoint && m_smpLinear && m_blendOff && m_blendMul && m_dsOff && m_rsNoCull);
 	if (!m_shadersOk) {
 		m_shaderErr = true;
 		LogError("HbaoPass: initialization failed");
 		return false;
 	}
-	LogInfo("HbaoPass: native D3D11 GTAO/HBAO+ (4-mip Linear-Z) ready");
+	LogInfo("HbaoPass: native D3D11 GTAO/HBAO+ (%u-mip Linear-Z) ready", kLinZMips);
 	return true;
 }
 
@@ -705,9 +713,8 @@ void HbaoPass::UpdateReplayClCbs(ID3D11DeviceContext *immCtx, float projScale, b
 		const uint32_t srcH = (std::max)(1u, aoH >> (m - 1u));
 		uploadSlot(m, 1.0f / static_cast<float>(srcW), 1.0f / static_cast<float>(srcH), 0.0f, 0.0f);
 	}
-	uploadSlot(4u, 0.0f, 0.0f, 0.0f, 0.0f);
-	uploadSlot(5u, 1.0f / static_cast<float>(aoW), 0.0f, 1.0f, 0.0f);
-	uploadSlot(6u, 0.0f, 1.0f / static_cast<float>(aoH), 0.0f, 1.0f);
+	uploadSlot(kBlurX, 1.0f / static_cast<float>(aoW), 0.0f, 1.0f, 0.0f);
+	uploadSlot(kBlurY, 0.0f, 1.0f / static_cast<float>(aoH), 0.0f, 1.0f);
 	m_clLastProjScale = projScale;
 }
 
@@ -790,7 +797,7 @@ void HbaoPass::Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 	ctx->RSSetState(m_rsNoCull);
 	ctx->OMSetBlendState(m_blendOff, bf, 0xFFFFFFFFu);
 
-	// Pass 0A: Linearize full-res depth into mip 0 of 4-mip Linear-Z pyramid (DSV unbound -> 0 hazard).
+	// Unbind the DSV before reading depth into the Linear-Z pyramid.
 	D3D11_VIEWPORT vpAo{ 0.0f, 0.0f, static_cast<float>(aoW), static_cast<float>(aoH), 0.0f, 1.0f };
 	ctx->RSSetViewports(1, &vpAo);
 	ctx->OMSetRenderTargets(1, &m_linZMipRtv[0], nullptr);
@@ -800,7 +807,7 @@ void HbaoPass::Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 	ctx->Draw(3, 0);
 	ctx->PSSetShaderResources(0, 3, nullSrvs);
 
-	// Pass 0B: Downsample Linear-Z mips 1..3 (eliminates horizon march shimmering on far taps!).
+	// Downsample only levels sampled by ComputeGtao.
 	ctx->PSSetShader(m_psDownZ, nullptr, 0);
 	for (uint32_t m = 1u; m < kLinZMips; ++m) {
 		const uint32_t srcW = (std::max)(1u, aoW >> (m - 1u));
@@ -816,10 +823,10 @@ void HbaoPass::Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 		ctx->PSSetShaderResources(0, 3, nullSrvs);
 	}
 
-	// Pass 1: Variance-free quadratic GTAO using full-res center/normal + 4-mip Linear-Z march.
+	// Linearization and the horizon search use identical projection constants.
 	ctx->RSSetViewports(1, &vpAo);
 	ctx->OMSetRenderTargets(1, &m_aoRtvA, nullptr);
-	bindPassCb(4u, 0.0f, 0.0f, 0.0f, 0.0f);
+	ctx->PSSetConstantBuffers(0, 1, &m_cbPass[0]);
 	ctx->PSSetShader(highQ ? m_psHbaoHi : m_psHbaoMed, nullptr, 0);
 	ID3D11ShaderResourceView *gtaoSrvs[3] = { isMsaa ? nullptr : depthSrv, nullptr, m_linZFullSrv };
 	ctx->PSSetShaderResources(0, 3, gtaoSrvs);
@@ -828,15 +835,22 @@ void HbaoPass::Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 
 	// Pass 2: Horizontal plane-aware bilateral blur (A -> B).
 	ctx->OMSetRenderTargets(1, &m_aoRtvB, nullptr);
-	bindPassCb(5u, 1.0f / static_cast<float>(aoW), 0.0f, 1.0f, 0.0f);
+	bindPassCb(kBlurX, 1.0f / static_cast<float>(aoW), 0.0f, 1.0f, 0.0f);
 	ctx->PSSetShader(m_psBlur, nullptr, 0);
 	ctx->PSSetShaderResources(1, 1, &m_aoSrvA);
 	ctx->Draw(3, 0);
 	ctx->PSSetShaderResources(0, 3, nullSrvs);
 
-	// Pass 3: Vertical plane-aware bilateral blur (B -> A).
-	ctx->OMSetRenderTargets(1, &m_aoRtvA, nullptr);
-	bindPassCb(6u, 0.0f, 1.0f / static_cast<float>(aoH), 0.0f, 1.0f);
+	// Full-resolution AO can blend directly. Diagnostics still need the intermediate depth and slopes.
+	const bool direct = highQ && !dumpDiag;
+	if (direct) {
+		ctx->OMSetRenderTargets(1, &colorRtv, nullptr);
+		ctx->OMSetBlendState(m_blendMul, bf, 0xFFFFFFFFu);
+		ctx->PSSetShader(m_psBlurApply, nullptr, 0);
+	} else {
+		ctx->OMSetRenderTargets(1, &m_aoRtvA, nullptr);
+	}
+	bindPassCb(kBlurY, 0.0f, 1.0f / static_cast<float>(aoH), 0.0f, 1.0f);
 	ctx->PSSetShaderResources(1, 1, &m_aoSrvB);
 	ctx->Draw(3, 0);
 	ctx->PSSetShaderResources(0, 3, nullSrvs);
@@ -884,15 +898,16 @@ void HbaoPass::Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 		}
 	}
 
-	// Pass 4: Full-res multiplicative blend with aligned depth-aware bilateral upsampling.
-	D3D11_VIEWPORT vpFull{ 0.0f, 0.0f, static_cast<float>(rtW), static_cast<float>(rtH), 0.0f, 1.0f };
-	ctx->RSSetViewports(1, &vpFull);
-	ctx->OMSetRenderTargets(1, &colorRtv, nullptr);
-	ctx->OMSetBlendState(m_blendMul, bf, 0xFFFFFFFFu);
-	ctx->PSSetShader(isMsaa ? m_psApplyMs : m_psApply, nullptr, 0);
-	ID3D11ShaderResourceView *applySrvs[2] = { depthSrv, m_aoSrvA };
-	ctx->PSSetShaderResources(0, 2, applySrvs);
-	ctx->Draw(3, 0);
+	if (!direct) {
+		D3D11_VIEWPORT vpFull{ 0.0f, 0.0f, static_cast<float>(rtW), static_cast<float>(rtH), 0.0f, 1.0f };
+		ctx->RSSetViewports(1, &vpFull);
+		ctx->OMSetRenderTargets(1, &colorRtv, nullptr);
+		ctx->OMSetBlendState(m_blendMul, bf, 0xFFFFFFFFu);
+		ctx->PSSetShader(isMsaa ? m_psApplyMs : m_psApply, nullptr, 0);
+		ID3D11ShaderResourceView *applySrvs[2] = { depthSrv, m_aoSrvA };
+		ctx->PSSetShaderResources(0, 2, applySrvs);
+		ctx->Draw(3, 0);
+	}
 
 	// Cleanly unbind SRVs and restore main RTV + DSV + exact caller viewport!
 	ctx->PSSetShaderResources(0, 3, nullSrvs);
