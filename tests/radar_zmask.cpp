@@ -198,7 +198,7 @@ struct TargetPair {
 	ID3D11DepthStencilView *dsv      = nullptr;
 	uint32_t                samples  = 1u;
 
-	bool Create(ID3D11Device *dev, uint32_t sampleCount)
+	bool Create(ID3D11Device *dev, uint32_t sampleCount, bool sampleDepth = false)
 	{
 		samples = sampleCount;
 		D3D11_TEXTURE2D_DESC cd{};
@@ -215,7 +215,7 @@ struct TargetPair {
 		dd.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
 		dd.SampleDesc.Count = sampleCount;
 		dd.Usage = D3D11_USAGE_DEFAULT;
-		dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+		dd.BindFlags = D3D11_BIND_DEPTH_STENCIL | (sampleDepth ? D3D11_BIND_SHADER_RESOURCE : 0u);
 		if (FAILED(dev->CreateTexture2D(&dd, nullptr, &depthTex)) || !depthTex) return false;
 		D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
 		dsvd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
@@ -482,6 +482,77 @@ void Test3_TightDeltaRhwCoplanarBias(ID3D11Device *dev, ID3D11DeviceContext *ctx
 	tp.Release();
 }
 
+// #21. A depth-texture read followed by a scaled copy must not leave the road's DSV read-only.
+void TestDepthAfterStretch(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec)
+{
+	using namespace mc::gfx;
+	TargetPair scene{}, copy{};
+	ID3D11ShaderResourceView *depth = nullptr, *color = nullptr;
+	ID3D11DepthStencilView *readOnly = nullptr;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+	srv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+	srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	srv.Texture2D.MipLevels = 1u;
+	D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+	ds.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+	ds.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+	ds.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+	if (scene.Create(dev, 1u, true) && copy.Create(dev, 1u) &&
+	    SUCCEEDED(dev->CreateShaderResourceView(scene.depthTex, &srv, &depth)) &&
+	    SUCCEEDED(dev->CreateDepthStencilView(scene.depthTex, &ds, &readOnly)) &&
+	    SUCCEEDED(dev->CreateShaderResourceView(scene.colorTex, nullptr, &color))) {
+		FrameCmdBuffer buf;
+		buf.Reset(40u);
+		EmitFramePrologue(buf, scene);
+		CmdSetTargets targets{};
+		targets.rtv = scene.rtv; targets.dsv = scene.dsv; targets.roDsv = readOnly;
+		targets.dsSrv = depth; targets.rtW = kW; targets.rtH = kH;
+		buf.Emit(CmdOp::SetTargets, targets);
+		EmitRS(buf, D3DRS_ZWRITEENABLE, FALSE);
+		buf.Emit(CmdOp::SetTSS, CmdSetStageU32{ 0u, D3DTSS_COLOROP, D3DTOP_SELECTARG1 });
+		buf.Emit(CmdOp::SetTSS, CmdSetStageU32{ 0u, D3DTSS_COLORARG1, D3DTA_TEXTURE });
+		buf.Emit(CmdOp::SetTexture, CmdSetTexture{ 0u, depth, scene.depthTex, 1u });
+		EmitDrawQuadUP(buf, 0, 0, kW, kH, 0.5f, 1, 0xFFFFFFFFu);
+
+		CmdStretchRect blit{};
+		blit.srcTex = scene.colorTex; blit.srcSrv = color; blit.srcW = kW; blit.srcH = kH;
+		blit.dstTex = copy.colorTex; blit.dstRtv = copy.rtv; blit.dstW = kW; blit.dstH = kH;
+		blit.hasDstRect = 1u; blit.dstRect = { 0, 0, kW / 2, kH / 2 };
+		buf.Emit(CmdOp::StretchRect, blit);
+		buf.Emit(CmdOp::SetTexture, CmdSetTexture{});
+		buf.Emit(CmdOp::SetTSS, CmdSetStageU32{ 0u, D3DTSS_COLOROP, D3DTOP_SELECTARG2 });
+		EmitRS(buf, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		EmitRS(buf, D3DRS_ZWRITEENABLE, TRUE);
+		EmitDrawQuadUP(buf, 0, 0, kW / 2, kH, 0.2f, 1, 0xFFFF0000u);
+		EmitRS(buf, D3DRS_ZWRITEENABLE, FALSE);
+		EmitDrawQuadUP(buf, 0, 0, kW, kH, 0.4f, 1, 0xFF0000FFu);
+
+		const auto before = mc::Diag().scaledStretch.load();
+		exec.Execute(buf, false, nullptr, scene.rtv);
+		Check(mc::Diag().scaledStretch.load() == before + 1u, "#21 scaled copy did not run");
+		std::vector<Bgra8> px;
+		Check(ReadbackBgra(dev, ctx, copy.colorTex, px), "#21 copy readback failed");
+		if (!px.empty()) {
+			const Bgra8 sample = px[16 * kW + 16];
+			Check(sample.r >= 127 && sample.r <= 128, "#21 blit did not copy sampled depth 0.5 (R=%u)", sample.r);
+		}
+		px.clear();
+		Check(ReadbackBgra(dev, ctx, scene.colorTex, px), "#21 scene readback failed");
+		if (!px.empty()) {
+			const Bgra8 road = px[32 * kW + 16], water = px[32 * kW + 48];
+			Check(road.r == 255 && road.b == 0, "#21 water covered road after depth read + stretch (R=%u B=%u)", road.r, road.b);
+			Check(water.b == 255 && water.r == 0, "#21 unobstructed water missing");
+		}
+	} else {
+		Check(false, "#21 failed to create depth views");
+	}
+	if (color) color->Release();
+	if (readOnly) readOnly->Release();
+	if (depth) depth->Release();
+	copy.Release();
+	scene.Release();
+}
+
 } // namespace
 
 int main()
@@ -506,6 +577,7 @@ int main()
 	Test1_ReplayTurningRadarMask(dev, ctx, exec);
 	Test2_Msaa4xDrawUpRadarMask(dev, ctx, exec);
 	Test3_TightDeltaRhwCoplanarBias(dev, ctx, exec);
+	TestDepthAfterStretch(dev, ctx, exec);
 
 	exec.Shutdown();
 	ctx->Release();
@@ -515,6 +587,6 @@ int main()
 		fprintf(stderr, "radar_zmask: %d failure(s)\n", g_fails);
 		return 1;
 	}
-	printf("radar_zmask: PASS (ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias)\n");
+	printf("radar_zmask: PASS (ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias + DepthAfterStretch)\n");
 	return 0;
 }

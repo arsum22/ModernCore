@@ -292,17 +292,22 @@ void D3D11Executor::CompositeHudLayer(uint32_t idx, ID3D11RenderTargetView *targ
 		m_needBindReset = true;
 		return;
 	}
-	if (changedRt || m_curRtv != targetRtv)
-		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_dsvBoundRo ? m_curRoDsv : m_curDsv);
+	RestoreAfterBlit(changedRt || m_curRtv != targetRtv);
+	m_needBindReset = false;
+}
+
+void D3D11Executor::RestoreAfterBlit(bool targetsChanged)
+{
+	// Invalidation unbinds depth SRVs and clears m_dsvBoundRo. The next draw expects writable depth.
+	InvalidateBindCache();
+	if (targetsChanged || m_curDsv)
+		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
 	D3D11_VIEWPORT rvp{
 		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
 		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
 		1.0f - m_vp.MaxZ, 1.0f - m_vp.MinZ
 	};
 	m_ctx->RSSetViewports(1, &rvp);
-	InvalidateBindCache();
-	m_boundVpValid  = false;
-	m_needBindReset = false;
 }
 
 void D3D11Executor::PublishReplayExecDiag(uint32_t passDrawCnt, uint32_t hudSavedDraws,
@@ -456,15 +461,7 @@ void D3D11Executor::ExecuteFoldedColourFilter(const ColourFilterFold &cf, ID3D11
 		m_ctx->Draw(3, 0);
 	if (m_inReplayExec) m_curRepExtraDraws += static_cast<uint32_t>(passes);
 
-	if (changedRt || m_curRtv != targetRtv)
-		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_dsvBoundRo ? m_curRoDsv : m_curDsv);
-	D3D11_VIEWPORT rvp{
-		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
-		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
-		1.0f - m_vp.MaxZ, 1.0f - m_vp.MinZ
-	};
-	m_ctx->RSSetViewports(1, &rvp);
-	InvalidateBindCache();
+	RestoreAfterBlit(changedRt || m_curRtv != targetRtv);
 }
 
 D3D11Executor::DynPrimStateKey D3D11Executor::BuildDynPrimStateKey(uint32_t stride) const
@@ -949,15 +946,7 @@ void D3D11Executor::ExecuteScaledStretch(const CmdStretchRect &c)
 	m_ctx->Draw(3, 0);
 	if (m_inReplayExec) ++m_curRepExtraDraws;
 
-	m_ctx->PSSetShaderResources(0, 1, nullSrvs);
-	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_dsvBoundRo ? m_curRoDsv : m_curDsv);
-	D3D11_VIEWPORT rvp{
-		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
-		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
-		1.0f - m_vp.MaxZ, 1.0f - m_vp.MinZ
-	};
-	m_ctx->RSSetViewports(1, &rvp);
-	InvalidateBindCache();
+	RestoreAfterBlit(true);
 }
 
 void D3D11Executor::DumpDrawState(const char *opName, D3DPRIMITIVETYPE pt, uint32_t primCnt,

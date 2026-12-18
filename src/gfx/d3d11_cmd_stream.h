@@ -512,6 +512,7 @@ private:
 	                   int32_t baseV, uint32_t startI, bool liveApplied) const;
 	void ExecuteClippedClear(const CmdClear &c);
 	void ExecuteScaledStretch(const CmdStretchRect &c);
+	void RestoreAfterBlit(bool targetsChanged);
 	bool ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdBuffer &buf,
 	                       bool isReplay, bool skipOffscreen, bool dumping,
 	                       const D3DMATRIX *liveViewOverride, uint32_t cmdOff);
