@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_presenter.h"
 #include "d3d11_formats.h"
+#include "readback_staging.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_cpu_profiler.h"
@@ -450,11 +451,17 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 		return false;
 	D3D11_TEXTURE2D_DESC td{};
 	tex->GetDesc(&td);
-	if (!m_rbStaging || m_rbW != w || m_rbH != h || m_rbFmt != td.Format) {
+	if (td.MipLevels == 0u || subres / td.MipLevels >= td.ArraySize)
+		return false;
+	const UINT level = subres % td.MipLevels;
+	if (w != (std::max)(1u, td.Width >> level) || h != (std::max)(1u, td.Height >> level))
+		return false;
+	const auto mip = GetReadbackFootprint(td.Format, w, h);
+	if (!m_rbStaging || m_rbFmt != td.Format || !ReadbackFootprint{ m_rbW, m_rbH, 0u }.Fits(mip)) {
 		if (m_rbStaging) { m_rbStaging->Release(); m_rbStaging = nullptr; }
-		D3D11_TEXTURE2D_DESC sd{ w, h, 1, 1, td.Format, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+		D3D11_TEXTURE2D_DESC sd{ mip.width, mip.height, 1, 1, td.Format, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
 		if (FAILED(dev->CreateTexture2D(&sd, nullptr, &m_rbStaging)) || !m_rbStaging) return false;
-		m_rbW = w; m_rbH = h; m_rbFmt = td.Format;
+		m_rbW = mip.width; m_rbH = mip.height; m_rbFmt = td.Format;
 	}
 	if (td.SampleDesc.Count > 1u) {
 		D3D11_TEXTURE2D_DESC rtd{ td.Width, td.Height, 1, 1, td.Format, { 1, 0 }, D3D11_USAGE_DEFAULT, 0, 0, 0 };
@@ -500,12 +507,8 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	}
 	if (FAILED(hr))
 		return false;
-	const bool isBC = (td.Format == DXGI_FORMAT_BC1_UNORM || td.Format == DXGI_FORMAT_BC1_TYPELESS || td.Format == DXGI_FORMAT_BC2_UNORM ||
-	                   td.Format == DXGI_FORMAT_BC2_TYPELESS || td.Format == DXGI_FORMAT_BC3_UNORM || td.Format == DXGI_FORMAT_BC3_TYPELESS ||
-	                   td.Format == DXGI_FORMAT_BC4_UNORM || td.Format == DXGI_FORMAT_BC4_TYPELESS || td.Format == DXGI_FORMAT_BC5_UNORM || td.Format == DXGI_FORMAT_BC5_TYPELESS);
-	const uint32_t rows    = isBC ? ((h + 3u) / 4u) : h;
 	const uint32_t copyRow = (std::min)(dstPitch, static_cast<uint32_t>(ms.RowPitch));
-	for (uint32_t y = 0; y < rows; ++y) {
+	for (uint32_t y = 0; y < mip.rows; ++y) {
 		memcpy(dst + static_cast<size_t>(y) * dstPitch,
 		       static_cast<const uint8_t *>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
 		       copyRow);
