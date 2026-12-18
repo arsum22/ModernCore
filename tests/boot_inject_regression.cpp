@@ -90,8 +90,21 @@ void IssueReportNotifyBootOrDegradeAsync(const char *, const char *)
 #include "../src/core/patch.cpp"
 static bool g_simulateGta10US = false;
 static bool TestGta10US() { return g_simulateGta10US || mc::IsGta10US(); }
+static uint32_t g_testFreeVaMB = 0u;
+static DWORD g_testTickMs = 0u;
+static BOOL TestGlobalMemoryStatusEx(LPMEMORYSTATUSEX status)
+{
+	if (!g_testFreeVaMB) return GlobalMemoryStatusEx(status);
+	status->ullAvailVirtual = static_cast<ULONGLONG>(g_testFreeVaMB) * 1024u * 1024u;
+	return TRUE;
+}
+static DWORD TestGetTickCount() { return g_testTickMs ? g_testTickMs : GetTickCount(); }
 #define IsGta10US TestGta10US
+#define GlobalMemoryStatusEx TestGlobalMemoryStatusEx
+#define GetTickCount TestGetTickCount
 #include "../src/core/sentinel.cpp"
+#undef GetTickCount
+#undef GlobalMemoryStatusEx
 #undef IsGta10US
 
 namespace {
@@ -507,6 +520,28 @@ void Test4_LiveModernCoreEndToEnd()
 	RunE2eSubprocess("--e2e-late", "e2e_late", asiPath);
 }
 
+void TestVaTelemetryPreservesTrim()
+{
+	g_testFreeVaMB = 300u;
+	g_testTickMs = 1000u;
+	uint32_t freeVaMB = 0u;
+	Check(mc::SentinelQueryFreeVaMB() == 300u, "VA telemetry reports the actual sample");
+	Check(mc::SentinelTakeVaTrimRequest(freeVaMB) && freeVaMB == 300u, "VA telemetry must leave the trim available to Present");
+	Check(!mc::SentinelTakeVaTrimRequest(freeVaMB), "Present still rate-limits repeated trims");
+	g_testTickMs += 14999u;
+	Check(mc::SentinelQueryFreeVaMB() == 300u && !mc::SentinelTakeVaTrimRequest(freeVaMB),
+	      "soft-pressure trim cooldown is preserved");
+	++g_testTickMs;
+	Check(mc::SentinelQueryFreeVaMB() == 300u && mc::SentinelTakeVaTrimRequest(freeVaMB),
+	      "VA telemetry cannot steal the next eligible trim");
+	g_testFreeVaMB = 250u;
+	g_testTickMs += 5000u;
+	Check(mc::SentinelQueryFreeVaMB() == 250u && mc::SentinelTakeVaTrimRequest(freeVaMB),
+	      "critical pressure still allows an earlier trim");
+	g_testFreeVaMB = 0u;
+	g_testTickMs = 0u;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -522,6 +557,7 @@ int main(int argc, char **argv)
 	TestAmazingInterruptedBoot();
 	TestSupersededPluginNames();
 	Test4_LiveModernCoreEndToEnd();
+	TestVaTelemetryPreservesTrim();
 
 	if (g_fails == 0) {
 		printf("[PASS] boot_inject_regression: all tests passed\n");
