@@ -31,6 +31,14 @@ inline int64_t UpdateSubtickEmaDur(int64_t prevEmaQpc, int64_t rawSubDurQpc, int
 	return (prevEmaQpc > 0) ? ((prevEmaQpc * 3LL + clamped) / 4LL) : clamped;
 }
 
+inline int64_t SubtickReserve(int64_t gridInterval, int64_t renderInterval,
+                               int64_t emaSubDurQpc, int64_t renderHeadroom)
+{
+	if (emaSubDurQpc > 0)
+		return (std::min)(emaSubDurQpc + renderHeadroom, renderInterval);
+	return (std::min)(gridInterval / 2LL, renderInterval / 4LL);
+}
+
 struct SubtickStepDecision {
 	bool    dueForRender  = false;
 	int64_t waitTargetQpc = 0;
@@ -51,9 +59,7 @@ inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc,
 	if (nextSimAt < nowQpc)
 		nextSimAt = nowQpc;
 
-	int64_t subReserve = (std::min)(gridInterval / 2LL, renderInterval / 4LL);
-	if (emaSubDurQpc > 0)
-		subReserve = (std::min)(emaSubDurQpc + renderHeadroom, renderInterval);
+	const int64_t subReserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);
 
 	SubtickStepDecision d{};
 	d.dueForRender = (nextSimAt + subReserve >= nextRenderQpc) || (simTicksSinceRender >= maxSubticks);
@@ -109,7 +115,10 @@ inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 				? (std::min)(renderInterval / 2LL, (std::max)(simInterval + minSafeTicks + renderHeadroom, emaSubDurQpc + renderHeadroom))
 				: ((renderInterval >= cpuCapWin) ? renderInterval
 					: (std::min)(cpuCapWin, (std::max)(renderInterval, simInterval * 3LL + minSafeTicks + renderHeadroom))));
-		nextRenderQpc = tEnd + wantWin;
+		// An overdue frame only needs a window if DecideSubtickStep can actually fit a tick.
+		// The independent minimum interval from the last timer update still applies.
+		const int64_t reserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);
+		nextRenderQpc = minSafeTicks + reserve < wantWin ? tEnd + wantWin : tEnd;
 		nextSimQpc    = tEnd + minSafeTicks;
 	} else if (heavySubTick) {
 		nextRenderQpc = tEnd;

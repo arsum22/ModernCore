@@ -187,6 +187,32 @@ void TestPedTick500CpuBoundNoCollapse()
 	      "#75248 PedTick=500 CPU-bound audio calls=%d (expected <= 120)", r.audioCalls);
 }
 
+void TestNoEmptyCpuBoundWindow()
+{
+	// A 13 ms full frame is already late. At 500 Hz the first 2.85 ms sample exceeds
+	// the remaining subtick window after the timer guard, even though it is below 4 ms.
+	const auto r = SimulateSubtickLoop(100u, 500u, 13000LL, 2400LL, 450LL, true);
+	Check(r.avgSimHz >= 75.0 && r.avgPedHz >= 75.0,
+	      "Empty window throttled full frames: sim=%.1f ped=%.1f", r.avgSimHz, r.avgPedHz);
+	Check(r.kernelSleepMs <= 10.0, "Empty window slept %.1f ms/s", r.kernelSleepMs);
+	Check(r.audioCalls <= 120, "Audio service storm: %d", r.audioCalls);
+
+	const auto fit = SimulateSubtickLoop(100u, 350u, 13000LL, 2400LL, 450LL, true);
+	Check(fit.avgPedHz >= 115.0 && fit.audioCalls <= 120, "Fitting subticks lost: ped=%.1f", fit.avgPedHz);
+
+	// At 10 MHz the 500 Hz window holds 33,650 ticks. Equality means render is due.
+	uint8_t probe = 0;
+	int64_t nextFull = 0, nextSim = 0;
+	for (int64_t ema = 19999; ema <= 20001; ++ema) {
+		mc::sim::AdvanceSubtickAfterFullIdle(true, 500, 100, 100, 10000000,
+			100000, 230000, 130000, 20000, 100000, 20000, 10150, 3500, ema, probe, nextFull, nextSim);
+		const auto d = mc::sim::DecideSubtickStep(230000, nextSim, nextFull, 229000,
+			10150, 20000, 100000, ema, 3500, 0, 7);
+		Check(d.dueForRender == (ema >= 20000), "wrong deadline decision for EMA %lld", ema);
+		Check(d.waitTargetQpc == (ema < 20000 ? 240150 : 239150), "timer guard or empty wait for EMA %lld", ema);
+	}
+}
+
 void TestPedTick100AndCbugInvariantsPreserved()
 {
 	// Invariant 1: SimHz=20 + PedTick=100 (classic C-bug / low-SimHz mode) MUST keep 100 Hz ped physics + 100 Hz audio.
@@ -223,6 +249,7 @@ int main()
 	TestPedTick500AudioStorm();
 	TestPedTick500MidRangeRenderBudgetAndSleep();
 	TestPedTick500CpuBoundNoCollapse();
+	TestNoEmptyCpuBoundWindow();
 	TestPedTick100AndCbugInvariantsPreserved();
 	if (g_fails != 0) {
 		fprintf(stderr, "pedtick500_regression: FAILED (%d errors)\n", g_fails);
