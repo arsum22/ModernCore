@@ -37,7 +37,7 @@ Im3DRenderLineFn g_origRenderLine = nullptr;
 Im3DRenderTriFn  g_origRenderTri  = nullptr;
 Im3DEndFn        g_origEnd        = nullptr;
 
-mc::gfx::ProxyD3D11Device9 *g_dev = nullptr;
+using capture::g_dev;
 bool g_installed  = false;
 bool g_hasSkyGrad = false;
 
@@ -750,7 +750,6 @@ bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 	if (g_installed || !dev || !ShouldInstallIm3DHooks(IsGta10US(), SentinelLevel())) {
 		return false;
 	}
-	g_dev = dev;
 	g_verts.reserve(16384);
 	g_indices.reserve(32768);
 	g_draws.reserve(512);
@@ -862,7 +861,6 @@ bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 void ShutdownIm3DCapture()
 {
 	ResetIm3DCapture();
-	g_dev       = nullptr;
 	g_installed = false;
 }
 

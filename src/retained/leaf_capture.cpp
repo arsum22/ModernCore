@@ -54,7 +54,7 @@ VehRenderFn    g_origVehicleRender = nullptr;
 bool           g_inAllInOneFallback = false, g_leafCapturedInNode = false;
 int            g_inClumpRender      = 0;
 
-mc::gfx::ProxyD3D11Device9 *g_dev = nullptr;
+using capture::g_dev;
 GeometryCache              *g_geomCache = nullptr;
 PedSkinBatcher             *g_skinBatch = nullptr;
 struct RwLightSnap {
@@ -882,7 +882,7 @@ void ReadLiveRwEnvLights(mc::gfx::RetainedFrameEnv &env)
 
 } // namespace
 
-bool IsBuildingDnRetainedActive() { return g_installed && g_cfg.retainedStatic && g_origBuildingDnCb != nullptr; }
+bool IsBuildingDnRetainedActive() { return g_dev && g_installed && g_cfg.retainedStatic && g_origBuildingDnCb != nullptr; }
 
 void FlushLeafCaptureRigidAndSkinned()
 {
@@ -958,12 +958,32 @@ void OnRetainedDeviceReset()
 	World2DAnchorCollector::Instance().ResetFrame(); ResetIm3DCapture();
 }
 
+static void BindLeafCaptureDevice(gfx::ProxyD3D11Device9 *dev)
+{
+	g_dev = dev;
+	dev->SetRetainedCallbacks(&FlushLeafCaptureBatch, &OnRetainedDeviceReset,
+	                          &FlushLeafCaptureIfTransparent, &FlushLeafCaptureIfLit);
+}
+
+void DetachLeafCaptureDevice()
+{
+	if (!g_dev) return;
+	g_dev->SetRetainedCallbacks(nullptr, nullptr);
+	g_dev = nullptr;
+	OnRetainedDeviceReset();
+}
+
 bool InstallLeafCapture(mc::gfx::ProxyD3D11Device9 *dev)
 {
-	if (g_installed || !dev || !ShouldInstallLeafCaptureHooks(dev->IsRetainedReady(), SentinelLevel(), IsGta10US())) {
+	if (!dev || !ShouldInstallLeafCaptureHooks(dev->IsRetainedReady(), SentinelLevel(), IsGta10US())) {
 		return false;
 	}
 
+	// RenderWare trampolines outlive a D3D device. Repatching would chain into ourselves.
+	if (g_installed) {
+		BindLeafCaptureDevice(dev);
+		return true;
+	}
 	g_dev = dev;
 	if (!g_geomCache) g_geomCache = new GeometryCache();
 	g_skinBatch = &PedSkinBatcher::Instance();
@@ -994,9 +1014,7 @@ bool InstallLeafCapture(mc::gfx::ProxyD3D11Device9 *dev)
 	PedAttachLock::Instance().Install(dev);
 
 	g_installed = okDn || okBld || okCar || okMatFx || okDef || okAllInOne || okSkin || okIm3D;
-	if (g_installed)
-		g_dev->SetRetainedCallbacks(&FlushLeafCaptureBatch, &OnRetainedDeviceReset,
-		                            &FlushLeafCaptureIfTransparent, &FlushLeafCaptureIfLit);
+	if (g_installed) BindLeafCaptureDevice(dev);
 
 	LogInfo("LeafCapture: installed (DN=%d Bld=%d Car=%d MatFX=%d Def=%d AllInOne=%d Skin=%d Clump=%d Veh=%d Im3D=%d GeomDestroy=%d)",
 	        okDn ? 1 : 0, okBld ? 1 : 0, okCar ? 1 : 0, okMatFx ? 1 : 0, okDef ? 1 : 0,

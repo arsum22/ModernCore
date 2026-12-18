@@ -9,6 +9,7 @@ class ProxyD3D11Device9;
 using DeviceReadyFn   = void (*)(ProxyD3D11Device9 *dev);
 using WndProcFilterFn = bool (*)(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+void DestroyReleasedDevice(ProxyD3D11Device9 *dev);
 void SetDeviceReadyCallback(DeviceReadyFn fn);
 void SetWndProcFilter(WndProcFilterFn fn);
 bool InstallD3D9Bridge();

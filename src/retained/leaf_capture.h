@@ -7,7 +7,12 @@ namespace mc::retained {
 
 // Installs RenderWare leaf hooks (0x5D6480, 0x5D77D0, 0x74CCC0) for Retained Static World capture.
 bool InstallLeafCapture(mc::gfx::ProxyD3D11Device9 *dev);
+void DetachLeafCaptureDevice();
 void ShutdownLeafCapture();
+
+namespace capture {
+inline gfx::ProxyD3D11Device9 *g_dev = nullptr; // [SimThread] Shared by leaf, Im3D and attachment hooks.
+}
 void FlushLeafCaptureBatch();
 void FlushLeafCaptureRigidAndSkinned();
 void OnRetainedDeviceReset();

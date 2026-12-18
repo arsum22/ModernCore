@@ -30,6 +30,18 @@ public:
 
 	bool Initialize();
 
+	// The bridge holds the publication lock until the weak reference is pinned.
+	bool TryAddRef()
+	{
+		LONG count = InterlockedCompareExchange(&m_ref, 0, 0);
+		while (count > 0 && count < LONG_MAX) {
+			const LONG prev = InterlockedCompareExchange(&m_ref, count + 1, count);
+			if (prev == count) return true;
+			count = prev;
+		}
+		return false;
+	}
+
 	// IUnknown
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override;
 	ULONG   STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }

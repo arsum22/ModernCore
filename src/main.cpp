@@ -294,6 +294,11 @@ void OnMainDeviceShutdown()
 	mc::ui::ShutdownOverlayOnRenderThread();
 	// Join after presentation stops, outside the DLL loader lock.
 	mc::JobSystem::Instance().Shutdown();
+	mc::input::RawInputThread::Instance().Stop();
+	mc::ui::ShutdownOverlayController();
+	g_activeDev = nullptr;
+	mc::retained::DetachWorldTextDevice();
+	mc::retained::DetachLeafCaptureDevice();
 }
 
 void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
@@ -334,7 +339,8 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 			mc::input::RawInputThread::Instance().Start(dev->GameHwnd());
 			mc::input::Camera1000Hz::Instance().Install();
 		}
-		if (mc::sim::DecoupledLoop::Instance().Install())
+		auto &loop = mc::sim::DecoupledLoop::Instance();
+		if (loop.IsActive() || loop.Install())
 			dev->SetDecoupledCallbacks(&ProvideLiveView1000Hz, &PublishSimViewToCamera, &IsMenuActiveBridge);
 	} else {
 		dev->SetDecoupledCallbacks(nullptr, &PublishSimViewToCamera, &IsMenuActiveBridge);

@@ -623,8 +623,11 @@ void __fastcall hkHealthBarEnd(void *self, void *edx)
 
 bool TryActivateWorldTextL5(gfx::ProxyD3D11Device9 *dev)
 {
-	if (g_installed) return true;
 	if (!dev || !g_cfg.worldTextGpu) return false;
+	if (g_installed) {
+		if (!g_dev) g_dev = dev;
+		return g_dev == dev;
+	}
 	if (GetModuleHandleA("clientside.dll") != nullptr) {
 		if (!g_scanAttempted) {
 			g_scanAttempted = true;
@@ -737,8 +740,19 @@ void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev)
 
 void ShutdownWorldTextL5()
 {
-	g_installed         = false;
-	g_dev               = nullptr;
+	g_installed = false;
+	DetachWorldTextDevice();
+}
+
+void DetachWorldTextDevice()
+{
+	g_dev = nullptr;
+	g_inLabelPass = g_inTagPass = false;
+	g_labelCount = g_labelTextBytes = g_tagCount = g_hpCount = 0u;
+	g_recentTagCount = g_hpPrevCount = g_hpCurrCount = 0u;
+	g_prevLabelCount = g_currLabelCount = g_prevTagCount = g_currTagCount = 0u;
+	g_recentTagFrame = g_hpPrevFrame = g_hpCurrFrame = UINT64_MAX;
+	g_prevLabelFrame = g_currLabelFrame = g_prevTagFrame = g_currTagFrame = UINT64_MAX;
 	g_wtFrameBatchCount = 0u;
 	g_wtFrameMetaCount  = 0u;
 	g_wtFramePatchId    = UINT64_MAX;

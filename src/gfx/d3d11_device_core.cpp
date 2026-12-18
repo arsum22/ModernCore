@@ -34,8 +34,6 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
 
 ProxyD3D11Device9::~ProxyD3D11Device9()
 {
-	if (m_frameId > 0)
-		LogMarkShutdown();
 	m_presenter.Drain();
 	DiscardAsyncUploads();
 	FlushPendingCpuTrims(0);
@@ -430,7 +428,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::QueryInterface(REFIID riid, void **
 ULONG STDMETHODCALLTYPE ProxyD3D11Device9::Release()
 {
 	const ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
-	if (r == 0) delete this;
+	if (r == 0) DestroyReleasedDevice(this);
 	return r;
 }
 

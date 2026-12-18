@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained/ped_attach_lock.h"
+#include "leaf_capture.h"
 #include "retained/motion_tracker.h"
 
 #include "core/config.h"
@@ -81,7 +82,7 @@ struct RescueEntry {
 	uint64_t lastSeenFrame = 0u;
 };
 
-mc::gfx::ProxyD3D11Device9 *g_dev              = nullptr;
+using capture::g_dev;
 bool                        g_installed        = false;
 bool                        g_objHooked        = false, g_weapHooked = false, g_pedRndHooked = false;
 bool                        g_postPedsHooked   = false;
@@ -654,7 +655,6 @@ void PedAttachLock::SetInVehicleRender(bool inVeh) { g_inVehRender = inVeh; }
 bool PedAttachLock::Install(mc::gfx::ProxyD3D11Device9 *dev)
 {
 	if (g_installed || !dev || !IsGta10US()) return false;
-	g_dev = dev;
 	ProbeLiveAddresses();
 
 	// Verified 1.0 US prologues with automatic E9 JMP-chaining when samp.dll / azmp.dll / _core.asi already hooked.
@@ -695,7 +695,7 @@ void PedAttachLock::Shutdown()
 	if (g_pedChained)   { PatchBytes(gta::kCPedRender, nullptr, g_savedPedE9, 5); g_pedChained = false; }
 	if (g_postPedsHooked) { PatchBytes(gta::kIdleProcessPedsAfterPreRenderCall, nullptr, g_savedPostCall, 5); g_postPedsHooked = false; }
 	g_origPostPeds = nullptr; g_curRenderObj = nullptr; g_curWeapPed = nullptr; g_inPedRender = 0; g_inVehRender = false;
-	g_dev = nullptr; g_installed = false;
+	g_installed = false;
 	ResetAll();
 }
 

@@ -11,6 +11,7 @@ namespace mc::retained {
 // Safe to call repeatedly (idempotent; defers cleanly until samp.dll is loaded).
 bool TryActivateWorldTextL5(gfx::ProxyD3D11Device9 *dev);
 void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev);
+void DetachWorldTextDevice();
 void ShutdownWorldTextL5();
 
 } // namespace mc::retained

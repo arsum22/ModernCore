@@ -81,7 +81,31 @@ uint32_t              g_d3dxQueueHead = 0;
 
 void FlushPendingD3DX9Hooks();
 
-ProxyD3D11Device9 *g_mainDevice          = nullptr;
+// [SimThread -> WndProc/D3DX] No lock is held across a callback or a COM release.
+std::atomic<ProxyD3D11Device9 *> g_mainDevice{ nullptr };
+std::atomic<bool> g_mainSlotBusy{ false }; // Includes creation and teardown, which both pump messages.
+SRWLOCK g_mainLock = SRWLOCK_INIT;
+
+struct MainDeviceRef {
+	ProxyD3D11Device9 *dev;
+
+	MainDeviceRef()
+	{
+		AcquireSRWLockShared(&g_mainLock);
+		dev = g_mainDevice.load(std::memory_order_acquire);
+		if (dev && !dev->TryAddRef()) dev = nullptr;
+		ReleaseSRWLockShared(&g_mainLock);
+	}
+	MainDeviceRef(const MainDeviceRef &) = delete;
+	MainDeviceRef &operator=(const MainDeviceRef &) = delete;
+	void Reset()
+	{
+		if (dev) dev->Release();
+		dev = nullptr;
+	}
+	~MainDeviceRef() { Reset(); }
+};
+
 DeviceReadyFn      g_onDeviceReady       = nullptr;
 WndProcFilterFn    g_wndProcFilter       = nullptr;
 HWND               g_hookedHwnd          = nullptr;
@@ -105,32 +129,32 @@ void              *g_origEndSceneSeh     = nullptr;
 __declspec(noinline) HRESULT STDMETHODCALLTYPE BottomPresent(
 	IDirect3DDevice9 *dev, CONST RECT *pSrc, CONST RECT *pDst, HWND hWnd, CONST RGNDATA *pDirty)
 {
-	if (g_mainDevice && dev == static_cast<IDirect3DDevice9 *>(g_mainDevice)) {
+	if (auto *primary = g_mainDevice.load(std::memory_order_acquire); primary && dev == primary) {
 		if (g_d3dxQueueTail.load(std::memory_order_acquire) != g_d3dxQueueHead)
 			FlushPendingD3DX9Hooks();
-		return g_mainDevice->PresentInternal();
+		return primary->PresentInternal();
 	}
 	return g_origD3D9Present ? g_origD3D9Present(dev, pSrc, pDst, hWnd, pDirty) : D3DERR_INVALIDCALL;
 }
 
 __declspec(noinline) HRESULT STDMETHODCALLTYPE BottomReset(IDirect3DDevice9 *dev, D3DPRESENT_PARAMETERS *pPP)
 {
-	if (g_mainDevice && dev == static_cast<IDirect3DDevice9 *>(g_mainDevice))
-		return g_mainDevice->ResetInternal(pPP);
+	if (auto *primary = g_mainDevice.load(std::memory_order_acquire); primary && dev == primary)
+		return primary->ResetInternal(pPP);
 	return g_origD3D9Reset ? g_origD3D9Reset(dev, pPP) : D3DERR_INVALIDCALL;
 }
 
 __declspec(noinline) HRESULT STDMETHODCALLTYPE BottomEndScene(IDirect3DDevice9 *dev)
 {
-	if (g_mainDevice && dev == static_cast<IDirect3DDevice9 *>(g_mainDevice))
-		return g_mainDevice->EndSceneInternal();
+	if (auto *primary = g_mainDevice.load(std::memory_order_acquire); primary && dev == primary)
+		return primary->EndSceneInternal();
 	return g_origD3D9EndScene ? g_origD3D9EndScene(dev) : D3DERR_INVALIDCALL;
 }
 #pragma optimize("", on)
 
 bool __stdcall IsMainProxyDevice(IDirect3DDevice9 *dev)
 {
-	return g_mainDevice && dev == static_cast<IDirect3DDevice9 *>(g_mainDevice);
+	return dev && dev == g_mainDevice.load(std::memory_order_acquire);
 }
 
 __declspec(naked) void BottomPresentAfterFrame()
@@ -403,74 +427,87 @@ bool IsGtaMainWindow(HWND hwnd, const D3DPRESENT_PARAMETERS *pPP)
 	return (rc.right - rc.left) >= 320 && (rc.bottom - rc.top) >= 240;
 }
 
+constexpr wchar_t kPreviousProc[] = L"ModernCore.D3D9.PreviousWndProc";
+
 LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+	MainDeviceRef ref;
+	auto *device = ref.dev;
+	const bool active = device && hwnd == g_hookedHwnd;
+	const bool unicode = active ? g_wndProcUnicode : IsWindowUnicode(hwnd) != FALSE;
+	const auto previous = active ? g_prevWndProc : reinterpret_cast<WNDPROC>(GetPropW(hwnd, kPreviousProc));
 	static thread_local int t_depth = 0;
-	if (t_depth > 8)
-		return g_wndProcUnicode ? DefWindowProcW(hwnd, msg, wParam, lParam)
+	if (!previous || t_depth > 8)
+		return unicode ? DefWindowProcW(hwnd, msg, wParam, lParam)
 		                        : DefWindowProcA(hwnd, msg, wParam, lParam);
 
 	struct DepthGuard { int &d; DepthGuard(int &x) : d(x) { ++d; } ~DepthGuard() { --d; } } dg(t_depth);
 
+	if (!active) {
+		ref.Reset();
+		return unicode ? CallWindowProcW(previous, hwnd, msg, wParam, lParam)
+		               : CallWindowProcA(previous, hwnd, msg, wParam, lParam);
+	}
+
 	if (msg == WM_DESTROY || msg == WM_NCDESTROY)
 		LogMarkShutdown();
 
-	if (msg == kMsgDeferResize && g_mainDevice) {
-		g_mainDevice->OnWindowResized(static_cast<UINT>(wParam), static_cast<UINT>(lParam));
+	if (msg == kMsgDeferResize && device) {
+		device->OnWindowResized(static_cast<UINT>(wParam), static_cast<UINT>(lParam));
 		return 0;
 	}
-	if (msg == kMsgDeferRestore && g_mainDevice) { g_mainDevice->OnWindowRestored(static_cast<uint32_t>(wParam)); return 0; }
-	if (msg == kMsgDeferUserWindow && g_mainDevice) { g_mainDevice->PlaceUserWindow(); return 0; }
-	if (msg == kMsgDeferMinimize && g_mainDevice) {
-		const bool fsWin = g_mainDevice->IsFullscreenEmulated() || g_mainDevice->IsExclusiveFullscreenActive();
+	if (msg == kMsgDeferRestore && device) { device->OnWindowRestored(static_cast<uint32_t>(wParam)); return 0; }
+	if (msg == kMsgDeferUserWindow && device) { device->PlaceUserWindow(); return 0; }
+	if (msg == kMsgDeferMinimize && device) {
+		const bool fsWin = device->IsFullscreenEmulated() || device->IsExclusiveFullscreenActive();
 		const auto seq = static_cast<uint32_t>(wParam);
-		const auto &focus = g_mainDevice->FocusState();
+		const auto &focus = device->FocusState();
 		if (fsWin && focus.IsCurrentDeactivation(seq)) {
 			ClipCursor(nullptr);
 			// A launcher may hide the HWND between posting and dispatch. SW_MINIMIZE would show it again.
 			if (!IsWindowVisible(hwnd)) {
-				if (g_mainDevice->NeedsDisplayRelease()) g_mainDevice->OnFullscreenDeactivated();
+				if (device->NeedsDisplayRelease()) device->OnFullscreenDeactivated();
 				return 0;
 			}
 			const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
-			g_mainDevice->OnFullscreenDeactivated();
+			device->OnFullscreenDeactivated();
 			if ((GetWindowLongA(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 			if (focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
 			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
 				ShowWindow(hwnd, SW_MINIMIZE);
-				g_mainDevice->EnsureTaskbarTab(hwnd, "DeferMin", true);
+				device->EnsureTaskbarTab(hwnd, "DeferMin", true);
 			}
 		}
 		return 0;
 	}
 	if (msg == WM_STYLECHANGING && lParam) {
-		const bool keepDxgiFse = g_mainDevice && (g_mainDevice->IsInMainSwapOp() || g_mainDevice->IsExclusiveFullscreenActive());
-		const bool userWin     = g_mainDevice && g_mainDevice->IsUserWindowed();
+		const bool keepDxgiFse = device && (device->IsInMainSwapOp() || device->IsExclusiveFullscreenActive());
+		const bool userWin     = device && device->IsUserWindowed();
 		auto *ss = reinterpret_cast<STYLESTRUCT *>(lParam);
 		if (wParam == static_cast<WPARAM>(GWL_STYLE))
 			ss->styleNew = SanitizeBorderlessWindowStyle(static_cast<uint32_t>(ss->styleNew), userWin, keepDxgiFse);
 		else if (wParam == static_cast<WPARAM>(GWL_EXSTYLE))
 			ss->styleNew = SanitizeBorderlessExStyle(static_cast<uint32_t>(ss->styleNew), keepDxgiFse);
 	}
-	if (msg == WM_SIZE && wParam != SIZE_MINIMIZED && g_mainDevice && !g_mainDevice->IsInMainSwapOp()) {
+	if (msg == WM_SIZE && wParam != SIZE_MINIMIZED && device && !device->IsInMainSwapOp()) {
 		const UINT w = LOWORD(lParam);
 		const UINT h = HIWORD(lParam);
 		if (w >= 64u && h >= 64u) PostMessageA(hwnd, kMsgDeferResize, w, h);
 		else                      PostMessageA(hwnd, kMsgDeferUserWindow, 0, 0);
-	} else if (msg == WM_ACTIVATEAPP && (!g_mainDevice || !g_mainDevice->IsInMainSwapOp())) {
+	} else if (msg == WM_ACTIVATEAPP && (!device || !device->IsInMainSwapOp())) {
 		if (wParam) {
-			const uint32_t actSeq = g_mainDevice ? g_mainDevice->OnWindowActivated() : 0u;
+			const uint32_t actSeq = device ? device->OnWindowActivated() : 0u;
 			RecordLifecycle(LifecycleEvent::AltTabIn);
 			PostMessageA(hwnd, kMsgDeferRestore, static_cast<WPARAM>(actSeq), 0);
 		} else {
 			ClipCursor(nullptr);
-			const uint32_t deactSeq = g_mainDevice ? g_mainDevice->OnWindowDeactivated() : 0u;
+			const uint32_t deactSeq = device ? device->OnWindowDeactivated() : 0u;
 			const bool visible = IsWindowVisible(hwnd) != FALSE;
-			if (g_mainDevice && visible) g_mainDevice->EnsureTaskbarTab(hwnd, "Deact", true);
+			if (device && visible) device->EnsureTaskbarTab(hwnd, "Deact", true);
 			RecordLifecycle(LifecycleEvent::AltTabOut);
-			const bool fsWin = g_mainDevice && (g_mainDevice->IsFullscreenEmulated() || g_mainDevice->IsExclusiveFullscreenActive());
-			if (fsWin && (visible || g_mainDevice->NeedsDisplayRelease()) &&
+			const bool fsWin = device && (device->IsFullscreenEmulated() || device->IsExclusiveFullscreenActive());
+			if (fsWin && (visible || device->NeedsDisplayRelease()) &&
 			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd))
 				PostMessageA(hwnd, kMsgDeferMinimize, static_cast<WPARAM>(deactSeq), 0);
 		}
@@ -482,15 +519,15 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 	if (g_wndProcFilter && g_wndProcFilter(hwnd, msg, wParam, lParam))
 		return (msg == WM_SETCURSOR) ? TRUE : 0;
 
-	if (msg == WM_ERASEBKGND && g_mainDevice && g_mainDevice->CurrentFrameId() > 0)
+	if (msg == WM_ERASEBKGND && device && device->CurrentFrameId() > 0)
 		return 1;
 
-	if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT && (!g_mainDevice || g_mainDevice->IsAppActive()) && GetForegroundWindow() == hwnd) {
+	if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT && (!device || device->IsAppActive()) && GetForegroundWindow() == hwnd) {
 		if (UiIsMenuOpen()) {
 			SetCursor(LoadCursorA(nullptr, IDC_ARROW));
 			return TRUE;
 		}
-		if (g_mainDevice && !g_mainDevice->IsD3DCursorVisible() && !mc::IsGtaInputLocked()) {
+		if (device && !device->IsD3DCursorVisible() && !mc::IsGtaInputLocked()) {
 			// Suppress DefWindowProc's IDC_ARROW during gameplay (never gate on IsPadMouseBlocked).
 			SetCursor(nullptr);
 			return TRUE;
@@ -502,27 +539,54 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		uint8_t curBytes[5] = {};
 		// Radmir clientside.dll patches 0x00747FAA->JMP 0x00747FCC (skips 2 SetTimer args -> ESP+8 -> EIP=6) before subclassing WndProc.
 		if (mc::SafeReadBytes(reinterpret_cast<const void *>(0x00747FAAu), curBytes, 5) && memcmp(curBytes, kRadmirBadJmp, 5) == 0)
-			return g_wndProcUnicode ? DefWindowProcW(hwnd, msg, wParam, lParam) : DefWindowProcA(hwnd, msg, wParam, lParam);
+			return unicode ? DefWindowProcW(hwnd, msg, wParam, lParam) : DefWindowProcA(hwnd, msg, wParam, lParam);
 	}
 
-	if (g_mainDevice && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL)
-		lParam = g_mainDevice->ScaleClientMouseLParam(hwnd, lParam);
-	return g_wndProcUnicode ? CallWindowProcW(g_prevWndProc, hwnd, msg, wParam, lParam)
-	                        : CallWindowProcA(g_prevWndProc, hwnd, msg, wParam, lParam);
+	if (device && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL)
+		lParam = device->ScaleClientMouseLParam(hwnd, lParam);
+	ref.Reset();
+	return unicode ? CallWindowProcW(previous, hwnd, msg, wParam, lParam)
+	                        : CallWindowProcA(previous, hwnd, msg, wParam, lParam);
 }
 
 void HookWindowOnce(HWND hwnd)
 {
-	if (!hwnd || hwnd == g_hookedHwnd)
-		return;
-	g_wndProcUnicode = (IsWindowUnicode(hwnd) != FALSE);
-	LONG_PTR prev = g_wndProcUnicode
-		? SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&hkGameWndProc))
-		: SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&hkGameWndProc));
-	if (prev && prev != reinterpret_cast<LONG_PTR>(&hkGameWndProc)) {
-		g_prevWndProc = reinterpret_cast<WNDPROC>(prev);
-		g_hookedHwnd  = hwnd;
+	if (!hwnd || hwnd == g_hookedHwnd) return;
+	g_wndProcUnicode = IsWindowUnicode(hwnd) != FALSE;
+	auto previous = reinterpret_cast<WNDPROC>(GetPropW(hwnd, kPreviousProc));
+	if (!previous) {
+		const auto hook = reinterpret_cast<LONG_PTR>(&hkGameWndProc);
+		const auto prev = g_wndProcUnicode ? SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hook)
+		                                   : SetWindowLongPtrA(hwnd, GWLP_WNDPROC, hook);
+		if (!prev || prev == hook) return;
+		previous = reinterpret_cast<WNDPROC>(prev);
+		if (!SetPropW(hwnd, kPreviousProc, reinterpret_cast<HANDLE>(previous))) {
+			if (g_wndProcUnicode) SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+			else                  SetWindowLongPtrA(hwnd, GWLP_WNDPROC, prev);
+			LogWarn("D3D9Bridge: could not preserve window procedure");
+			return;
+		}
 	}
+	g_prevWndProc = previous;
+	g_hookedHwnd  = hwnd;
+}
+
+void UnhookGameWindow()
+{
+	const HWND hwnd = g_hookedHwnd;
+	if (hwnd && IsWindow(hwnd)) {
+		// A later subclass owns the top of the chain. Keep its forwarding path per HWND.
+		const auto cur = g_wndProcUnicode ? GetWindowLongPtrW(hwnd, GWLP_WNDPROC) : GetWindowLongPtrA(hwnd, GWLP_WNDPROC);
+		const auto prev = reinterpret_cast<LONG_PTR>(GetPropW(hwnd, kPreviousProc));
+		if (prev && cur == reinterpret_cast<LONG_PTR>(&hkGameWndProc)) {
+			const auto old = g_wndProcUnicode ? SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev)
+			                                  : SetWindowLongPtrA(hwnd, GWLP_WNDPROC, prev);
+			if (old) RemovePropW(hwnd, kPreviousProc);
+		}
+	}
+	g_wndProcFilter = nullptr;
+	g_hookedHwnd = nullptr;
+	g_prevWndProc = nullptr;
 }
 
 class ProxyDirect3D9 final : public IDirect3D9 {
@@ -587,8 +651,8 @@ public:
 		HWND targetWnd = focusWnd ? focusWnd : pPP->hDeviceWindow;
 
 		// Pass hidden/background/tiny probe devices (SAMPFUNCS/MoonLoader/ModernFpsBoost/kiero) straight to native d3d9.dll.
-		if (g_mainDevice != nullptr || !IsGtaMainWindow(targetWnd, pPP) ||
-		    SentinelLevel() == DegradeLevel::kL1PassiveSafe) {
+		if (!IsGtaMainWindow(targetWnd, pPP) || SentinelLevel() == DegradeLevel::kL1PassiveSafe ||
+		    g_mainSlotBusy.exchange(true, std::memory_order_acq_rel)) {
 			return m_real->CreateDevice(adapter, devType, focusWnd, behavior, pPP, ppDev);
 		}
 
@@ -599,6 +663,7 @@ public:
 		if (!dev->Initialize()) {
 			const bool unsupported = dev->IsUnsupportedHardware();
 			dev->Release();
+			g_mainSlotBusy.store(false, std::memory_order_release);
 			if (unsupported) { LogInfo("D3D9Bridge: GPU lacks D3D11 FL 11.0 -> running vanilla D3D9 cleanly"); SentinelDisableQuiet(); }
 			else             { SentinelStepDown("D3D11 init failed -> native D3D9 fallback"); }
 			return m_real->CreateDevice(adapter, devType, focusWnd, behavior, pPP, ppDev);
@@ -607,8 +672,8 @@ public:
 			g_origD3D9Present  ? reinterpret_cast<void *>(g_d3d9PresentEntry)  : nullptr,
 			g_origD3D9Reset    ? reinterpret_cast<void *>(g_d3d9ResetEntry)    : nullptr,
 			g_origD3D9EndScene ? reinterpret_cast<void *>(g_d3d9EndSceneEntry) : nullptr);
-		g_mainDevice = dev;
 		HookWindowOnce(targetWnd);
+		g_mainDevice.store(dev, std::memory_order_release);
 		FlushPendingD3DX9Hooks();
 		if (g_onDeviceReady)
 			g_onDeviceReady(dev);
@@ -655,10 +720,12 @@ HRESULT DispatchD3DXLoadSurfaceFromSurface(size_t slot, IDirect3DSurface9 *dst, 
                                            DWORD filter, D3DCOLOR colorKey)
 {
 	// Route GPU-resident RT/texture copies directly to GPU StretchRect (0 CPU readbacks / 0 Drain stalls).
-	if (g_cfg.d3dxGpuCopy && g_mainDevice && !dstPal && !srcPal &&
-	    g_mainDevice->TryGpuLoadSurfaceFromSurface(dst, dstR, src, srcR, filter, colorKey)) {
+	MainDeviceRef ref;
+	if (g_cfg.d3dxGpuCopy && ref.dev && !dstPal && !srcPal &&
+	    ref.dev->TryGpuLoadSurfaceFromSurface(dst, dstR, src, srcR, filter, colorKey)) {
 		return D3D_OK;
 	}
+	ref.Reset();
 	return g_origD3DXLoadSurf[slot] ? g_origD3DXLoadSurf[slot](dst, dstPal, dstR, src, srcPal, srcR, filter, colorKey)
 	                                : D3DERR_INVALIDCALL;
 }
@@ -666,15 +733,17 @@ HRESULT DispatchD3DXLoadSurfaceFromSurface(size_t slot, IDirect3DSurface9 *dst, 
 HRESULT DispatchD3DXFilterTexture(size_t slot, IDirect3DBaseTexture9 *tex, const PALETTEENTRY *pal,
                                   UINT srcLevel, DWORD filter)
 {
-	if (g_cfg.d3dxGpuCopy && g_mainDevice && tex && !pal && srcLevel == 0u &&
+	MainDeviceRef ref;
+	if (g_cfg.d3dxGpuCopy && ref.dev && tex && !pal && srcLevel == 0u &&
 	    tex->GetType() == D3DRTYPE_TEXTURE) {
-		auto *d11t = g_mainDevice->ValidateProxyTexture(static_cast<IDirect3DTexture9 *>(tex));
+		auto *d11t = ref.dev->ValidateProxyTexture(static_cast<IDirect3DTexture9 *>(tex));
 		if (d11t && d11t->CanGenerateMips() && d11t->FullSrv() && d11t->Levels() > 1u) {
-			g_mainDevice->RecordGenerateMips(d11t, d11t->FullSrv());
+			ref.dev->RecordGenerateMips(d11t, d11t->FullSrv());
 			d11t->MarkAllMipsUploaded();
 			return D3D_OK;
 		}
 	}
+	ref.Reset();
 	return g_origD3DXFilterTex[slot] ? g_origD3DXFilterTex[slot](tex, pal, srcLevel, filter)
 	                                 : D3DERR_INVALIDCALL;
 }
@@ -938,6 +1007,17 @@ void OnD3DX9ModuleLoaded(HMODULE hD3DX)
 	if (g_cfg.fontAtlas || g_cfg.worldTextGpu) HookD3DX9FontExports(hD3DX);
 }
 
+void DestroyReleasedDevice(ProxyD3D11Device9 *dev)
+{
+	AcquireSRWLockExclusive(&g_mainLock);
+	const bool primary = g_mainDevice.load(std::memory_order_relaxed) == dev;
+	if (primary) g_mainDevice.store(nullptr, std::memory_order_release);
+	ReleaseSRWLockExclusive(&g_mainLock);
+	if (primary) UnhookGameWindow();
+	delete dev;
+	if (primary) g_mainSlotBusy.store(false, std::memory_order_release);
+}
+
 void SetDeviceReadyCallback(DeviceReadyFn fn) { g_onDeviceReady = fn; }
 void SetWndProcFilter(WndProcFilterFn fn) { g_wndProcFilter = fn; }
 
@@ -975,14 +1055,8 @@ void ShutdownD3D9Bridge()
 		}
 		g_ldrNotifyCookie = nullptr;
 	}
-	if (g_hookedHwnd && g_prevWndProc && IsWindow(g_hookedHwnd)) {
-		const LONG_PTR cur = g_wndProcUnicode ? GetWindowLongPtrW(g_hookedHwnd, GWLP_WNDPROC) : GetWindowLongPtrA(g_hookedHwnd, GWLP_WNDPROC);
-		if (cur == reinterpret_cast<LONG_PTR>(&hkGameWndProc)) {
-			if (g_wndProcUnicode) SetWindowLongPtrW(g_hookedHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProc));
-			else                  SetWindowLongPtrA(g_hookedHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProc));
-		}
-	}
-	g_hookedHwnd = nullptr; g_prevWndProc = nullptr; g_mainDevice = nullptr;
+	g_mainDevice.store(nullptr, std::memory_order_release);
+	UnhookGameWindow();
 }
 
 bool IsExternalCaptureD3D9Detour(void *fn)
