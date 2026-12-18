@@ -2,6 +2,7 @@
 #include "d3d11_device9.h"
 #include "d3d11_formats.h"
 #include "front_buffer.h"
+#include "swapchain_transition.h"
 #include "d3d11_state_block.h"
 #include "d3d9_bridge.h"
 #include "../core/config.h"
@@ -569,6 +570,10 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 	if (m_blitTmpRtv) { DeferRelease(m_blitTmpRtv); m_blitTmpRtv = nullptr; }
 	if (m_blitTmpTex) { DeferRelease(m_blitTmpTex); m_blitTmpTex = nullptr; }
 	m_blitTmpW = m_blitTmpH = 0u; m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
+	const ResetDisplayState prior{
+		m_displayModeChanged, m_presenter.IsExclusiveFullscreen(), g_cfg.exclusiveFullscreen,
+		pPP && (m_pp.Windowed != FALSE) != (pPP->Windowed != FALSE)
+	};
 	if (pPP) {
 		if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
 		if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
@@ -581,11 +586,12 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 	if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
 		return D3DERR_DEVICELOST;
 
+	const bool forceSwapResize = prior.ForceResize(CurrentFrameId(), m_displayModeChanged);
 	RECT cr{};
 	if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
-		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), true);
+		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), forceSwapResize);
 	else
-		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, true);
+		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
 
 	// D3D9 Reset resets all device state to spec defaults; sync both CPU shadow and RenderThread executor.
 	for (int i = 0; i < 8; ++i) m_tex[i] = nullptr;

@@ -2,8 +2,28 @@
 #pragma once
 
 #include <dxgi.h>
+#include <stdint.h>
 
 namespace mc::gfx {
+
+struct ResetDisplayState {
+	bool displayChanged;
+	bool exclusiveActive;
+	bool exclusiveRequested;
+	bool windowModeChanged;
+
+	bool ForceResize(uint64_t frameId, bool displayChangedAfterReset) const
+	{
+		// Only the initial, unchanged flip chain has no submitted frames or mode transition to flush.
+		return frameId != 1u || displayChanged || displayChangedAfterReset || exclusiveActive ||
+		       exclusiveRequested || windowModeChanged;
+	}
+};
+
+inline bool NeedsSwapResize(bool force, UINT w, UINT h, UINT swapW, UINT swapH)
+{
+	return force || w != swapW || h != swapH;
+}
 
 struct FseEntryResult {
 	HRESULT mode;

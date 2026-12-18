@@ -772,7 +772,7 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 		const UINT gw = m_gameW.load(std::memory_order_relaxed), gh = m_gameH.load(std::memory_order_relaxed);
 		if (gw >= 64u && gh >= 64u && (w != gw || h != gh)) return;
 	}
-	if (!force && w == m_swapW && h == m_swapH) return;
+	if (!NeedsSwapResize(force, w, h, m_swapW, m_swapH)) return;
 	IssueReportNotifyDeviceReset();
 	if (GetCurrentThreadId() == m_hwndThreadId && PauseForMainThreadSwapOp()) {
 		const HRESULT hr = m_swapChain->ResizeBuffers(SwapBufferCount(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
