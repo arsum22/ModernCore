@@ -174,6 +174,10 @@ bool WorldTextGpuRenderer::Init(ID3D11Device *dev, bool isVirtualGpu)
 {
 	m_dev               = dev;
 	m_useDefaultInstBuf = isVirtualGpu;
+	D3D11_FEATURE_DATA_D3D11_OPTIONS opts{};
+	m_canAppendInst = dev && !isVirtualGpu &&
+	                  SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts, sizeof(opts))) &&
+	                  opts.MapNoOverwriteOnDynamicBufferSRV;
 	m_maxGlyphInsts     = isVirtualGpu ? kMaxGlyphInstsVirt : kMaxGlyphInsts;
 	m_insts.reserve(2048);
 	return dev != nullptr;
@@ -789,28 +793,32 @@ void WorldTextGpuRenderer::Draw(ID3D11DeviceContext *ctx, const D3DMATRIX &view,
 				if (m_insts.size() >= m_maxGlyphInsts) break;
 			}
 			const uint32_t batchCount = static_cast<uint32_t>(m_insts.size()) - startInst;
+			UploadAtlas(ctx);
+			// Earlier batches remain live for replay. Only append into untouched bytes of the same buffer.
+			if (batchCount && m_useDefaultInstBuf) {
+				if (!startInst) m_instRingIdx = (m_instRingIdx + 1u) % kInstRing;
+				const D3D11_BOX bx{ startInst * sizeof(GlyphInstance), 0u, 0u,
+				                    static_cast<UINT>(m_insts.size() * sizeof(GlyphInstance)), 1u, 1u };
+				ctx->UpdateSubresource(m_instBuf[m_instRingIdx], 0u, &bx, m_insts.data() + startInst, 0u, 0u);
+			} else if (batchCount) {
+				const uint32_t first = m_canAppendInst ? startInst : 0u;
+				const D3D11_MAP mode = first ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD;
+				D3D11_MAPPED_SUBRESOURCE mr{};
+				const HRESULT hr = ctx->Map(m_instBuf[0], 0, mode, 0, &mr);
+				if (FAILED(hr) || !mr.pData) {
+					if (SUCCEEDED(hr)) ctx->Unmap(m_instBuf[0], 0);
+					m_insts.resize(startInst);
+					return;
+				}
+				memcpy(static_cast<GlyphInstance *>(mr.pData) + first, m_insts.data() + first,
+				       (m_insts.size() - first) * sizeof(GlyphInstance));
+				ctx->Unmap(m_instBuf[0], 0);
+			}
 			if (frameSeq != 0u && m_cachedBatchCount < kMaxCachedBatches) {
 				m_cachedBatches[m_cachedBatchCount++] = { anchors, anchorCount, startInst, batchCount };
 				m_cachedInstCount = static_cast<uint32_t>(m_insts.size());
 			}
-			UploadAtlas(ctx);
-			if (batchCount == 0u) return;
-
-			if (m_useDefaultInstBuf) {
-				m_instRingIdx = (m_instRingIdx + 1u) % kInstRing;
-				const D3D11_BOX bx{ 0u, 0u, 0u, static_cast<UINT>(m_insts.size() * sizeof(GlyphInstance)), 1u, 1u };
-				ctx->UpdateSubresource(m_instBuf[m_instRingIdx], 0u, &bx, m_insts.data(), 0u, 0u);
-			} else {
-				D3D11_MAPPED_SUBRESOURCE mr{};
-				if (SUCCEEDED(ctx->Map(m_instBuf[0], 0, D3D11_MAP_WRITE_DISCARD, 0, &mr))) {
-					const bool ok = (mr.pData != nullptr);
-					if (ok) memcpy(mr.pData, m_insts.data(), m_insts.size() * sizeof(GlyphInstance));
-					ctx->Unmap(m_instBuf[0], 0);
-					if (!ok) return;
-				} else {
-					return;
-				}
-			}
+			if (!batchCount) return;
 			drawStartInst = startInst;
 			drawInstCount = batchCount;
 		}

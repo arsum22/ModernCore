@@ -36,6 +36,30 @@
 #include "gfx/shader_cache.h"
 #include "gfx/world_text_gpu.h"
 
+static unsigned g_discards, g_appends, g_boxBytes;
+
+static D3D11_MAP ObserveMap(ID3D11Buffer *buf, D3D11_MAP mode)
+{
+	D3D11_BUFFER_DESC desc{};
+	buf->GetDesc(&desc);
+	if (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) {
+		g_discards += mode == D3D11_MAP_WRITE_DISCARD;
+		g_appends += mode == D3D11_MAP_WRITE_NO_OVERWRITE;
+	}
+	return mode;
+}
+
+static const D3D11_BOX *ObserveBox(ID3D11Resource *res, const D3D11_BOX *box)
+{
+	D3D11_RESOURCE_DIMENSION dim{};
+	res->GetType(&dim);
+	if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) g_boxBytes += box->right - box->left;
+	return box;
+}
+
+#define Map(buf, sub, mode, flags, out) Map(buf, sub, ObserveMap(buf, mode), flags, out)
+#define UpdateSubresource(res, sub, box, data, row, depth) UpdateSubresource(res, sub, ObserveBox(res, box), data, row, depth)
+
 namespace mc {
 
 void LogInfo(const char *, ...) {}
@@ -86,6 +110,9 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
 #include "../src/gfx/world_text_gpu.cpp"
 
 namespace {
+
+#undef UpdateSubresource
+#undef Map
 
 int g_fails = 0;
 
@@ -298,6 +325,41 @@ int main()
 		      "Case6: world_text_bridge.cpp must not contain legacy health <= 0.0f drop");
 	}
 
+	D3D11_FEATURE_DATA_D3D11_OPTIONS opts{};
+	const bool append = SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts, sizeof(opts))) &&
+	                    opts.MapNoOverwriteOnDynamicBufferSRV;
+	for (bool virt : { false, true }) {
+		wt.Shutdown();
+		Check(wt.Init(dev, virt), "Init for multi-batch draw");
+		mc::gfx::WorldTextAnchor bars[3]{};
+		g_discards = g_appends = g_boxBytes = 0;
+		for (int i : { 0, 1, 2, 0 }) {
+			auto &bar = bars[i];
+			bar.pos[2] = 0.5f;
+			bar.flags = mc::gfx::kWorldTextFlagHealthBar;
+			bar.color = 0xFFFFFFFFu;
+			bar.health = i * 50.0f;
+			const float clear[4]{};
+			ctx->ClearRenderTargetView(rtv, clear);
+			ctx->OMSetRenderTargets(1, &rtv, nullptr);
+			ctx->RSSetViewports(1, &vp);
+			wt.Draw(ctx, view, proj, kW, kH, &bar, 1u, 0.0f, frameSeq, false);
+			std::vector<Rgba8> px;
+			ReadbackTex2D(dev, ctx, rtTex, kW, kH, px);
+			for (int x : { 50, 75 }) {
+				const Rgba8 p = at(px, x, 84);
+				const bool filled = i == 2 || (i == 1 && x == 50);
+				Check(filled ? NearCol(p, 185, 34, 40) : NearCol(p, 75, 11, 20),
+				      "Wrong HP pixels for batch %d at x=%d (virtual=%d)", i, x, virt);
+			}
+		}
+		if (virt) {
+			Check(g_boxBytes == (2u + 3u + 3u) * 64u, "Expected 8 instances, uploaded %u bytes", g_boxBytes);
+		} else {
+			Check(g_discards == (append ? 1u : 3u) && g_appends == (append ? 2u : 0u),
+			      "Unexpected uploads: %u discards, %u appends", g_discards, g_appends);
+		}
+	}
 	wt.Shutdown();
 	rtv->Release();
 	rtTex->Release();

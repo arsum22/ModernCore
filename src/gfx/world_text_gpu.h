@@ -93,6 +93,7 @@ private:
 	ID3D11Device             *m_dev               = nullptr;
 	bool                      m_initOk            = false;
 	bool                      m_useDefaultInstBuf = false;
+	bool                      m_canAppendInst    = false;
 	uint32_t                  m_maxGlyphInsts     = kMaxGlyphInsts;
 	ID3D11VertexShader       *m_vs           = nullptr;
 	ID3D11PixelShader        *m_psOutline    = nullptr;
