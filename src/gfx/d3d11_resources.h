@@ -153,6 +153,22 @@ struct D3D9VsInputDecl {
 // SM2/3 pixel samplers have 16 slots. FFP stages, interpolators and hardware lights have separate limits.
 inline constexpr int kPixelSamplerCount = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
 inline constexpr uint16_t kPixelSamplerMask = (1u << kPixelSamplerCount) - 1u;
+inline constexpr int kVertexSamplerCount = D3DVERTEXTEXTURESAMPLER3 - D3DVERTEXTEXTURESAMPLER0 + 1;
+inline constexpr int kSamplerCount = kPixelSamplerCount + kVertexSamplerCount;
+// VS t0..t7 already hold retained data and motion. Keep vertex reads separate from PS registers.
+inline constexpr int kVertexSrvBase = 16;
+
+constexpr DWORD SamplerSlot(DWORD stage)
+{
+	if (stage < kPixelSamplerCount) return stage;
+	const DWORD offset = stage - D3DVERTEXTEXTURESAMPLER0;
+	return offset < kVertexSamplerCount ? kPixelSamplerCount + offset : kSamplerCount;
+}
+
+constexpr DWORD SamplerStage(DWORD slot)
+{
+	return slot < kPixelSamplerCount ? slot : D3DVERTEXTEXTURESAMPLER0 + (slot - kPixelSamplerCount);
+}
 
 struct TranspiledShader {
 	bool                         isPixelShader = false;

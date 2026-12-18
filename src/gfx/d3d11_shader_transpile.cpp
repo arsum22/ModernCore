@@ -402,16 +402,18 @@ std::string FormatDstBase(DWORD tok, bool isPs, uint8_t majorVer,
 	return buf;
 }
 
-bool UsesUpperPixelSamplers(const DWORD *p, size_t n)
+bool NeedsSamplerCacheRefresh(const DWORD *p, size_t n)
 {
-	if (!n || (p[0] >> 16) != 0xffffu || ((p[0] >> 8) & 0xffu) < 2u) return false;
+	if (!n || ((p[0] >> 8) & 0xffu) < 2u) return false;
+	const bool vs = (p[0] >> 16) == 0xfffeu;
 	for (size_t i = 1; i < n;) {
 		const DWORD token = p[i++];
 		const DWORD op = token & D3DSI_OPCODE_MASK;
 		if (op == D3DSIO_END) break;
 		const size_t count = op == D3DSIO_COMMENT ? ((token >> 16) & 0x7fffu) : ((token >> 24) & 0xfu);
 		if (count > n - i) break;
-		if (op == D3DSIO_DCL && count >= 2 && RegType(p[i + 1]) == D3DSPR_SAMPLER &&
+		if (vs && op == D3DSIO_TEXLDL) return true;
+		if (!vs && op == D3DSIO_DCL && count >= 2 && RegType(p[i + 1]) == D3DSPR_SAMPLER &&
 		    (p[i + 1] & D3DSP_REGNUM_MASK) >= 8u) return true;
 		i += count;
 	}
@@ -424,8 +426,8 @@ uint64_t HashBytecode(const DWORD *p, size_t n)
 	const auto *b = reinterpret_cast<const uint8_t *>(p);
 	for (size_t i = 0; i < n * 4u; ++i)
 		h = (h ^ b[i]) * 1099511628211ull;
-	// Only recompile v16 entries that could have folded s8..s15 onto s0..s7.
-	if (UsesUpperPixelSamplers(p, n)) h = (h ^ kPixelSamplerCount) * 1099511628211ull;
+	// Only invalidate old translations that aliased upper PS slots or dropped VS texture reads.
+	if (NeedsSamplerCacheRefresh(p, n)) h = (h ^ kPixelSamplerCount) * 1099511628211ull;
 	return h;
 }
 
@@ -607,9 +609,9 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 				else if (u == D3DDECLUSAGE_NORMAL)     { psInputMap[rIdx] = "inp.tex9"; }
 				else if (u == D3DDECLUSAGE_TANGENT)    { psInputMap[rIdx] = "inp.tex7"; }
 				else if (u == D3DDECLUSAGE_BINORMAL)   { psInputMap[rIdx] = "inp.tex6"; }
-			} else if (isPs && rt == D3DSPR_SAMPLER) {
+			} else if (rt == D3DSPR_SAMPLER && (isPs || out.majorVer >= 3u)) {
 				const uint32_t sIdx = rIdx;
-				if (sIdx >= kPixelSamplerCount) return false;
+				if (sIdx >= static_cast<uint32_t>(isPs ? kPixelSamplerCount : kVertexSamplerCount)) return false;
 				out.samplerMask |= (1u << sIdx);
 				const uint32_t texType = (usageTok >> D3DSP_TEXTURETYPE_SHIFT) & 0xFu;
 				if (texType == 3u) // D3DSTT_CUBE
@@ -750,7 +752,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		i = end;
 
 		// In SM3 the sampler swizzle selects channels after lookup and before the destination mask.
-		if (isPs && out.majorVer >= 3u && nSrc >= 2 &&
+		if (out.majorVer >= 3u && nSrc >= 2 &&
 		    (op == D3DSIO_TEX || op == D3DSIO_TEXLDL || op == D3DSIO_TEXLDD))
 			wm = SwizzleStr(srcToks[1]) + wm;
 
@@ -821,13 +823,15 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 				            sIdx, sIdx, src[0].c_str(), 1u << sIdx, wm.c_str());
 			}
 			expr = tb;
-		} else if (op == D3DSIO_TEXLDL && isPs && nSrc >= 2) {
+		} else if (op == D3DSIO_TEXLDL && (isPs || out.majorVer >= 3u) && nSrc >= 2) {
 			const uint32_t sIdx = srcToks[1] & D3DSP_REGNUM_MASK;
-			if (sIdx >= kPixelSamplerCount) return false;
+			if (sIdx >= static_cast<uint32_t>(isPs ? kPixelSamplerCount : kVertexSamplerCount)) return false;
 			out.samplerMask |= (1u << sIdx);
 			char tb[300];
 			if (samplerIsCube[sIdx])
 				_snprintf_s(tb, sizeof(tb), _TRUNCATE, "g_tex%u.SampleLevel(g_smp%u, (%s).xyz, (%s).w)%s", sIdx, sIdx, src[0].c_str(), src[0].c_str(), wm.c_str());
+			else if (!isPs)
+				_snprintf_s(tb, sizeof(tb), _TRUNCATE, "g_tex%u.SampleLevel(g_smp%u, (%s).xy, (%s).w)%s", sIdx, sIdx, src[0].c_str(), src[0].c_str(), wm.c_str());
 			else
 				_snprintf_s(tb, sizeof(tb), _TRUNCATE, "_mcTexFix(g_tex%u.SampleLevel(g_smp%u, (%s).xy, (%s).w), %uu)%s", sIdx, sIdx, src[0].c_str(), src[0].c_str(), 1u << sIdx, wm.c_str());
 			expr = tb;
@@ -940,6 +944,14 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			hlsl += "cbuffer D3D9PsFog : register(b3) { float4 psFogColor; float4 psFogParams; };\n";
 	}
 
+	for (int s = 0; s < (isPs ? kPixelSamplerCount : kVertexSamplerCount); ++s) {
+		if ((out.samplerMask & (1u << s)) == 0u) continue;
+		char tline[96];
+		_snprintf_s(tline, sizeof(tline), _TRUNCATE, "%s g_tex%d:register(t%d); SamplerState g_smp%d:register(s%d);\n",
+		            samplerIsCube[s] ? "TextureCube" : "Texture2D", s, isPs ? s : kVertexSrvBase + s, s, s);
+		hlsl += tline;
+	}
+
 	if (!isPs) {
 		hlsl += "struct VsIn {\n";
 		for (const auto &d : out.vsInputs) {
@@ -974,13 +986,6 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		        "\toPos.xy += asfloat(vsMeta.zw) * oPos.w;\n"
 		        "\to.pos = float4(oPos.x, oPos.y, oPos.w - oPos.z, oPos.w);\n\treturn o;\n}\n";
 	} else {
-		for (int s = 0; s < kPixelSamplerCount; ++s) {
-			if ((out.samplerMask & (1u << s)) == 0u) continue;
-			char tline[96];
-			_snprintf_s(tline, sizeof(tline), _TRUNCATE, "%s g_tex%d:register(t%d); SamplerState g_smp%d:register(s%d);\n",
-			            samplerIsCube[s] ? "TextureCube" : "Texture2D", s, s, s, s);
-			hlsl += tline;
-		}
 		if (out.samplerMask != 0u)
 			hlsl += "float4 _mcTexFix(float4 v, uint b) { if ((psMeta.w & b) == 0u) return v; float z = 1.0f - v.x; return float4(z, z, z, 1.0f); }\n";
 		std::string psBody; psBody.reserve(body.size() + 1024);

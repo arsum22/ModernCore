@@ -584,7 +584,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			--ffpStageCnt;
 		}
 	}
-	if (m_dirtyFlags & 0x0100u) {
+	const uint32_t vsMask = useCustomVs ? m_vs->Compiled().samplerMask : 0u;
+	if ((m_dirtyFlags & 0x0100u) || m_boundVertexMask != vsMask) {
 		const uint32_t usedTexMask = useCustomPs
 			? psSamplers
 			: (ffpStageCnt > 0 ? ((1u << ffpStageCnt) - 1u) : 0u);
@@ -617,6 +618,18 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				m_boundTex[s] = bindTex[s];
 			}
 		}
+		ID3D11ShaderResourceView *vertexTex[kVertexSamplerCount]{};
+		ID3D11SamplerState *vertexSmp[kVertexSamplerCount]{};
+		if (vsMask && !prepSkip) {
+			for (int i = 0; i < kVertexSamplerCount; ++i) {
+				if (!(vsMask & (1u << i))) continue;
+				const int slot = kPixelSamplerCount + i;
+				vertexSmp[i] = GetSamplerState(slot);
+				if (m_curRtRes && m_texRes[slot] == m_curRtRes) continue;
+				vertexTex[i] = m_tex[slot];
+				if (m_curRoDsv && m_curDsSrv && vertexTex[i] == m_curDsSrv) wantRoDsv = true;
+			}
+		}
 		if (!prepSkip) {
 			if (wantRoDsv && !m_dsvBoundRo) {
 				m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curRoDsv);
@@ -626,6 +639,13 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				m_ctx->PSSetShaderResources(static_cast<UINT>(firstDiff),
 				                            static_cast<UINT>(lastDiff - firstDiff + 1),
 				                            &bindTex[firstDiff]);
+			}
+			if (vsMask) {
+				m_ctx->VSSetShaderResources(kVertexSrvBase, kVertexSamplerCount, vertexTex);
+				m_ctx->VSSetSamplers(0, kVertexSamplerCount, vertexSmp);
+				m_boundVertexMask = vsMask;
+			} else {
+				UnbindVertexTextures();
 			}
 			if (!wantRoDsv && m_dsvBoundRo) {
 				m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);

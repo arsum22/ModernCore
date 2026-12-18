@@ -318,10 +318,10 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		offTracks[offTrackCnt] = { rtv, w, h, 1u, false };
 		return &offTracks[offTrackCnt++];
 	};
-	ID3D11Resource *scanTexRes[kPixelSamplerCount]; memcpy(scanTexRes, m_texRes, sizeof(scanTexRes));
+	ID3D11Resource *scanTexRes[kSamplerCount]; memcpy(scanTexRes, m_texRes, sizeof(scanTexRes));
 	int scanSlotCount = 8;
-	for (int s = 8; s < kPixelSamplerCount; ++s)
-		if (scanTexRes[s]) scanSlotCount = kPixelSamplerCount;
+	for (int s = 8; s < kSamplerCount; ++s)
+		if (scanTexRes[s]) scanSlotCount = kSamplerCount;
 
 	struct ScanStretch {
 		uint32_t cmdOff = 0, srcW = 0, srcH = 0, dstW = 0, dstH = 0, cfQuadOffs[2] = {}, cfQuadCount = 0;
@@ -589,9 +589,9 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 		case CmdOp::SetTexture: {
 			const auto &c = *static_cast<const CmdSetTexture *>(pay);
-			if (c.stage < kPixelSamplerCount) {
+			if (c.stage < kSamplerCount) {
 				scanTexRes[c.stage] = c.res;
-				if (c.stage >= 8u && c.res) scanSlotCount = kPixelSamplerCount;
+				if (c.stage >= 8u && c.res) scanSlotCount = kSamplerCount;
 			}
 			if (mainColorRes && c.res == mainColorRes) { info.bindsMainAsSrv = true; resetMsaa2d(cmdOff); }
 			break;

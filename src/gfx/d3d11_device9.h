@@ -369,8 +369,8 @@ public:
 	struct StateSnapshot {
 		uint64_t                  rsMask[4]    = {}; // 256 render states
 		uint64_t                  tssMask[4]   = {}; // 33 TSS per stage (FFP 0..3, incl. D3DTSS_CONSTANT=32)
-		uint16_t                  smpMask[kPixelSamplerCount]   = {}; // sampler state bits by pixel sampler
-		uint16_t                  texMask      = 0;
+		uint16_t                  smpMask[kSamplerCount]   = {}; // sampler state bits by stage
+		uint32_t                  texMask      = 0;
 		uint8_t                   vbMask       = 0;  // streams 0..3
 		uint8_t                   xfMask       = 0;  // bit0=W, 1=V, 2=P, 3..6=Tex0..3
 		uint8_t                   lightMask    = 0;  // lights 0..7
@@ -392,8 +392,8 @@ public:
 
 		uint32_t                  rs[256]      = {};
 		uint32_t                  tss[4][33]   = {};
-		uint32_t                  smp[kPixelSamplerCount][16]   = {};
-		IDirect3DBaseTexture9    *tex[kPixelSamplerCount]       = {};
+		uint32_t                  smp[kSamplerCount][16]   = {};
+		IDirect3DBaseTexture9    *tex[kSamplerCount]       = {};
 		D11VertexBuffer9         *vb[4]        = {};
 		UINT                      vbOff[4]     = {};
 		UINT                      vbStride[4]  = {};
@@ -518,9 +518,9 @@ private:
 	// Shadowed D3D9 state [SimThread under m_apiLock]
 	uint32_t                  m_rs[256]      = {};
 	uint32_t                  m_tss[4][33]   = {};
-	uint32_t                  m_smp[kPixelSamplerCount][16]   = {};
-	IDirect3DBaseTexture9    *m_tex[kPixelSamplerCount]       = {};
-	IDirect3DBaseTexture9    *m_heldTex[kPixelSamplerCount]   = {};
+	uint32_t                  m_smp[kSamplerCount][16]   = {};
+	IDirect3DBaseTexture9    *m_tex[kSamplerCount]       = {};
+	IDirect3DBaseTexture9    *m_heldTex[kSamplerCount]   = {};
 	D3DMATRIX                 m_world{};
 	D3DMATRIX                 m_view{};
 	D3DMATRIX                 m_proj{};

@@ -97,6 +97,8 @@ void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
 		for (int s = 0; s < kPixelSamplerCount; ++s) {
 			m_snap.smpMask[s] |= static_cast<uint16_t>(1u << D3DSAMP_DMAPOFFSET);
 		}
+		for (int s = kPixelSamplerCount; s < kSamplerCount; ++s)
+			m_snap.smpMask[s] = 0xFFFFu;
 		m_snap.hasVdecl    = true;
 		m_snap.hasFvf      = true;
 		m_snap.hasVs       = true;
@@ -106,7 +108,7 @@ void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
 		m_snap.vsConstBMask = 0xFFFFu;
 	}
 	if (type == D3DSBT_ALL) {
-		m_snap.texMask     = kPixelSamplerMask;
+		m_snap.texMask     = (1u << kSamplerCount) - 1u;
 		m_snap.vbMask      = 0x0Fu;
 		m_snap.hasIb       = true;
 		m_snap.hasMaterial = true;
@@ -162,7 +164,7 @@ HRESULT STDMETHODCALLTYPE D11StateBlock9::Apply()
 
 void D11StateBlock9::ReleaseRefs()
 {
-	for (int i = 0; i < kPixelSamplerCount; ++i) {
+	for (int i = 0; i < kSamplerCount; ++i) {
 		if (m_snap.tex[i]) { ReleaseTexPrivate(m_snap.tex[i]); m_snap.tex[i] = nullptr; }
 	}
 	for (int i = 0; i < 4; ++i) {
@@ -223,7 +225,7 @@ void ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 		if (HasStateBit256(out.rsMask, s))
 			out.rs[s] = m_rs[s];
 	}
-	for (uint32_t st = 0; st < kPixelSamplerCount; ++st) {
+	for (uint32_t st = 0; st < kSamplerCount; ++st) {
 		if (st < 4u && out.tssMask[st]) {
 			for (uint32_t t = 0; t < 33u; ++t)
 				if (out.tssMask[st] & (1ull << t)) out.tss[st][t] = m_tss[st][t];
@@ -302,8 +304,8 @@ void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 		if (HasStateBit256(in.rsMask, s) && m_rs[s] != in.rs[s])
 			SetRenderState(static_cast<D3DRENDERSTATETYPE>(s), in.rs[s]);
 	}
-	for (DWORD st = 0; st < kPixelSamplerCount; ++st) {
-		if ((in.texMask & (1u << st)) && m_tex[st] != in.tex[st]) SetTexture(st, in.tex[st]);
+	for (DWORD st = 0; st < kSamplerCount; ++st) {
+		if ((in.texMask & (1u << st)) && m_tex[st] != in.tex[st]) SetTexture(SamplerStage(st), in.tex[st]);
 		if (st < 4u && in.tssMask[st]) {
 			for (uint32_t t = 0; t < 33u; ++t) {
 				if ((in.tssMask[st] & (1ull << t)) && m_tss[st][t] != in.tss[st][t])
@@ -313,7 +315,7 @@ void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 		if (in.smpMask[st]) {
 			for (uint32_t k = 0; k < 16u; ++k) {
 				if ((in.smpMask[st] & (1u << k)) && m_smp[st][k] != in.smp[st][k])
-					SetSamplerState(st, static_cast<D3DSAMPLERSTATETYPE>(k), in.smp[st][k]);
+					SetSamplerState(SamplerStage(st), static_cast<D3DSAMPLERSTATETYPE>(k), in.smp[st][k]);
 			}
 		}
 		if (st < 4u && (in.vbMask & (1u << st)) &&

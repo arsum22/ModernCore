@@ -846,6 +846,7 @@ void D3D11Executor::ExecuteClippedClear(const CmdClear &c)
 
 	ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
 	m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
+	UnbindVertexTextures();
 	m_ctx->OMSetRenderTargets(c.rtv ? 1u : 0u, c.rtv ? &c.rtv : nullptr, (doZ || doS) ? c.dsv : nullptr);
 
 	D3D11_VIEWPORT vp{
@@ -922,6 +923,7 @@ void D3D11Executor::ExecuteScaledStretch(const CmdStretchRect &c)
 
 	ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
 	m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
+	UnbindVertexTextures();
 	m_ctx->OMSetRenderTargets(1, &c.dstRtv, nullptr);
 
 	D3D11_VIEWPORT vp{

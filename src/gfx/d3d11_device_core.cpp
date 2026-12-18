@@ -38,7 +38,7 @@ ProxyD3D11Device9::~ProxyD3D11Device9()
 	DiscardAsyncUploads();
 	FlushPendingCpuTrims(0);
 	if (m_recordingSb) { m_recordingSb->Release(); m_recordingSb = nullptr; }
-	for (int i = 0; i < kPixelSamplerCount; ++i) m_tex[i] = nullptr;
+	for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;
 	for (int i = 0; i < 4; ++i) m_vb[i]  = nullptr;
 	m_ib = nullptr;
 	SyncHeldDeviceRefs();
@@ -597,7 +597,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
 
 	// D3D9 Reset resets all device state to spec defaults; sync both CPU shadow and RenderThread executor.
-	for (int i = 0; i < kPixelSamplerCount; ++i) m_tex[i] = nullptr;
+	for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;
 	for (int i = 0; i < 4; ++i) { m_vb[i] = nullptr; m_vbOff[i] = m_vbStride[i] = 0; }
 	m_dynVbMask = 0; m_ib = nullptr; SyncHeldDeviceRefs();
 	if (m_vdecl) { m_vdecl->ReleasePrivate(); m_vdecl = nullptr; }

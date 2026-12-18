@@ -114,7 +114,7 @@ void ProxyD3D11Device9::CheckOffscreenDrawHazard(bool usesVb, bool usesIb)
 		return;
 	}
 	const void *const tex2dVt = D11Texture9::StaticVtbl();
-	for (int i = 0; i < kPixelSamplerCount; ++i) {
+	for (int i = 0; i < kSamplerCount; ++i) {
 		if (!m_tex[i]) continue;
 		if (tex2dVt && *reinterpret_cast<const void * const *>(m_tex[i]) == tex2dVt) {
 			if (static_cast<D11Texture9 *>(m_tex[i])->m_mainCmdWriteFrame == fid) {
@@ -661,7 +661,7 @@ bool ProxyD3D11Device9::TryRenameTexForMidFrameOverwrite(D11Surface9 *owner, ID3
 	t->m_noArrayPool = true;
 	t->m_lastRetainFrame = 0u;
 	ID3D11ShaderResourceView *const curSrv = t->Srv();
-	for (uint32_t s = 0u; s < kPixelSamplerCount; ++s) {
+	for (uint32_t s = 0u; s < kSamplerCount; ++s) {
 		if (m_tex[s] == t) cmd.Emit(CmdOp::SetTexture, CmdSetTexture{ s, curSrv, newTex, 0u });
 	}
 	tex = newTex;

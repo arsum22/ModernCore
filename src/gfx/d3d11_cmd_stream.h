@@ -451,7 +451,7 @@ inline bool PackWorldTextBatch(auto &cmd, CmdWorldTextBatch &batch, const WorldT
 struct PodExecState {
 	uint32_t     rs[256];
 	uint32_t     tss[4][33];
-	uint32_t     smp[kPixelSamplerCount][16];
+	uint32_t     smp[kSamplerCount][16];
 	D3DMATRIX    world;
 	D3DMATRIX    view;
 	D3DMATRIX    proj;
@@ -818,7 +818,15 @@ private:
 	ID3D11RasterizerState    *m_boundRs         = nullptr;
 	ID3D11SamplerState       *m_boundSmp[kPixelSamplerCount]     = {};
 	ID3D11ShaderResourceView *m_boundTex[kPixelSamplerCount]     = {};
-	uint8_t                   m_texIsDepth[kPixelSamplerCount]   = {};
+	uint32_t                  m_boundVertexMask = 0; // [RenderThread]
+	void UnbindVertexTextures()
+	{
+		if (!m_boundVertexMask) return;
+		ID3D11ShaderResourceView *empty[kVertexSamplerCount]{};
+		m_ctx->VSSetShaderResources(kVertexSrvBase, kVertexSamplerCount, empty);
+		m_boundVertexMask = 0;
+	}
+	uint8_t                   m_texIsDepth[kSamplerCount]   = {};
 	ID3D11DepthStencilView   *m_curRoDsv        = nullptr;
 	bool                      m_dsvBoundRo      = false;
 	ID3D11Buffer             *m_boundVbs[4]     = {};
@@ -887,9 +895,9 @@ private:
 
 	uint32_t                  m_rs[256]      = {};
 	uint32_t                  m_tss[4][33]   = {};
-	uint32_t                  m_smp[kPixelSamplerCount][16]   = {};
-	ID3D11ShaderResourceView *m_tex[kPixelSamplerCount]       = {};
-	ID3D11Resource           *m_texRes[kPixelSamplerCount]    = {};
+	uint32_t                  m_smp[kSamplerCount][16]   = {};
+	ID3D11ShaderResourceView *m_tex[kSamplerCount]       = {};
+	ID3D11Resource           *m_texRes[kSamplerCount]    = {};
 	D3DMATRIX                 m_world{};
 	D3DMATRIX                 m_view{};
 	D3DMATRIX                 m_proj{};
@@ -1077,8 +1085,8 @@ private:
 	uint64_t                 m_lastBsKey = UINT64_MAX; ID3D11BlendState        *m_lastBsObj = nullptr;
 	uint64_t                 m_lastDsKey = UINT64_MAX; ID3D11DepthStencilState *m_lastDsObj = nullptr;
 	uint64_t                 m_lastRsKey = UINT64_MAX; ID3D11RasterizerState   *m_lastRsObj = nullptr;
-	uint64_t                 m_lastSmpKey[kPixelSamplerCount] = {};
-	ID3D11SamplerState      *m_lastSmpObj[kPixelSamplerCount] = {};
+	uint64_t                 m_lastSmpKey[kSamplerCount] = {};
+	ID3D11SamplerState      *m_lastSmpObj[kSamplerCount] = {};
 };
 
 inline uint8_t ComputeAdaptiveAnisoTarget(uint8_t curTier, float emaMs, bool isDiscreteGpu, uint32_t vramMb)

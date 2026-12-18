@@ -392,6 +392,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				break;
 			ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
 			m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
+			UnbindVertexTextures();
 			memset(m_boundTex, 0, sizeof(m_boundTex));
 			m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
 			if (m_activeCfMulOn && m_cbCfMulActive && m_cbCfMulIdent) {
@@ -595,10 +596,11 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		}
 		case CmdOp::SetSampler: {
 			const auto &c = *static_cast<const CmdSetStageU32 *>(pay);
-			if (c.stage < kPixelSamplerCount && c.type < 16u && m_smp[c.stage][c.type] != c.value) {
+			if (c.stage < kSamplerCount && c.type < 16u && m_smp[c.stage][c.type] != c.value) {
 				m_smp[c.stage][c.type] = c.value;
 				if (c.stage >= 2u) ++m_nonRhwStateEpoch;
-				m_dirtySmpMask |= static_cast<uint16_t>(1u << c.stage);
+				if (c.stage < kPixelSamplerCount) m_dirtySmpMask |= static_cast<uint16_t>(1u << c.stage);
+				else m_dirtyFlags |= 0x0100u;
 			}
 			break;
 		}
@@ -610,7 +612,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 					for (uint32_t k = 0; k < mtInfo.smallOffCount; ++k) if (mtInfo.smallOffRes[k] == c.res && !smallOffSnapOk[k]) { disableSmallOff(); break; }
 			}
 			ID3D11ShaderResourceView *const effSrv = (isReplay && mtInfo.smallOffReuseOk && c.res) ? LookupSmallOffSrv(c.res, c.srv, smallOffMap, smallOffMapCnt) : c.srv;
-			if (c.stage < kPixelSamplerCount && (m_tex[c.stage] != effSrv || m_texRes[c.stage] != c.res || m_texIsDepth[c.stage] != c.isDepth)) {
+			if (c.stage < kSamplerCount && (m_tex[c.stage] != effSrv || m_texRes[c.stage] != c.res || m_texIsDepth[c.stage] != c.isDepth)) {
 				const bool nullChanged = (c.stage < 4u) && ((m_tex[c.stage] != nullptr) != (effSrv != nullptr));
 				m_tex[c.stage] = effSrv; m_texRes[c.stage] = c.res; m_texIsDepth[c.stage] = c.isDepth; m_dirtyFlags |= nullChanged ? 0x0108u : 0x0100u;
 			}
@@ -926,6 +928,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			flushSimDynPrimBatch(); m_canCoalesceDynPrim = false; if (m_curRtv == activeMainRtv) mainCopiedToSrc = false;
 			if (m_dsvBoundRo) {
 				ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {}; m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs); memset(m_boundTex, 0, sizeof(m_boundTex));
+				UnbindVertexTextures();
 				m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv); m_dsvBoundRo = false; m_dirtyFlags |= 0x0100u;
 			}
 			if (m_gpuProfActive)
