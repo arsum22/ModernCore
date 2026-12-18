@@ -27,7 +27,7 @@ public:
 	void     ReadTotalRaw(int32_t &outX, int32_t &outY) const;
 	// [RenderThread] Sub-packet de-quantized read for <=500Hz USB mice (auto-bypassed at 0.0ms for >=1000Hz & LMB clicks).
 	void     ReadTotalRawSmooth(int64_t nowQpc, int64_t rtDtQpc, bool snapNow, float &outX, float &outY) const;
-	// [SimThread] Atomically consumes the latest LMB rising-edge click raw watermark (if any).
+	// [SimThread] Consumes the first pending LMB rising edge with its raw coordinates and timestamp.
 	bool     ConsumeClickWatermark(int32_t &outClickX, int32_t &outClickY, int64_t *outClickQpc = nullptr);
 
 	// [RenderThread] Non-destructively reads accumulated sub-tick mouse delta since last Sim camera snapshot.
@@ -69,9 +69,11 @@ private:
 	int64_t               m_pktPeriodQpc  = 0;
 	int32_t               m_lastDx        = 0;
 	int32_t               m_lastDy        = 0;
-	volatile LONG64 m_clickRawXY   = 0; // totalRawXY captured on LMB rising edge
-	volatile LONG64 m_clickQpc     = 0; // QPC timestamp of LMB rising edge
-	volatile long   m_hasClickSnap = 0;
+	// [InputThread -> SimThread] Only the writer owns Writing, only the consumer owns Ready.
+	enum class ClickState : uint32_t { Empty, Writing, Ready };
+	std::atomic<ClickState> m_clickState{ ClickState::Empty };
+	int32_t m_clickX = 0, m_clickY = 0;
+	int64_t m_clickQpc = 0;
 	std::atomic<uint32_t>         m_lastGateMs{ 0u };
 	std::atomic<bool>             m_cachedGateOk{ false };
 	mutable std::atomic<uint32_t> m_lastCurCheckMs{ 0u };

@@ -157,15 +157,15 @@ void RawInputThread::ObserveRawInputPacket(const RAWINPUT *ri)
 	}
 	if (m.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) {
 		InterlockedOr(&m_latchMask, static_cast<long>(kBtnLmb));
-		if (InterlockedCompareExchange(&m_hasClickSnap, 0, 0) == 0) {
+		ClickState expected = ClickState::Empty;
+		if (m_clickState.compare_exchange_strong(expected, ClickState::Writing, std::memory_order_acquire,
+		                                         std::memory_order_relaxed)) {
 			LARGE_INTEGER cLi{};
 			QueryPerformanceCounter(&cLi);
-			const LONG64 latestPacked = static_cast<LONG64>(
-				static_cast<uint64_t>(static_cast<uint32_t>(curX)) |
-				(static_cast<uint64_t>(static_cast<uint32_t>(curY)) << 32));
-			InterlockedExchange64(&m_clickQpc, cLi.QuadPart);
-			InterlockedExchange64(&m_clickRawXY, latestPacked);
-			InterlockedExchange(&m_hasClickSnap, 1);
+			m_clickQpc = cLi.QuadPart;
+			m_clickX = curX;
+			m_clickY = curY;
+			m_clickState.store(ClickState::Ready, std::memory_order_release);
 		}
 	}
 	if (m.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN)
@@ -214,7 +214,7 @@ void RawInputThread::ReadTotalRawSmooth(int64_t nowQpc, int64_t rtDtQpc, bool sn
 	outY = static_cast<float>(y);
 	if (snapNow || m_qpcFreq <= 0 || pQpc <= 0 || per <= 0 || (ldx == 0 && ldy == 0))
 		return;
-	if (InterlockedCompareExchange(const_cast<volatile long *>(&m_hasClickSnap), 0, 0) != 0)
+	if (m_clickState.load(std::memory_order_relaxed) != ClickState::Empty)
 		return;
 	const int64_t minPer = (m_qpcFreq * 14LL) / 10000LL; // >= 1.4 ms (<=500 Hz mice only; 1000-8000 Hz bypassed at 0.0 ms)
 	const int64_t maxPer = (m_qpcFreq * 90LL) / 10000LL; // <= 9.0 ms
@@ -233,13 +233,13 @@ void RawInputThread::ReadTotalRawSmooth(int64_t nowQpc, int64_t rtDtQpc, bool sn
 
 bool RawInputThread::ConsumeClickWatermark(int32_t &outClickX, int32_t &outClickY, int64_t *outClickQpc)
 {
-	if (InterlockedExchange(&m_hasClickSnap, 0) == 0)
+	if (m_clickState.load(std::memory_order_acquire) != ClickState::Ready)
 		return false;
-	const LONG64 packed = InterlockedCompareExchange64(&m_clickRawXY, 0, 0);
-	const LONG64 cQpc   = InterlockedCompareExchange64(&m_clickQpc, 0, 0);
-	outClickX = static_cast<int32_t>(static_cast<uint32_t>(packed & 0xFFFFFFFFull));
-	outClickY = static_cast<int32_t>(static_cast<uint32_t>(static_cast<uint64_t>(packed) >> 32));
-	if (outClickQpc) *outClickQpc = static_cast<int64_t>(cQpc);
+	outClickX = m_clickX;
+	outClickY = m_clickY;
+	if (outClickQpc) *outClickQpc = m_clickQpc;
+	// Publishing Empty earlier lets a new click replace part or all of the sample being read.
+	m_clickState.store(ClickState::Empty, std::memory_order_release);
 	return true;
 }
 
