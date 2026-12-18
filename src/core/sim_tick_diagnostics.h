@@ -11,6 +11,8 @@ struct SimTickSample {
 	float gapMs;
 	uint64_t texCrQpc, texUpQpc, presQpc;
 	uint32_t texCrCnt, readbacks, fonts;
+
+	bool ShouldProfile(bool focused) const { return active || (longGap && wasFocused && focused); }
 };
 
 // [SimThread] The previous Present and the following game tick share one start-to-start interval.

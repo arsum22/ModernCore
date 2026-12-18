@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#pragma comment(lib, "build/obj/moderncore_test.lib")
+#pragma comment(lib, "delayimp.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxguid.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "winhttp.lib")
+#include "core/debug_cpu_profiler.h"
+#include "core/scene_profile.h"
+#include "core/sim_tick_diagnostics.h"
+#include "core/debug_session_extra.cpp"
+
+int main()
+{
+	using namespace mc;
+	DebugSessionExtraReset(false);
+	g_debugSessionActive.store(true);
+	DebugSimCpuSample frame{};
+	frame.frameId = 26649;
+	frame.vehicleStepCm = 127.2f;
+	frame.workMs = 6.0f;
+	frame.paceMs = 4.0f;
+	DebugSessionRecordSimCpu(frame);
+	frame.frameId = 26650;
+	frame.frameSeq = 43001;
+	frame.cameraMode = 18;
+	frame.vehicleStepCm = 800.9f;
+	frame.sceneBeginQpc = 200;
+	frame.sceneEndQpc = 400;
+	frame.paceMs = 4.33f;
+	frame.workMs = 381.57f;
+	frame.sceneMs = 378.87f;
+	DebugSessionRecordSimCpu(frame);
+	frame.frameId += 2;
+	frame.frameSeq += 2;
+	DebugSessionRecordSimCpu(frame);
+	g_debugSessionActive.store(false);
+	std::string out;
+	DebugSessionExtraAppendReport(out);
+	if (out.find("f=26650 work=381.57") == std::string::npos) return 2;
+	if (out.find("sceneSamples=") == std::string::npos) {
+		puts("FAIL #121520 scene timing has no matching stack sample coverage");
+		return 1;
+	}
+	if (out.find("seq=43001 mode=18 vehicleStepCm=800.9 prevCm=127.2 prevTickMs=10.00") == std::string::npos ||
+	    out.find("seq=43003 mode=18 vehicleStepCm=800.9 prevCm=-1.0") == std::string::npos) return 3;
+	const std::vector<ProfSample> samples{
+		{199, {1, 2, 3}, 3}, {200, {4, 5, 6}, 3}, {231, {4, 5}, 2},
+		{300, {4, 5, 7}, 3}, {399, {4, 5, 6}, 3}, {400, {4, 5, 7}, 3},
+	};
+	const auto spike = ProfileScene(samples, 200, 400);
+	if (spike.total != 4 || spike.matching != 2 || !spike.stack ||
+	    spike.stack->depth != 3 || spike.stack->frames[2] != 6) return 4;
+	if (ProfileScene(samples, 400, 401).total != 1 || ProfileScene(samples, 0, 400).stack ||
+	    ProfileScene(samples, 500, 400).stack || ProfileScene({}, 1, 2).total) return 5;
+	DebugSessionExtraReset(false);
+	g_debugSessionActive.store(true);
+	DiagCounters dg{};
+	SimTickWindow window{};
+	window.Advance(dg, 1000000, 1000000, true);
+	const auto gap = window.Advance(dg, 1639500, 1000000, true);
+	frame.frameId = 26584;
+	frame.workMs = gap.gapMs - frame.paceMs;
+	frame.longGap = gap.longGap;
+	LARGE_INTEGER freq{};
+	QueryPerformanceFrequency(&freq);
+	frame.sceneBeginQpc = g_extraOrigin.QuadPart + freq.QuadPart;
+	frame.sceneEndQpc = frame.sceneBeginQpc + 100;
+	if (gap.ShouldProfile(true)) DebugSessionRecordSimCpu(frame);
+	const auto away = window.Advance(dg, 2639500, 1000000, false);
+	const auto back = window.Advance(dg, 3639500, 1000000, true);
+	if (away.ShouldProfile(false) || back.ShouldProfile(true) || gap.active) return 7;
+	g_debugSessionActive.store(false);
+	out.clear();
+	DebugSessionExtraAppendReport(out);
+	if (g_simCpu.n || g_simCpu.topCnt != 1 || out.find("gap=1 sceneStartMs=1000.00") == std::string::npos ||
+	    out.find("f=26584 work=635.17") == std::string::npos) {
+		puts("FAIL #121520 focused 639.5ms freeze absent from top ticks or included in routine averages");
+		return 6;
+	}
+	puts("PASS #121520 scene window, distinct callers, missing history, focused gap and vehicle step");
+	return 0;
+}

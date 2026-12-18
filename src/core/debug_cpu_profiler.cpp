@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_cpu_profiler.h"
 #include "debug_session.h"
+#include "scene_profile.h"
 #include "gta_addrs.h"
 #include "patch.h"
 
@@ -21,7 +22,6 @@ std::atomic<uint32_t> g_renderThreadId{ 0u };
 namespace {
 
 static constexpr uint32_t kMaxProfSamples = 65536u;
-static constexpr uint32_t kMaxStackDepth  = 10u;
 
 struct ModuleSpan {
 	uintptr_t base     = 0;
@@ -33,12 +33,6 @@ struct ModuleSpan {
 	bool      isSystem = false;
 	bool      gtaLayout = false;
 	char      name[64]{};
-};
-
-struct ProfSample {
-	uintptr_t frames[kMaxStackDepth]{};
-	uint8_t   depth = 0;
-	uint8_t   phase = 0;
 };
 
 struct ThreadSnap {
@@ -269,13 +263,16 @@ DWORD WINAPI CpuSamplerProc(LPVOID)
 		if (g_samples.size() >= kMaxProfSamples) continue;
 
 		ProfSample s{};
-		s.phase = g_simCpuPhase.load(std::memory_order_relaxed);
-		if (s.phase >= kSimPhaseCount) s.phase = kSimPhaseGame;
 
 		if (SuspendThread(g_profSimH) != static_cast<DWORD>(-1)) {
 			CONTEXT ctx{};
 			ctx.ContextFlags = CONTEXT_CONTROL;
 			if (GetThreadContext(g_profSimH, &ctx) && ctx.Eip != 0u) {
+				LARGE_INTEGER stamp{};
+				QueryPerformanceCounter(&stamp);
+				s.qpc = stamp.QuadPart;
+				s.phase = g_simCpuPhase.load(std::memory_order_relaxed);
+				if (s.phase >= kSimPhaseCount) s.phase = kSimPhaseGame;
 				s.frames[0] = static_cast<uintptr_t>(ctx.Eip);
 				s.depth     = 1u;
 				const uintptr_t esp = static_cast<uintptr_t>(ctx.Esp);
@@ -333,7 +330,7 @@ void StopCpuProfiler()
 	QueryPerformanceCounter(&g_stopQpc);
 }
 
-void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs)
+void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugSimCpuSample *ticks, uint32_t count)
 {
 	StopCpuProfiler();
 	const auto endMods    = SnapshotModules();
@@ -347,6 +344,30 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs)
 		: 0.0;
 
 	char line[384]{};
+
+	if (count) out += "\n[7e.1 SCENE STACK SAMPLES / VEHICLE STEP (-1 = unavailable)]\n";
+	for (uint32_t i = 0; i < count; ++i) {
+		const auto &t = ticks[i];
+		const auto scene = ProfileScene(g_samples, t.sceneBeginQpc, t.sceneEndQpc);
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  f=%llu seq=%u mode=%d vehicleStepCm=%.1f prevCm=%.1f prevTickMs=%.2f cutVeh=%d cutCam=%d sceneSamples=%u sameStack=%u",
+		            static_cast<unsigned long long>(t.frameId), t.frameSeq, t.cameraMode, t.vehicleStepCm,
+		            t.prevStepCm, t.prevTickMs, t.vehicleCut, t.cameraCut, scene.total, scene.matching);
+		out += line;
+		if (scene.stack) {
+			for (uint8_t j = 0; j < scene.stack->depth; ++j) {
+				const auto ip = scene.stack->frames[j];
+				if (const auto *m = FindMod(modsRef, ip)) {
+					_snprintf_s(line, sizeof(line), _TRUNCATE, " %s%s+0x%X", j ? "<- " : "", m->name,
+					            static_cast<unsigned>(ip - m->base));
+					out += line;
+				} else {
+					out += j ? " <- unknown" : " unknown";
+				}
+			}
+		}
+		out += "\n";
+	}
 
 	// --- [7f] Process-wide per-thread & per-plugin CPU usage (exact OS kernel+user times) ---
 	if (!endThreads.empty() && wallMs > 100.0) {

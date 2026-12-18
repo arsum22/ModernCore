@@ -31,7 +31,7 @@ void SetMaxFps(uint32_t fps, bool) { g_cfg.maxFps = fps; }
 
 void StartCpuProfiler(uint32_t) {}
 void StopCpuProfiler() {}
-void AppendCpuProfilerReport(std::string &, double) {}
+void AppendCpuProfilerReport(std::string &, double, const DebugSimCpuSample *, uint32_t) {}
 
 namespace retained {
 LocalLivePoseStats ReadLocalLivePoseStats() { return {}; }

@@ -64,6 +64,7 @@ public:
 	{
 		return frameId == m_curFrameId && m_localVehSnapped ? m_localVehRoot : nullptr;
 	}
+	float LocalVehicleStepCm(uint64_t frameId) const;
 	bool HasMovingEntities() const { return m_hasMoving; }
 	float FrameMaxDistSq() const { return m_frameMaxDistSq; }
 

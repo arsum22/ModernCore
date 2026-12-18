@@ -95,13 +95,18 @@ void DebugSessionExtraAppendFlags(std::string &out, int &flags);
 void DebugSessionExtraAppendReport(std::string &out);
 // Pose/skin/weapon/vehicle glitch forensics (kind: 0=PED, 1=SKIN, 2=WEAP, 3=VEH) & World2D/HUD reproj forensics (evKind: 0=supHud, 1=xhairGuard, 2=clOverflow, 3=tagged).
 void DebugSessionRecordPoseGlitch(uint8_t kind, float dtMs, float alpha, float ageMs, float dPosCm, float dDeg,
-                                  uint8_t boneIdx, bool isRev, bool isFlip, float extraCm);
+                                  uint8_t boneIdx, bool isRev, bool isFlip, float extraCm, uint32_t frameSeq = 0, int64_t evalQpc = 0);
 void DebugSessionRecordW2dEvent(uint8_t evKind, bool isRhw, bool isVertsOnly, float minX, float minY,
                                 float maxX, float maxY, uint32_t prims, uint32_t ancKind, uint32_t ancId);
 void DebugSessionRecordWeaponScroll(uint8_t evKind, int8_t prevSlot, int8_t newSlot, bool inSubtick,
                                     bool padDisabled, bool wheelUp, bool wheelDn, bool cycL, bool cycR);
 
 struct DebugSimCpuSample {
+	int64_t  sceneBeginQpc = 0, sceneEndQpc = 0;
+	uint32_t frameSeq = 0;
+	int      cameraMode = -1;
+	float    vehicleStepCm = -1.0f, prevStepCm = -1.0f, prevTickMs = 0.0f;
+	bool     vehicleCut = false, cameraCut = false, longGap = false;
 	uint64_t frameId    = 0;
 	float    workMs     = 0.0f;
 	float    paceMs     = 0.0f;

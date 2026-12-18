@@ -30,6 +30,7 @@ inline void SetRenderThreadId(uint32_t tid) noexcept
 
 void StartCpuProfiler(uint32_t simTid);
 void StopCpuProfiler();
-void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs);
+struct DebugSimCpuSample;
+void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugSimCpuSample *ticks, uint32_t count);
 
 } // namespace mc

@@ -47,6 +47,18 @@ inline void QuatRotVecPm(const float q[4], const float v[3], float out[3])
 // MotionTracker VehicleAttachLock & proximity helpers (kept here to stay <= 1000 LOC)
 // -----------------------------------------------------------------------------
 
+float MotionTracker::LocalVehicleStepCm(uint64_t frameId) const
+{
+	if (frameId != m_curFrameId || !m_localVehRoot) return -1.0f;
+	for (uint32_t i = 0; i < m_vehSnapCnt; ++i) {
+		const auto &v = m_vehSnaps[i];
+		if (!v.isLocal || !v.hasPrev || v.root != m_localVehRoot) continue;
+		const float dx = v.pos[0] - v.prevPos[0], dy = v.pos[1] - v.prevPos[1], dz = v.pos[2] - v.prevPos[2];
+		return sqrtf(dx * dx + dy * dy + dz * dz) * 100.0f;
+	}
+	return -1.0f;
+}
+
 void MotionTracker::RecordVehSnap(rw::RwFrame *root, uint32_t mid, const float pos[3], const float quat[4],
                                   bool hasPrev, const float prevPos[3], const float prevQuat[4], bool isLocal)
 {

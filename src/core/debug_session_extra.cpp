@@ -60,6 +60,8 @@ std::atomic<uint64_t> g_passTot{ 0 }, g_passRhw{ 0 }, g_passStrip{ 0 };
 std::atomic<uint64_t> g_passTex1{ 0 }, g_passCust{ 0 }, g_passOff{ 0 }, g_passOther{ 0 };
 
 struct SimCpuAgg {
+	uint64_t lastFrame = 0;
+	float lastStepCm = -1.0f, lastTickMs = 0.0f;
 	uint32_t n = 0;
 	double   workSum = 0, paceSum = 0, gameSum = 0, sceneSum = 0, endPreSum = 0, presSum = 0, waitSum = 0, texCrSum = 0, texUpSum = 0;
 	float    workMax = 0, gameMax = 0, sceneMax = 0, endPreMax = 0, presMax = 0, waitMax = 0;
@@ -68,6 +70,7 @@ struct SimCpuAgg {
 	uint32_t topCnt = 0;
 };
 SimCpuAgg g_simCpu{};
+LARGE_INTEGER g_extraOrigin{}; // [SimThread/Report worker] protected by g_extraLock
 
 struct MotionAgg {
 	uint32_t frames = 0;
@@ -109,6 +112,8 @@ struct PoseGlitchSample {
 	bool    isRev = false, isFlip = false;
 	float   dtMs = 0.0f, alpha = 0.0f, ageMs = 0.0f, dPosCm = 0.0f, dDeg = 0.0f, extraCm = 0.0f;
 	float   score = 0.0f;
+	uint32_t frameSeq = 0;
+	int64_t evalQpc = 0;
 };
 struct W2dTagSample {
 	bool     isRhw = false, isVertsOnly = false;
@@ -207,6 +212,7 @@ void DebugSessionExtraReset(bool enableSampler)
 	g_execSpikeCnt  = 0;
 	g_execSpikeTot  = 0;
 	g_simCpu        = {};
+	QueryPerformanceCounter(&g_extraOrigin);
 	g_motionAgg     = {};
 	g_wtiAgg        = {};
 	g_pwAgg         = {};
@@ -426,27 +432,38 @@ void DebugSessionRecordSimCpu(const DebugSimCpuSample &s)
 	if (!IsDebugSessionActive()) return;
 	AcquireSRWLockExclusive(&g_extraLock);
 	auto &a = g_simCpu;
-	++a.n;
-	a.workSum   += s.workMs;     a.paceSum  += s.paceMs;
-	a.gameSum   += s.gameMs;     a.sceneSum += s.sceneMs;
-	a.endPreSum += s.endToPreMs; a.presSum  += s.presentMs;
-	a.waitSum   += s.waitSlotMs; a.texCrSum += s.texCrMs; a.texUpSum += s.texUpMs;
-	if (s.workMs     > a.workMax)   a.workMax   = s.workMs;
-	if (s.gameMs     > a.gameMax)   a.gameMax   = s.gameMs;
-	if (s.sceneMs    > a.sceneMax)  a.sceneMax  = s.sceneMs;
-	if (s.endToPreMs > a.endPreMax) a.endPreMax = s.endToPreMs;
-	if (s.presentMs  > a.presMax)   a.presMax   = s.presentMs;
-	if (s.waitSlotMs > a.waitMax)   a.waitMax   = s.waitSlotMs;
-	if (s.workMs     >= 4.0f) ++a.over4ms;
-	if (s.workMs     >= 8.0f) ++a.over8ms;
-	if (s.waitSlotMs >= 1.0f) ++a.waitOver1ms;
+	// Focused freezes belong in the worst-tick list but not in the normal tick statistics.
+	if (!s.longGap) {
+		++a.n;
+		a.workSum   += s.workMs;     a.paceSum  += s.paceMs;
+		a.gameSum   += s.gameMs;     a.sceneSum += s.sceneMs;
+		a.endPreSum += s.endToPreMs; a.presSum  += s.presentMs;
+		a.waitSum   += s.waitSlotMs; a.texCrSum += s.texCrMs; a.texUpSum += s.texUpMs;
+		if (s.workMs     > a.workMax)   a.workMax   = s.workMs;
+		if (s.gameMs     > a.gameMax)   a.gameMax   = s.gameMs;
+		if (s.sceneMs    > a.sceneMax)  a.sceneMax  = s.sceneMs;
+		if (s.endToPreMs > a.endPreMax) a.endPreMax = s.endToPreMs;
+		if (s.presentMs  > a.presMax)   a.presMax   = s.presentMs;
+		if (s.waitSlotMs > a.waitMax)   a.waitMax   = s.waitSlotMs;
+		if (s.workMs     >= 4.0f) ++a.over4ms;
+		if (s.workMs     >= 8.0f) ++a.over8ms;
+		if (s.waitSlotMs >= 1.0f) ++a.waitOver1ms;
+	}
+	auto tick = s;
+	if (a.lastFrame + 1u == s.frameId && s.vehicleStepCm >= 0.0f && a.lastStepCm >= 0.0f) {
+		tick.prevStepCm = a.lastStepCm;
+		tick.prevTickMs = a.lastTickMs;
+	}
+	a.lastFrame = s.frameId;
+	a.lastStepCm = s.vehicleStepCm;
+	a.lastTickMs = s.workMs + s.paceMs;
 	if (a.topCnt < kMaxSimCpuTop) {
-		a.top[a.topCnt++] = s;
+		a.top[a.topCnt++] = tick;
 	} else {
 		uint32_t minIdx = 0u;
 		for (uint32_t i = 1u; i < kMaxSimCpuTop; ++i)
 			if (a.top[i].workMs < a.top[minIdx].workMs) minIdx = i;
-		if (s.workMs > a.top[minIdx].workMs) a.top[minIdx] = s;
+		if (s.workMs > a.top[minIdx].workMs) a.top[minIdx] = tick;
 	}
 	ReleaseSRWLockExclusive(&g_extraLock);
 }
@@ -551,11 +568,11 @@ void DebugSessionRecordTexUploadPath(uint8_t kind)
 }
 
 void DebugSessionRecordPoseGlitch(uint8_t kind, float dtMs, float alpha, float ageMs, float dPosCm, float dDeg,
-                                  uint8_t boneIdx, bool isRev, bool isFlip, float extraCm)
+                                  uint8_t boneIdx, bool isRev, bool isFlip, float extraCm, uint32_t frameSeq, int64_t evalQpc)
 {
 	if (!IsDebugSessionActive() || kind >= 4u) return;
 	const float score = dPosCm * 3.0f + dDeg * 1.5f + extraCm * 5.0f + (isRev ? 40.0f : 0.0f) + (isFlip ? 50.0f : 0.0f);
-	const PoseGlitchSample s{ kind, boneIdx, isRev, isFlip, dtMs, alpha, ageMs, dPosCm, dDeg, extraCm, score };
+	const PoseGlitchSample s{ kind, boneIdx, isRev, isFlip, dtMs, alpha, ageMs, dPosCm, dDeg, extraCm, score, frameSeq, evalQpc };
 	AcquireSRWLockExclusive(&g_extraLock);
 	++g_pwAgg.glitchTot[kind];
 	if (g_pwAgg.worstGlitchCnt < 8u) {
@@ -688,12 +705,18 @@ void DebugSessionExtraAppendReport(std::string &out)
 	texTot = g_texTotalCnt; texTotMs = g_texTotalMs; texMaxMs = g_texMaxMs;
 	spkCnt = g_execSpikeCnt; spkTot = g_execSpikeTot; memcpy(spk, g_execSpikes, sizeof(ExecSlowEntry) * spkCnt);
 	simCpu = g_simCpu;
+	const int64_t origin = g_extraOrigin.QuadPart;
 	motAgg = g_motionAgg;
 	wti    = g_wtiAgg;
 	pw     = g_pwAgg;
 	sc     = g_scrollAgg;
 	ReleaseSRWLockShared(&g_extraLock);
 
+	LARGE_INTEGER freq{};
+	QueryPerformanceFrequency(&freq);
+	const auto elapsedMs = [origin, freq](int64_t qpc) {
+		return qpc > 0 ? static_cast<double>(qpc - origin) * 1000.0 / static_cast<double>(freq.QuadPart) : -1.0;
+	};
 	const uint64_t pTot   = g_passTot.load(std::memory_order_relaxed);
 	const uint64_t pOff   = g_passOff.load(std::memory_order_relaxed);
 	const uint64_t pRhw   = g_passRhw.load(std::memory_order_relaxed);
@@ -746,9 +769,9 @@ void DebugSessionExtraAppendReport(std::string &out)
 			out += line;
 		}
 	}
+	if (simCpu.topCnt > 0u) out += "\n[7d. SIM CPU PHASE BREAKDOWN]\n";
 	if (simCpu.n > 0u) {
 		const double invN = 1.0 / static_cast<double>(simCpu.n);
-		out += "\n[7d. SIM CPU PHASE BREAKDOWN]\n";
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  Ticks=%u | Work=%.2fms (max=%.2f >=4ms:%u >=8ms:%u) | PaceSleep=%.2fms | WaitSlot=%.2fms (max=%.2f >=1ms:%u)\n",
 		            simCpu.n, simCpu.workSum * invN, simCpu.workMax, simCpu.over4ms, simCpu.over8ms,
@@ -760,20 +783,21 @@ void DebugSessionExtraAppendReport(std::string &out)
 		            simCpu.endPreSum * invN, simCpu.endPreMax, simCpu.presSum * invN, simCpu.presMax,
 		            simCpu.texCrSum * invN, simCpu.texUpSum * invN);
 		out += line;
+	}
+	if (simCpu.topCnt > 0u) {
 		for (uint32_t i = 0; i < simCpu.topCnt; ++i) {
 			for (uint32_t j = i + 1u; j < simCpu.topCnt; ++j)
 				if (simCpu.top[j].workMs > simCpu.top[i].workMs) { const auto t = simCpu.top[i]; simCpu.top[i] = simCpu.top[j]; simCpu.top[j] = t; }
 		}
-		if (simCpu.topCnt > 0u) {
-			out += "  Worst Sim CPU Ticks (by active WorkMs):\n";
-			for (uint32_t i = 0; i < simCpu.topCnt; ++i) {
-				const auto &t = simCpu.top[i];
-				_snprintf_s(line, sizeof(line), _TRUNCATE,
-				            "    #%02u f=%llu work=%.2fms (pace=%.1f) | game=%.2f scene=%.2f end2pre=%.2f pres=%.2f wait=%.2f texCr=%.2f texUp=%.2f | r=%u p=%u\n",
-				            i + 1u, static_cast<unsigned long long>(t.frameId), t.workMs, t.paceMs,
-				            t.gameMs, t.sceneMs, t.endToPreMs, t.presentMs, t.waitSlotMs, t.texCrMs, t.texUpMs, t.rigid, t.pass);
-				out += line;
-			}
+		out += "  Worst Sim CPU Ticks (gap=1 excluded from averages, sceneStartMs relative to capture):\n";
+		for (uint32_t i = 0; i < simCpu.topCnt; ++i) {
+			const auto &t = simCpu.top[i];
+			_snprintf_s(line, sizeof(line), _TRUNCATE,
+			            "    #%02u f=%llu work=%.2fms (pace=%.1f) | game=%.2f scene=%.2f end2pre=%.2f pres=%.2f wait=%.2f texCr=%.2f texUp=%.2f | r=%u p=%u gap=%d sceneStartMs=%.2f\n",
+			            i + 1u, static_cast<unsigned long long>(t.frameId), t.workMs, t.paceMs,
+			            t.gameMs, t.sceneMs, t.endToPreMs, t.presentMs, t.waitSlotMs, t.texCrMs, t.texUpMs, t.rigid, t.pass,
+			            t.longGap, elapsedMs(t.sceneBeginQpc));
+			out += line;
 		}
 	}
 	if (motAgg.frames > 0u) {
@@ -788,7 +812,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 		out += line;
 	}
 	const double avgWorkMs = (simCpu.n > 0u) ? (simCpu.workSum / static_cast<double>(simCpu.n)) : 0.0;
-	AppendCpuProfilerReport(out, avgWorkMs);
+	AppendCpuProfilerReport(out, avgWorkMs, simCpu.top, simCpu.topCnt);
 
 	const uint64_t tpHit = g_texPoolEvt[0].load(std::memory_order_relaxed);
 	const uint64_t tpPro = g_texPoolEvt[1].load(std::memory_order_relaxed);
@@ -877,9 +901,9 @@ void DebugSessionExtraAppendReport(std::string &out)
 				for (uint32_t i = 0u; i < pw.worstGlitchCnt; ++i) {
 					const auto &g = pw.worstGlitch[i];
 					_snprintf_s(line, sizeof(line), _TRUNCATE,
-					            "    #%02u %-4s dt=%.2fms a=%.2f age=%.1fms dPos=%.1fcm dDeg=%.1fdeg b=%u rev=%d flip=%d handDrift=%.1fcm\n",
+					            "    #%02u %-4s dt=%.2fms a=%.2f age=%.1fms dPos=%.1fcm dDeg=%.1fdeg b=%u rev=%d flip=%d handDrift=%.1fcm seq=%u evalMs=%.2f\n",
 					            i + 1u, kKindNames[g.kind & 3u], g.dtMs, g.alpha, g.ageMs, g.dPosCm, g.dDeg,
-					            static_cast<unsigned>(g.boneIdx), g.isRev ? 1 : 0, g.isFlip ? 1 : 0, g.extraCm);
+					            static_cast<unsigned>(g.boneIdx), g.isRev ? 1 : 0, g.isFlip ? 1 : 0, g.extraCm, g.frameSeq, elapsedMs(g.evalQpc));
 					out += line;
 				}
 			}

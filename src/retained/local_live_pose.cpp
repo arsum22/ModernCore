@@ -162,7 +162,7 @@ inline void QuatDeltaVecDeg(const float cur[4], const float prev[4], float outVe
 inline void TrackPoseRt(RtPoseTracker &t, const float curPos[3], const float curQ[4], int64_t nowQpc,
                         uint8_t kind, float alpha, float ageMs, float extraCm,
                         std::atomic<uint32_t> &maxMm, std::atomic<uint32_t> *posRev,
-                        std::atomic<uint32_t> *angRev, std::atomic<uint32_t> *maxAngTenth)
+                        std::atomic<uint32_t> *angRev, std::atomic<uint32_t> *maxAngTenth, uint32_t frameSeq = 0)
 {
 	const uint32_t curGen = g_rtTrackGen.load(std::memory_order_acquire);
 	if (t.seenGen != curGen || (t.prevQpc > 0 && (nowQpc - t.prevQpc) > (g_qpcFreq / 20LL))) {
@@ -200,7 +200,7 @@ inline void TrackPoseRt(RtPoseTracker &t, const float curPos[3], const float cur
 			}
 			if (kind == 0u && dCm >= 3.0f) g_stPedJumpGe3.fetch_add(1u, std::memory_order_relaxed);
 			if (rev || dCm >= 3.0f || dDeg >= 6.0f || extraCm >= 2.0f)
-				mc::DebugSessionRecordPoseGlitch(kind, dtMs, alpha, ageMs, dCm, dDeg, 0u, rev, false, extraCm);
+				mc::DebugSessionRecordPoseGlitch(kind, dtMs, alpha, ageMs, dCm, dDeg, 0u, rev, false, extraCm, frameSeq, nowQpc);
 			if (dM > 0.002f) { t.prevStep[0] = dx; t.prevStep[1] = dy; t.prevStep[2] = dz; t.hasStep = true; }
 		}
 	}
@@ -854,7 +854,7 @@ bool ReadLocalPedLivePose(float *outBones3x4, uint32_t &outBoneCount, int64_t no
 			const float handDriftCm = sqrtf(hx * hx + hy * hy + hz * hz) * 100.0f;
 			if (handDriftCm < 5000.0f) {
 				AtomicMaxU32(g_stWeapHandDriftMm, static_cast<uint32_t>(handDriftCm * 10.0f));
-				if (handDriftCm >= 2.0f) mc::DebugSessionRecordPoseGlitch(2u, 0.0f, alpha, ageMs, 0.0f, 0.0f, 0u, false, false, handDriftCm);
+				if (handDriftCm >= 2.0f) mc::DebugSessionRecordPoseGlitch(2u, 0.0f, alpha, ageMs, 0.0f, 0.0f, 0u, false, false, handDriftCm, 0u, nowQpc);
 			}
 		}
 		if (dbg) {
@@ -885,7 +885,7 @@ bool ReadLocalPedLivePose(float *outBones3x4, uint32_t &outBoneCount, int64_t no
 		if (anyBFlip) g_stPedFlipSnaps.fetch_add(1u, std::memory_order_relaxed);
 		if (boneCont && (maxBDeg >= 8.0f || anyBRev || anyBFlip)) {
 			const float dtMs = static_cast<float>(static_cast<double>(nowQpc - g_rtBonePrevQpc) * 1000.0 / static_cast<double>(g_qpcFreq));
-			mc::DebugSessionRecordPoseGlitch(1u, dtMs, alpha, ageMs, 0.0f, maxBDeg, worstB, anyBRev, anyBFlip, 0.0f);
+			mc::DebugSessionRecordPoseGlitch(1u, dtMs, alpha, ageMs, 0.0f, maxBDeg, worstB, anyBRev, anyBFlip, 0.0f, 0u, nowQpc);
 		}
 		g_rtBonePrevQpc = nowQpc;
 	}
@@ -952,7 +952,7 @@ bool EvalRtVehDelta(uint32_t frameSeq, LiveRigidDelta &outDelta, int64_t nowQpc,
 	else live = g_rtSnap.currVeh;
 	if (outIds && outCount) {
 		const float ageMs = static_cast<float>(static_cast<double>(nowQpc - pubQpc) * 1000.0 / static_cast<double>(g_qpcFreq));
-		TrackPoseRt(g_rtTrkVeh, live.pos, live.quat, nowQpc, 3u, alpha, ageMs, 0.0f, g_stVehMaxJumpMm, &g_stVehPosRev, &g_stVehAngRev, &g_stVehMaxAngTenthDeg);
+		TrackPoseRt(g_rtTrkVeh, live.pos, live.quat, nowQpc, 3u, alpha, ageMs, 0.0f, g_stVehMaxJumpMm, &g_stVehPosRev, &g_stVehAngRev, &g_stVehMaxAngTenthDeg, frameSeq);
 		memcpy(outIds, anc.vehIds, anc.vehCount * sizeof(uint32_t));
 		*outCount = anc.vehCount; g_stVehHits.fetch_add(1u, std::memory_order_relaxed);
 	}
