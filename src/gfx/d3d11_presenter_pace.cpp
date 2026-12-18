@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_presenter.h"
 #include "d3d11_formats.h"
-#include "d3d11_formats.h"
+#include "swapchain_transition.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -740,7 +740,9 @@ void D3D11Presenter::PauseRenderTask(void *user, ID3D11Device *, ID3D11DeviceCon
 		if (s->m_stop.load(std::memory_order_acquire))
 			break;
 	}
-	s->AcquireBackbuffer();
+	// Recreation already supplies a fresh view. A failed flip transition must stay idle until replaced.
+	if (!s->m_bbRtv && !s->m_needSwapRecreate.load(std::memory_order_acquire))
+		s->AcquireBackbuffer();
 }
 
 bool D3D11Presenter::PauseForMainThreadSwapOp()
@@ -803,6 +805,8 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 bool D3D11Presenter::RecreateSwapChainMain()
 {
 	if (!m_dev || !m_hwnd || !PauseForMainThreadSwapOp()) return false;
+	// Keep Present blocked until the render thread has actually parked.
+	m_needSwapRecreate.store(false, std::memory_order_release);
 	if (m_swapChain) {
 		BOOL fs = FALSE;
 		if (SUCCEEDED(m_swapChain->GetFullscreenState(&fs, nullptr)) && fs) m_swapChain->SetFullscreenState(FALSE, nullptr);
@@ -829,7 +833,11 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 {
 	if (!m_dev || !m_hwnd || GetCurrentThreadId() != m_hwndThreadId) return;
 	if (m_inSyncWait || m_inMainSwapOp.load(std::memory_order_acquire)) { m_fseSyncDue.store(true, std::memory_order_release); return; }
-	if (m_needSwapRecreate.exchange(false, std::memory_order_acq_rel)) { if (!RecreateSwapChainMain()) return; forceCheck = true; }
+	if (m_needSwapRecreate.load(std::memory_order_acquire)) {
+		if (!RecreateSwapChainMain()) return;
+		// Recheck the new output without overriding the cooldown for a failed FSE entry.
+		m_fseSyncDue.store(true, std::memory_order_release);
+	}
 	if (!m_swapChain) return;
 	const bool focused = m_focusState.IsEffectiveFocused(
 		IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
@@ -1025,25 +1033,30 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				if (matchedMd.RefreshRate.Denominator > 0u && matchedMd.RefreshRate.Numerator > 0u)
 					m_displayRefreshHz = (matchedMd.RefreshRate.Numerator + matchedMd.RefreshRate.Denominator / 2u) / matchedMd.RefreshRate.Denominator;
 			}
-			const HRESULT hrFs = m_swapChain->SetFullscreenState(TRUE, out);
+			const auto entry = EnterExclusive(*m_swapChain, out, SwapBufferCount(), targetW, targetH, m_swapChainFlags);
 			if (out) out->Release();
-			if (SUCCEEDED(hrFs)) {
-				const HRESULT hrRb = m_swapChain->ResizeBuffers(SwapBufferCount(), targetW, targetH, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
-				if (SUCCEEDED(hrRb)) { m_swapW = targetW; m_swapH = targetH; }
+			if (entry.Active()) {
+				m_swapW = targetW; m_swapH = targetH;
 				if (!isNativeRes) { enteredNonNativeFse = true; fseTargetW = m_swapW; fseTargetH = m_swapH; }
 				m_isExclusiveFs.store(true, std::memory_order_release); m_noTearFrames.store(0, std::memory_order_release);
 				m_fseDropState.OnFseEntered(nowMs); m_fseOverlayActive.store(false, std::memory_order_release);
 				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, true, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
-				DebugSessionRecordResetEvent(m_swapW, m_swapH, false, true, static_cast<uint32_t>(hrRb), "EnterFSE");
+				DebugSessionRecordResetEvent(m_swapW, m_swapH, false, true, static_cast<uint32_t>(entry.resize), "EnterFSE");
 				LogInfo("D3D11Presenter: True Exclusive Fullscreen ACTIVE (%ux%u@%uHz, native=%d, rb=0x%08X, flags=0x%X, st=0x%08lX, ex=0x%08lX)",
-				        m_swapW, m_swapH, m_displayRefreshHz, isNativeRes ? 1 : 0, static_cast<unsigned>(hrRb), m_swapChainFlags,
+				        m_swapW, m_swapH, m_displayRefreshHz, isNativeRes ? 1 : 0, static_cast<unsigned>(entry.resize), m_swapChainFlags,
 				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_STYLE)),
 				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_EXSTYLE)));
 			} else {
 				const uint64_t backoffMs = m_fseDropState.OnReentryFailed(nowMs);
 				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + backoffMs;
 				m_fseOverlayActive.store(true, std::memory_order_release);
-				LogWarn("D3D11Presenter: SetFullscreenState(TRUE) failed (hr=0x%08X) -> staying Borderless (%llu ms backoff)", static_cast<unsigned>(hrFs), static_cast<unsigned long long>(backoffMs));
+				if (entry.NeedsRecreate()) {
+					m_needSwapRecreate.store(true, std::memory_order_release);
+					m_fseSyncDue.store(true, std::memory_order_release);
+				}
+				LogWarn("D3D11Presenter: FSE entry incomplete (mode=0x%08X resize=0x%08X recreate=%d backoff=%llums)",
+				        static_cast<unsigned>(entry.mode), static_cast<unsigned>(entry.resize),
+				        entry.NeedsRecreate() ? 1 : 0, static_cast<unsigned long long>(backoffMs));
 			}
 		} else {
 			m_fseDropState.Reset(); m_fseOverlayActive.store(false, std::memory_order_release);
