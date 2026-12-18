@@ -224,12 +224,13 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 		return false;
 	}
 	DebugSessionRecordReplaySkip(6u);
-	const bool doRepDiag = ((++m_repDiagTick & 127u) == 0u);
+	const bool doRepDiag = (++m_repDiagTick % GpuPaceDepthPolicy::kReplaySampleInterval) == 0u;
 	bool doRepTs = false;
 	if (doRepDiag) {
 		PollReplayGpuTimer();
 		if (m_ctx && m_swapChain && m_bbRtv && !m_repTsIssued[m_repTsWriteIdx] &&
 		    m_repTsDisjoint[m_repTsWriteIdx] && m_repTsStart[m_repTsWriteIdx] && m_repTsEnd[m_repTsWriteIdx]) {
+			m_repTsFrameId[m_repTsWriteIdx] = m_lastFrameId;
 			m_ctx->Begin(m_repTsDisjoint[m_repTsWriteIdx]);
 			m_ctx->End(m_repTsStart[m_repTsWriteIdx]);
 			doRepTs = true;
@@ -378,7 +379,7 @@ void D3D11Presenter::PollGpuTimer()
 
 void D3D11Presenter::PollReplayGpuTimer()
 {
-	const uint32_t r = m_repTsWriteIdx ^ 1u;
+	const uint32_t r = GpuPaceDepthPolicy::ReplayReadSlot(m_repTsWriteIdx, m_repTsIssued);
 	if (!m_repTsIssued[r] || !m_repTsDisjoint[r] || !m_repTsStart[r] || !m_repTsEnd[r])
 		return;
 	D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
@@ -390,9 +391,12 @@ void D3D11Presenter::PollReplayGpuTimer()
 		if (!disj.Disjoint && disj.Frequency > 0 && t1 >= t0) {
 			const float ms = static_cast<float>(static_cast<double>(t1 - t0) * 1000.0 /
 			                                    static_cast<double>(disj.Frequency));
-			const float prev = m_repGpuMs.load(std::memory_order_relaxed);
-			m_repGpuMs.store((prev <= 0.0f) ? ms : (prev * 0.85f + ms * 0.15f),
-			                 std::memory_order_relaxed);
+			if (GpuPaceDepthPolicy::RecentReplayMs(m_lastFrameId, m_repTsFrameId[r], ms) > 0.0f) {
+				const float prev = m_repGpuMs.load(std::memory_order_relaxed);
+				m_repGpuFrameId = m_repTsFrameId[r];
+				m_repGpuMs.store((prev <= 0.0f) ? ms : (prev * 0.85f + ms * 0.15f),
+				                 std::memory_order_relaxed);
+			}
 		}
 		m_repTsIssued[r] = false;
 	}

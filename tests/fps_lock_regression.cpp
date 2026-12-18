@@ -48,6 +48,37 @@ void TestGpuWaitAcrossReplayAndSim()
 	Check(remaining(false, 0.75f, 3, 80000) == 350000, "Three-buffer pacing unchanged");
 }
 
+void TestSparseReplayGpuPace()
+{
+	using Policy = mc::gfx::GpuPaceDepthPolicy;
+	// Arizona #83021: 1,336 Sim frames but only 24 Replays. The old 26.29 ms sample
+	// never refreshed, although every Sim GPU measurement was between 4 and 8 ms.
+	constexpr uint64_t start = 232000u;
+	auto run = [&](float simMs, float replayMs, bool fresh) {
+		uint32_t depth = 1, hold = 0, cool = 0;
+		for (uint64_t i = 1; i <= 1336; ++i) {
+			const uint64_t measured = fresh ? start + i - 1 : start;
+			const float r = Policy::RecentReplayMs(start + i, measured, replayMs);
+			Policy::Step(0u, 68.2f, r > 0.0f ? r : simMs, true, false, false, depth, hold, cool);
+		}
+		return depth;
+	};
+	Check(run(5.16f, 26.29f, false) == 2, "#83021 stale Replay sample locked CEF at one frame in flight");
+	Check(run(5.16f, 26.29f, true) == 1, "Fresh costly Replay still limits queue depth");
+	Check(run(11.0f, 26.29f, false) == 1, "Slow Sim GPU remains protected when Replay stops");
+	Check(run(11.0f, 4.6f, false) == 1, "Stale fast Replay must not flood a slow GPU");
+	Check(run(11.0f, 4.6f, true) == 2, "Fresh fast Replay must retain throughput");
+	Check(Policy::RecentReplayMs(start + 1336, start, 26.29f) == 0.0f, "Late GPU result cannot re-arm old timing");
+	Check(Policy::RecentReplayMs(1u, start, 26.29f) == 0.0f, "Frame reset invalidates old timing");
+	for (uint32_t writer : { 0u, 1u }) {
+		bool pending[2] = { true, true };
+		const uint32_t oldest = Policy::ReplayReadSlot(writer, pending);
+		Check(oldest == writer, "Two pending timestamps must free the blocked writer first");
+		pending[oldest] = false;
+		Check(Policy::ReplayReadSlot(writer, pending) == (writer ^ 1u), "Other timestamp must remain reachable");
+	}
+}
+
 void TestGpuBoundNoReplayCpuBoundVsGpuBound()
 {
 	using mc::gfx::GpuBoundNoReplayState;
@@ -256,6 +287,7 @@ void TestVsyncLockDetectionAndBoundedRecovery()
 int main()
 {
 	TestGpuWaitAcrossReplayAndSim();
+	TestSparseReplayGpuPace();
 	TestGpuBoundNoReplayCpuBoundVsGpuBound();
 	TestCefGpuPaceDepthNo1InFlightTrap();
 	TestVsyncLockDetectionAndBoundedRecovery();

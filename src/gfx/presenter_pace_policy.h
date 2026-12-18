@@ -59,6 +59,21 @@ struct GpuBoundNoReplayState {
 };
 
 struct GpuPaceDepthPolicy {
+	static constexpr uint32_t kReplaySampleInterval = 128u;
+
+	static uint32_t ReplayReadSlot(uint32_t writer, const bool (&pending)[2])
+	{
+		// When both slots are pending the writer points at the oldest query.
+		return pending[writer] ? writer : (writer ^ 1u);
+	}
+
+	static float RecentReplayMs(uint64_t frame, uint64_t measuredFrame, float ms)
+	{
+		// Sparse Replays can take minutes to renew one sample. One full sampling interval
+		// of Sim submissions without a replacement makes the Sim GPU time more representative.
+		return frame >= measuredFrame && frame - measuredFrame < kReplaySampleInterval ? ms : 0.0f;
+	}
+
 	static int64_t WaitBudgetQpc(bool yieldOnWork, float effGpu, uint32_t buffers, int64_t freq, int64_t waited)
 	{
 		if (yieldOnWork || !(effGpu > 0.0f && effGpu < 4.0f) || buffers < 4u)

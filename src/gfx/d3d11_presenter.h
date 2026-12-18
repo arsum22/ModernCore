@@ -355,6 +355,8 @@ private:
 	ID3D11Query              *m_repTsStart[2]              = {};
 	ID3D11Query              *m_repTsEnd[2]                = {};
 	bool                      m_repTsIssued[2]             = {};
+	uint64_t                  m_repTsFrameId[2]            = {};
+	uint64_t                  m_repGpuFrameId              = 0;
 	uint32_t                  m_repTsWriteIdx              = 0;
 	uint32_t                  m_repDiagTick                = 0;
 	int64_t                   m_localWaitQpcSum            = 0;

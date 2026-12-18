@@ -428,6 +428,8 @@ void D3D11Presenter::AcquireBackbuffer()
 	m_localEmaPaceWaitMs  = 0.0f;
 	m_framePaceWaitQpc    = 0LL;
 	m_gpuBoundState.Reset();
+	m_repGpuMs.store(0.0f, std::memory_order_relaxed);
+	m_repTsFrameId[0] = m_repTsFrameId[1] = UINT64_MAX;
 	m_gpuPaceCompletedSeq = m_gpuPaceIssuedSeq;
 }
 
@@ -765,6 +767,14 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	// Release previous pinned replay slot before executing the fresh Sim frame.
 	ReleaseReplaySlot();
 
+	m_lastFrameId = wi.frameId;
+	const float replayMs = m_repGpuMs.load(std::memory_order_relaxed);
+	if (replayMs > 0.0f && GpuPaceDepthPolicy::RecentReplayMs(wi.frameId, m_repGpuFrameId, replayMs) == 0.0f) {
+		m_repGpuMs.store(0.0f, std::memory_order_relaxed);
+		m_repDiagTick = GpuPaceDepthPolicy::kReplaySampleInterval - 1u;
+	}
+	if (m_repTsIssued[0] || m_repTsIssued[1]) PollReplayGpuTimer();
+
 	const uint32_t cap = GetMaxFps();
 	const bool subtickDownsample = mc::sim::IsSubtickDownsampleActive();
 	const uint32_t effCfgSimHz = (g_cfg.cameraInterp || (cap > 0u && g_cfg.simHz > cap)) ? g_cfg.simHz : 0u;
@@ -847,7 +857,6 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		}
 	}
 	const bool simCanDirectBb = !wi.isMinimized && !lockStepDownsample && !m_gammaState.IsActive() && simMatchSwap && m_bbRtv && m_bbTex;
-	m_lastFrameId  = wi.frameId;
 	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
 	const bool willRefreshSim = canPinReplay && wantInterp && m_liveViewFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
 	                            simCanDirectBb && m_exec.LastSimDirectBb() && (m_lastCmdBytes >= 65536u || m_localEmaSimLeadMs >= 1.2f);
