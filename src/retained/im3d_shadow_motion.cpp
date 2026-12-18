@@ -316,12 +316,16 @@ void ApplyVerifiedQuadParticleMotion(mc::gfx::WorldIm3DVertex *verts, uint32_t n
 	auto &pmt = ParticleMotionTracker::Instance();
 	for (uint32_t q = 0; q < numVerts; q += 4u) {
 		const uint32_t triOff = (q >> 2u) * 6u;
-		bool validQuad = true;
-		for (uint32_t k = 0; k < 6u; ++k) {
-			const uint16_t idx = indices[triOff + k];
-			if (idx < q || idx >= q + 4u) { validQuad = false; break; }
-		}
-		if (!validQuad) continue;
+		auto triangleMask = [&](uint32_t off) {
+			uint32_t mask = 0u;
+			for (uint32_t k = 0; k < 3u; ++k) {
+				const uint32_t corner = indices[off + k] - q;
+				if (corner >= 4u || (mask & (1u << corner))) return 0u;
+				mask |= 1u << corner;
+			}
+			return mask;
+		};
+		if ((triangleMask(triOff) | triangleMask(triOff + 3u)) != 0xFu) continue;
 		const float dx = verts[q + 2u].posW[0] - verts[q].posW[0];
 		const float dy = verts[q + 2u].posW[1] - verts[q].posW[1];
 		const float dz = verts[q + 2u].posW[2] - verts[q].posW[2];
@@ -339,19 +343,30 @@ void ApplyVerifiedQuadParticleMotion(mc::gfx::WorldIm3DVertex *verts, uint32_t n
 bool ApplyUnindexedQuadParticleMotion(mc::gfx::WorldIm3DVertex *verts, uint32_t numVerts, uint64_t frameId)
 {
 	if (!verts || numVerts < 6u || (numVerts % 6u) != 0u) return false;
-	auto samePos = [](const mc::gfx::WorldIm3DVertex &a, const mc::gfx::WorldIm3DVertex &b) -> bool {
+	auto distanceSq = [](const mc::gfx::WorldIm3DVertex &a, const mc::gfx::WorldIm3DVertex &b) {
 		const float dx = a.posW[0] - b.posW[0], dy = a.posW[1] - b.posW[1], dz = a.posW[2] - b.posW[2];
-		return (dx * dx + dy * dy + dz * dz) <= 1e-4f;
+		return dx * dx + dy * dy + dz * dz;
 	};
-	// Verify first group is a 2-triangle quad (2 shared vertices between tri0 [0..2] and tri1 [3..5]).
-	int shared0 = 0;
-	for (uint32_t a = 0; a < 3u; ++a)
-		for (uint32_t b = 3u; b < 6u; ++b)
-			if (samePos(verts[a], verts[b])) { ++shared0; break; }
-	if (shared0 < 2) return false;
-
+	bool matched = false;
 	auto &pmt = ParticleMotionTracker::Instance();
 	for (uint32_t q = 0; q < numVerts; q += 6u) {
+		// Each pair must share exactly one edge. Keep the weld radius below half an edge for tiny FX.
+		const auto *v = verts + q;
+		float limitSq = 1e-4f;
+		for (uint32_t t : { 0u, 3u }) {
+			for (uint32_t k = 0; k < 3u; ++k) {
+				const float edgeSq = distanceSq(v[t + k], v[t + (k + 1u) % 3u]);
+				if (!isfinite(edgeSq)) { limitSq = 0.0f; break; }
+				limitSq = (std::min)(limitSq, 0.25f * edgeSq);
+			}
+		}
+		if (!(limitSq > 0.0f)) continue;
+		unsigned shared = 0;
+		for (unsigned a = 0; a < 3u; ++a)
+			for (unsigned b = 3u; b < 6u; ++b)
+				if (distanceSq(v[a], v[b]) < limitSq) ++shared;
+		if (shared != 2) continue;
+		matched = true;
 		float minX = verts[q].posW[0], maxX = minX;
 		float minY = verts[q].posW[1], maxY = minY;
 		float minZ = verts[q].posW[2], maxZ = minZ;
@@ -370,7 +385,7 @@ bool ApplyUnindexedQuadParticleMotion(mc::gfx::WorldIm3DVertex *verts, uint32_t 
 			for (uint32_t k = 0u; k < 6u; ++k) verts[q + k].motionId = qMid;
 		}
 	}
-	return true;
+	return matched;
 }
 
 void ApplyIm3DStripParticleMotion(mc::gfx::WorldIm3DVertex *verts, uint32_t numVerts, uint64_t frameId)
