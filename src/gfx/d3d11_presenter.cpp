@@ -172,7 +172,7 @@ void D3D11Presenter::Shutdown()
 	if (m_cursorSrv) { m_cursorSrv->Release(); m_cursorSrv = nullptr; }
 	ReleaseSRWLockExclusive(&m_cursorLock);
 	ReleaseBackbuffer();
-	if (m_rbStaging)    { m_rbStaging->Release(); m_rbStaging = nullptr; }
+	m_rbStaging.Clear();
 	if (m_swapChain) {
 		BOOL fs = FALSE;
 		if (SUCCEEDED(m_swapChain->GetFullscreenState(&fs, nullptr)) && fs) m_swapChain->SetFullscreenState(FALSE, nullptr);
@@ -452,22 +452,24 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 		return false;
 	D3D11_TEXTURE2D_DESC td{};
 	tex->GetDesc(&td);
-	if (!m_rbStaging || m_rbW != w || m_rbH != h || m_rbFmt != td.Format) {
-		if (m_rbStaging) { m_rbStaging->Release(); m_rbStaging = nullptr; }
-		D3D11_TEXTURE2D_DESC sd{ w, h, 1, 1, td.Format, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
-		if (FAILED(dev->CreateTexture2D(&sd, nullptr, &m_rbStaging)) || !m_rbStaging) return false;
-		m_rbW = w; m_rbH = h; m_rbFmt = td.Format;
-	}
+	if (td.MipLevels == 0u || subres / td.MipLevels >= td.ArraySize)
+		return false;
+	const UINT level = subres % td.MipLevels;
+	if (w != (std::max)(1u, td.Width >> level) || h != (std::max)(1u, td.Height >> level))
+		return false;
+	const auto mip = GetReadbackFootprint(td.Format, w, h);
+	if (!m_rbStaging.Ensure(dev, td.Format, mip)) return false;
+	auto *staging = m_rbStaging.Get();
 	if (td.SampleDesc.Count > 1u) {
 		D3D11_TEXTURE2D_DESC rtd{ td.Width, td.Height, 1, 1, td.Format, { 1, 0 }, D3D11_USAGE_DEFAULT, 0, 0, 0 };
 		ID3D11Texture2D *tmp1x = nullptr;
 		if (SUCCEEDED(dev->CreateTexture2D(&rtd, nullptr, &tmp1x)) && tmp1x) {
 			dctx->ResolveSubresource(tmp1x, 0, tex, subres, td.Format);
-			dctx->CopySubresourceRegion(m_rbStaging, 0, 0, 0, 0, tmp1x, 0, nullptr);
+			dctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tmp1x, 0, nullptr);
 			tmp1x->Release();
 		} else return false;
 	} else {
-		dctx->CopySubresourceRegion(m_rbStaging, 0, 0, 0, 0, tex, subres, nullptr);
+		dctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, subres, nullptr);
 	}
 	const bool canInterleave = (m_replaySlot >= 0) && m_cachedFocused && g_cfg.decoupledTick &&
 	                           g_cfg.cameraInterp && (GetMaxFps() == 0u || GetMaxFps() > g_cfg.simHz) &&
@@ -482,7 +484,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 		const int64_t fastPollLimit = (m_qpcFreq * 2LL) / 1000LL; // 2.0 ms fast-poll before interleaving a live Replay frame
 		int64_t nextReplayQpc = rbT0.QuadPart + fastPollLimit;
 		for (;;) {
-			hr = dctx->Map(m_rbStaging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
+			hr = dctx->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
 			if (hr != DXGI_ERROR_WAS_STILL_DRAWING) break;
 			QueryPerformanceCounter(&rbNow);
 			if (rbNow.QuadPart < nextReplayQpc) {
@@ -491,28 +493,24 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 			}
 			m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
 			if (m_stop.load(std::memory_order_acquire) || !ExecuteDecoupledReplay(false)) {
-				hr = dctx->Map(m_rbStaging, 0, D3D11_MAP_READ, 0, &ms);
+				hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
 				break;
 			}
 			QueryPerformanceCounter(&rbNow);
 			nextReplayQpc = rbNow.QuadPart + fastPollLimit;
 		}
 	} else {
-		hr = dctx->Map(m_rbStaging, 0, D3D11_MAP_READ, 0, &ms);
+		hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
 	}
 	if (FAILED(hr))
 		return false;
-	const bool isBC = (td.Format == DXGI_FORMAT_BC1_UNORM || td.Format == DXGI_FORMAT_BC1_TYPELESS || td.Format == DXGI_FORMAT_BC2_UNORM ||
-	                   td.Format == DXGI_FORMAT_BC2_TYPELESS || td.Format == DXGI_FORMAT_BC3_UNORM || td.Format == DXGI_FORMAT_BC3_TYPELESS ||
-	                   td.Format == DXGI_FORMAT_BC4_UNORM || td.Format == DXGI_FORMAT_BC4_TYPELESS || td.Format == DXGI_FORMAT_BC5_UNORM || td.Format == DXGI_FORMAT_BC5_TYPELESS);
-	const uint32_t rows    = isBC ? ((h + 3u) / 4u) : h;
 	const uint32_t copyRow = (std::min)(dstPitch, static_cast<uint32_t>(ms.RowPitch));
-	for (uint32_t y = 0; y < rows; ++y) {
+	for (uint32_t y = 0; y < mip.rows; ++y) {
 		memcpy(dst + static_cast<size_t>(y) * dstPitch,
 		       static_cast<const uint8_t *>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
 		       copyRow);
 	}
-	dctx->Unmap(m_rbStaging, 0);
+	dctx->Unmap(staging, 0);
 	LARGE_INTEGER rbDone{};
 	QueryPerformanceCounter(&rbDone);
 	m_lastReadbackDoneQpc = rbDone.QuadPart;
@@ -946,6 +944,8 @@ void D3D11Presenter::ThreadLoop()
 			HandleDeviceLoss("CreateTexture", S_OK, textureLoss);
 		// Nothing can replay this slot again. Keep draining the queue and signalling synchronous waiters.
 		if (m_replaySlot >= 0 && m_deviceRemoved.load(std::memory_order_acquire)) ReleaseReplaySlot();
+		if (m_trimReadback.load(std::memory_order_acquire) && m_trimReadback.exchange(false, std::memory_order_acq_rel))
+			m_rbStaging.Clear();
 
 		WorkItem wi{};
 		bool hasWork = false, sPreserveReplay = false, syncWaiting = false;

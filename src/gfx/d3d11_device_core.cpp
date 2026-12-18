@@ -700,6 +700,7 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 			RecordLifecycle(LifecycleEvent::VaTrim, freeVa, 0);
 			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools", freeVa);
 			RawByteBufTrim();
+			m_presenter.RequestReadbackTrim();
 			wantTrimPools = true;
 		}
 		if ((nextFrameId & 0xFFu) == 0u && m_presenter.CheckHeartbeatStalled())

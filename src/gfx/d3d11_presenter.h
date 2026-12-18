@@ -6,6 +6,7 @@
 #include "presenter_pace_policy.h"
 #include "present_fps_accounting.h"
 #include "texture_device_loss.h"
+#include "readback_staging.h"
 #include "window_focus_policy.h"
 
 #include <atomic>
@@ -57,6 +58,7 @@ public:
 	ID3D11Device *Device() const { return m_dev; }
 	UINT          SwapWidth() const { return m_swapW; }
 	UINT          SwapHeight() const { return m_swapH; }
+	void          RequestReadbackTrim() { m_trimReadback.store(true, std::memory_order_release); }
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 
@@ -181,10 +183,8 @@ private:
 	bool                    m_hasWaitableLatency  = false;
 	bool                    m_lastPresentDirectBb = false;
 	float                   m_presPaceDelayMs     = 0.0f;
-	ID3D11Texture2D        *m_rbStaging           = nullptr;
-	UINT                    m_rbW                 = 0;
-	UINT                    m_rbH                 = 0;
-	DXGI_FORMAT             m_rbFmt               = DXGI_FORMAT_UNKNOWN;
+	ReadbackStaging          m_rbStaging; // [RenderThread]
+	std::atomic<bool>        m_trimReadback{false}; // [Atomic: SimThread->RenderThread]
 	ID3D11Texture2D        *m_msaaResolveTex      = nullptr;
 	ID3D11ShaderResourceView *m_msaaResolveSrv    = nullptr;
 	UINT                    m_msaaResolveW        = 0;
