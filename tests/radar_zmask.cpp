@@ -9,6 +9,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <cstdlib>
 #include <d3d9.h>
 #include <d3d11.h>
 #include <d3d11_1.h>
@@ -83,6 +84,7 @@ bool HasLocalLivePose() { return false; }
 } // namespace retained
 
 namespace gfx {
+void RawByteBufRecycle(uint8_t *, size_t) noexcept { std::abort(); }
 bool ShaderCacheLookup(const char *, size_t, const char *, const char *, std::vector<uint8_t> &) { return false; }
 void ShaderCacheStore(const char *, size_t, const char *, const char *, const std::vector<uint8_t> &) {}
 void ShaderCacheFlush() {}

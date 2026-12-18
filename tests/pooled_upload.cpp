@@ -5,9 +5,18 @@
 #include <cstdlib>
 #include <new>
 
+static bool countRefs = false;
+static size_t largestAllocation = 0;
 static bool denyMetadata = false;
 static unsigned recycled = 0;
 static size_t lastSize = 0;
+
+void *operator new(size_t n)
+{
+	if (countRefs && n > largestAllocation) largestAllocation = n;
+	if (void *p = malloc(n)) return p;
+	std::abort();
+}
 
 void *operator new(size_t n, const std::nothrow_t &) noexcept
 {
@@ -48,6 +57,26 @@ int main()
 	const auto check = [&](bool ok, const char *label) {
 		if (!ok) { ++failures; std::printf("FAIL %s\n", label); }
 	};
+	{
+		FrameCmdBuffer ordinary;
+		int callbacks = 0;
+		const auto cb = [](void *p) { ++*static_cast<int *>(p); };
+		for (unsigned i = 0; i < 1024; ++i) ordinary.RetainCustom(&callbacks, cb);
+		countRefs = true;
+		ordinary.RetainCustom(&callbacks, cb);
+		countRefs = false;
+		// Use the same STL allocator and alignment as the real list, including its large-block padding.
+		const size_t actual = largestAllocation;
+		std::vector<std::pair<void *, void *>> compact(1024);
+		largestAllocation = 0;
+		countRefs = true;
+		compact.emplace_back(nullptr, nullptr);
+		countRefs = false;
+		printf("first growth bytes: actual=%zu two pointers=%zu\n", actual, largestAllocation);
+		check(actual > 0 && actual == largestAllocation, "extra metadata bloats regular resource refs");
+		ordinary.ReleaseRetained();
+		check(callbacks == 1025, "ordinary release callbacks");
+	}
 	for (unsigned pass = 0; pass < 3; ++pass) {
 		cmd.Reset(pass + 1);
 		const size_t size = 262144u << pass;
@@ -73,6 +102,8 @@ int main()
 		check(recycled == pass + 1 && lastSize == size, "discard recycles original allocation exactly once");
 	}
 	cmd.Reset(4);
+	int ordinaryCount = 0;
+	const auto ordinaryIdx = cmd.RetainCustom(&ordinaryCount, [](void *p) { ++*static_cast<int *>(p); });
 	const unsigned prior = recycled;
 	for (unsigned i = 0; i < 1100; ++i) {
 		const size_t bytes = 64u + i;
@@ -81,12 +112,18 @@ int main()
 		check(EmitPooledTex2D(cmd, nullptr, nullptr, 0, 0, 0, bytes, 1, bytes, 0, data, bytes), "record across vector growth");
 	}
 	for (unsigned i = 0; i < 1100; i += 2) {
-		cmd.ReleaseRetainedSlot(i);
+		const auto *hdr = reinterpret_cast<const CmdHeader *>(cmd.CmdData() + i * (sizeof(CmdHeader) + sizeof(CmdUploadTex2D)));
+		const auto &op = *reinterpret_cast<const CmdUploadTex2D *>(hdr + 1);
+		cmd.ReleaseRetainedSlot(op.retainIdx);
 		check(lastSize == 64u + i, "size survives relocation");
 	}
+	cmd.ReleaseRetainedSlot(UINT32_MAX);
+	check(ordinaryCount == 0, "texture indices cannot release other objects");
+	cmd.ReleaseRetainedSlot(ordinaryIdx);
+	check(ordinaryCount == 1, "ordinary index remains valid");
 	check(recycled == prior + 550u, "only selected uploads retired");
 	cmd.Reset(5);
-	check(recycled == prior + 1100u && lastSize == 1163u, "reset retires remaining uploads");
+	check(ordinaryCount == 1 && recycled == prior + 1100u && lastSize == 1163u, "reset retires remaining uploads");
 	printf("pooled uploads: %d failures\n", failures);
 	return failures != 0;
 }

@@ -92,6 +92,7 @@ bool ReadLocalVehicleLiveDelta(uint32_t, uint32_t[kMaxLocalMotionSlots], uint32_
 } // namespace retained
 
 namespace gfx {
+void RawByteBufRecycle(uint8_t *, size_t) noexcept { std::abort(); }
 bool ShaderCacheLookup(const char *, size_t, const char *, const char *, std::vector<uint8_t> &) { return false; }
 void ShaderCacheStore(const char *, size_t, const char *, const char *, const std::vector<uint8_t> &) {}
 void ShaderCacheFlush() {}
@@ -604,7 +605,7 @@ void TestFrameStorageBoundaries()
 	Check(b.CmdBytes() == page, "Last command must end on the allocation boundary");
 	const uint8_t *before = b.CmdData();
 	int released = 0;
-	b.RetainCustom(&released, [](void *p, size_t){ ++*static_cast<int *>(p); });
+	b.RetainCustom(&released, [](void *p){ ++*static_cast<int *>(p); });
 	g_failFrameStorage = true;
 	b.Emit(CmdOp::SetFvf, fvf);
 	g_failFrameStorage = false;

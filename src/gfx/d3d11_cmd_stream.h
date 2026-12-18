@@ -94,19 +94,30 @@ public:
 		if (obj->m_lastRetainFrame != m_frameSeq) {
 			obj->m_lastRetainFrame = m_frameSeq;
 			obj->AddRefPrivate();
-			m_retained.push_back({ obj, [](void *p, size_t) { static_cast<T *>(p)->ReleasePrivate(); } });
+			m_retained.push_back({ obj, [](void *p) { static_cast<T *>(p)->ReleasePrivate(); } });
 		}
 	}
-	uint32_t RetainCustom(void *ptr, void (*fn)(void *, size_t), size_t bytes = 0)
+	uint32_t RetainCustom(void *ptr, void (*fn)(void *))
 	{
 		if (!ptr || !fn) return UINT32_MAX;
-		m_retained.push_back({ ptr, fn, bytes });
+		m_retained.push_back({ ptr, fn });
 		return static_cast<uint32_t>(m_retained.size() - 1u);
+	}
+
+	uint32_t RetainPooledUpload(uint8_t *data, size_t bytes)
+	{
+		m_pooled.push_back({data, bytes});
+		return kPooledBit | static_cast<uint32_t>(m_pooled.size() - 1u);
 	}
 
 	void ReleaseRetainedSlot(uint32_t idx) const
 	{
-		if (idx < m_retained.size()) m_retained[idx].Release();
+		if (idx & kPooledBit) {
+			const uint32_t slot = idx & ~kPooledBit;
+			if (slot < m_pooled.size()) m_pooled[slot].Release();
+		} else if (idx < m_retained.size()) {
+			m_retained[idx].Release();
+		}
 	}
 
 	static constexpr uint32_t kInvalidArenaOff = 0xFFFFFFFFu;
@@ -155,13 +166,24 @@ public:
 private:
 	struct RetainedRef {
 		void *ptr;
-		void (*releaseFn)(void *, size_t);
-		size_t bytes = 0;
+		void (*releaseFn)(void *);
 
 		void Release()
 		{
 			// An upload can finish before the complete slot is retired or discarded.
-			if (void *p = InterlockedExchangePointer(&ptr, nullptr)) releaseFn(p, bytes);
+			if (void *p = InterlockedExchangePointer(&ptr, nullptr)) releaseFn(p);
+		}
+	};
+
+	static_assert(sizeof(RetainedRef) == 2 * sizeof(void *));
+	// Neither vector of two-word entries can reach 2^31 elements in the x86 address space.
+	static constexpr uint32_t kPooledBit = 1u << 31;
+	struct PooledUpload {
+		void *ptr;
+		size_t bytes;
+		void Release()
+		{
+			if (void *p = InterlockedExchangePointer(&ptr, nullptr)) RawByteBufRecycle(static_cast<uint8_t *>(p), bytes);
 		}
 	};
 
@@ -177,6 +199,7 @@ private:
 	uint32_t                    m_frameSeq = 0, m_arenaSmallStreak = 0;
 	bool                     m_storageFailure = false; // [SimThread] Sticky until the slot starts a fresh frame.
 	mutable std::vector<RetainedRef> m_retained;
+	mutable std::vector<PooledUpload> m_pooled; // [SimThread -> RenderThread] Same lifetime as the frame slot.
 	std::vector<GpuMotionDelta>     m_motionDeltas;
 	RetainedDrawPool                m_retainedDraws;
 };
@@ -202,9 +225,9 @@ inline bool EmitPooledTex2D(FrameCmdBuffer &cmd, D11Surface9 *owner, ID3D11Textu
                             uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rowPitch, uint8_t isBC,
                             uint8_t *extPtr, size_t extSz)
 {
-	// The slot owns both pointer and size. No second allocation can drop a completed texture copy.
+	// Keep the size with the slot so each texture needs no separate heap descriptor.
 	cmd.Retain(owner);
-	const auto idx = cmd.RetainCustom(extPtr, [](void *p, size_t n) { RawByteBufRecycle(static_cast<uint8_t *>(p), n); }, extSz);
+	const auto idx = cmd.RetainPooledUpload(extPtr, extSz);
 	const size_t before = cmd.CmdBytes();
 	cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, FrameCmdBuffer::kInvalidArenaOff, rowPitch, isBC, extPtr, idx });
 	return cmd.CmdBytes() != before;

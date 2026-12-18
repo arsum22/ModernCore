@@ -161,6 +161,7 @@ FrameCmdBuffer::FrameCmdBuffer()
 	m_arena    = static_cast<uint8_t *>(malloc(m_arenaCap));
 	if (!m_arena) m_arenaCap = 0;
 	m_retained.reserve(1024);
+	m_pooled.reserve(64);
 }
 
 FrameCmdBuffer::~FrameCmdBuffer()
@@ -189,6 +190,8 @@ void FrameCmdBuffer::ReleaseRetained()
 {
 	for (auto &r : m_retained) r.Release();
 	m_retained.clear();
+	for (auto &p : m_pooled) p.Release();
+	m_pooled.clear();
 }
 
 void FrameCmdBuffer::GrowCmd(size_t need)
