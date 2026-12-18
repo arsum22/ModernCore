@@ -187,7 +187,7 @@ void FrameCmdBuffer::Reset(uint32_t newSeq)
 
 void FrameCmdBuffer::ReleaseRetained()
 {
-	for (auto &r : m_retained) if (void *p = InterlockedExchangePointer(&r.ptr, nullptr); p && r.releaseFn) r.releaseFn(p);
+	for (auto &r : m_retained) r.Release();
 	m_retained.clear();
 }
 

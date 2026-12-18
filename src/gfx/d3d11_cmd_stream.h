@@ -94,11 +94,20 @@ public:
 		if (obj->m_lastRetainFrame != m_frameSeq) {
 			obj->m_lastRetainFrame = m_frameSeq;
 			obj->AddRefPrivate();
-			m_retained.push_back({ obj, [](void *p) { static_cast<T *>(p)->ReleasePrivate(); } });
+			m_retained.push_back({ obj, [](void *p, size_t) { static_cast<T *>(p)->ReleasePrivate(); } });
 		}
 	}
-	uint32_t RetainCustom(void *ptr, void (*fn)(void *)) { if (!ptr || !fn) return UINT32_MAX; m_retained.push_back({ ptr, fn }); return static_cast<uint32_t>(m_retained.size() - 1u); }
-	void ReleaseRetainedSlot(uint32_t idx) const { if (idx < m_retained.size()) { void *p = InterlockedExchangePointer(&m_retained[idx].ptr, nullptr); if (p && m_retained[idx].releaseFn) m_retained[idx].releaseFn(p); } }
+	uint32_t RetainCustom(void *ptr, void (*fn)(void *, size_t), size_t bytes = 0)
+	{
+		if (!ptr || !fn) return UINT32_MAX;
+		m_retained.push_back({ ptr, fn, bytes });
+		return static_cast<uint32_t>(m_retained.size() - 1u);
+	}
+
+	void ReleaseRetainedSlot(uint32_t idx) const
+	{
+		if (idx < m_retained.size()) m_retained[idx].Release();
+	}
 
 	static constexpr uint32_t kInvalidArenaOff = 0xFFFFFFFFu;
 
@@ -144,7 +153,17 @@ public:
 	}
 
 private:
-	struct RetainedRef { void *volatile ptr; void (*releaseFn)(void *); };
+	struct RetainedRef {
+		void *ptr;
+		void (*releaseFn)(void *, size_t);
+		size_t bytes = 0;
+
+		void Release()
+		{
+			// An upload can finish before the complete slot is retired or discarded.
+			if (void *p = InterlockedExchangePointer(&ptr, nullptr)) releaseFn(p, bytes);
+		}
+	};
 
 	void GrowCmd(size_t need);
 	void GrowArena(size_t need);
@@ -178,6 +197,18 @@ struct CmdUploadTex2D {
 	const uint8_t   *extData = nullptr;
 	uint32_t         retainIdx = UINT32_MAX;
 };
+
+inline bool EmitPooledTex2D(FrameCmdBuffer &cmd, D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
+                            uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rowPitch, uint8_t isBC,
+                            uint8_t *extPtr, size_t extSz)
+{
+	// The slot owns both pointer and size. No second allocation can drop a completed texture copy.
+	cmd.Retain(owner);
+	const auto idx = cmd.RetainCustom(extPtr, [](void *p, size_t n) { RawByteBufRecycle(static_cast<uint8_t *>(p), n); }, extSz);
+	const size_t before = cmd.CmdBytes();
+	cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, FrameCmdBuffer::kInvalidArenaOff, rowPitch, isBC, extPtr, idx });
+	return cmd.CmdBytes() != before;
+}
 
 struct CmdGenerateMips {
 	ID3D11ShaderResourceView *srv;

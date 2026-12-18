@@ -510,19 +510,6 @@ void ProxyD3D11Device9::RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer 
 	cmd.Emit(CmdOp::UploadBuffer, c);
 }
 
-static bool EmitPooledTex2D(FrameCmdBuffer &cmd, D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
-                            uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rowPitch, uint8_t isBC,
-                            uint8_t *extPtr, size_t extSz)
-{
-	struct DetachedTexBuf { uint8_t *ptr; size_t sz; };
-	auto *blk = new (std::nothrow) DetachedTexBuf{ extPtr, extSz };
-	if (!blk) { RawByteBufRecycle(extPtr, extSz); return false; }
-	cmd.Retain(owner);
-	const uint32_t rIdx = cmd.RetainCustom(blk, [](void *p) { auto *b = static_cast<DetachedTexBuf *>(p); RawByteBufRecycle(b->ptr, b->sz); delete b; });
-	cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, FrameCmdBuffer::kInvalidArenaOff, rowPitch, isBC, extPtr, rIdx });
-	return true;
-}
-
 void ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
                                           uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                           const void *data, uint32_t rowPitch, bool isBC)
@@ -559,7 +546,7 @@ void ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
 	if (owner && bytes >= 65536u && !owner->IsMainBackBuffer() && !owner->IsGpuWritten() && !owner->HasInflightUploads() && inOwnerBuf) {
 		if (auto *blk = owner->CpuBuf().retainShare()) {
 			auto &cmd = Cmd(); cmd.Retain(owner);
-			const uint32_t rIdx = cmd.RetainCustom(blk, [](void *p) { static_cast<RawByteBuf::SharedBlock *>(p)->Release(); });
+			const uint32_t rIdx = cmd.RetainCustom(blk, [](void *p, size_t) { static_cast<RawByteBuf::SharedBlock *>(p)->Release(); });
 			cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, FrameCmdBuffer::kInvalidArenaOff, rowPitch, texFl, const_cast<uint8_t *>(srcU8), rIdx });
 			mc::DebugSessionRecordTexUploadPath(1u); return;
 		}

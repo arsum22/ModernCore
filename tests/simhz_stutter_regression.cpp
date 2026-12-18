@@ -604,7 +604,7 @@ void TestFrameStorageBoundaries()
 	Check(b.CmdBytes() == page, "Last command must end on the allocation boundary");
 	const uint8_t *before = b.CmdData();
 	int released = 0;
-	b.RetainCustom(&released, [](void *p){ ++*static_cast<int *>(p); });
+	b.RetainCustom(&released, [](void *p, size_t){ ++*static_cast<int *>(p); });
 	g_failFrameStorage = true;
 	b.Emit(CmdOp::SetFvf, fvf);
 	g_failFrameStorage = false;

@@ -644,7 +644,7 @@ bool ProxyD3D11Device9::TryRenameTexForMidFrameOverwrite(D11Surface9 *owner, ID3
 	ID3D11Texture2D *oldTex = nullptr;
 	ID3D11ShaderResourceView *oldSrv = nullptr, *oldSrvMip0 = nullptr;
 	t->SwapBacking(newTex, newSrv, newSrvMip0, oldTex, oldSrv, oldSrvMip0);
-	auto relUnk = [](void *p) { static_cast<IUnknown *>(p)->Release(); };
+	auto relUnk = [](void *p, size_t) { static_cast<IUnknown *>(p)->Release(); };
 	auto &cmd = Cmd();
 	if (oldTex)     { oldTex->AddRef();     cmd.RetainCustom(oldTex, relUnk); }
 	if (oldSrv)     { oldSrv->AddRef();     cmd.RetainCustom(oldSrv, relUnk); }
