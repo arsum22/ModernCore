@@ -507,8 +507,8 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			if (device && visible) device->EnsureTaskbarTab(hwnd, "Deact", true);
 			RecordLifecycle(LifecycleEvent::AltTabOut);
 			const bool fsWin = device && (device->IsFullscreenEmulated() || device->IsExclusiveFullscreenActive());
-			if (fsWin && (visible || device->NeedsDisplayRelease()) &&
-			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd))
+			if (ShouldPostFullscreenDeactivation(fsWin, visible, IsIconic(hwnd) != FALSE,
+			                                     (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) != 0, device && device->NeedsDisplayRelease()))
 				PostMessageA(hwnd, kMsgDeferMinimize, static_cast<WPARAM>(deactSeq), 0);
 		}
 	}
