@@ -559,6 +559,7 @@ bool DecoupledLoop::Install()
 	ComputeSimPacing(g_cfg.simHz, GetMaxFps(), hz, presentStride);
 	const uint32_t subRenderHz = GetSubtickRenderHz();
 	const uint32_t periodHz    = (subRenderHz > 0u) ? subRenderHz : hz;
+	m_fullTickTargetHz = periodHz;
 	m_targetPeriodQpc = (periodHz > 0u) ? (m_qpcFreq / static_cast<int64_t>(periodHz)) : (m_qpcFreq / 1000LL);
 	m_nextTickQpc     = QpcNow();
 	m_lastTickQpc     = m_nextTickQpc;
@@ -698,6 +699,7 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 	}
 	const uint32_t subRenderHz = GetSubtickRenderHz();
 	const uint32_t periodHz    = (subRenderHz > 0u) ? subRenderHz : hz;
+	m_fullTickTargetHz = periodHz;
 	m_targetPeriodQpc = (periodHz > 0u) ? (m_qpcFreq / static_cast<int64_t>(periodHz)) : (m_qpcFreq / 1000LL);
 
 	const int64_t now = QpcNow();

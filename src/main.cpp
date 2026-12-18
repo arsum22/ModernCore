@@ -128,11 +128,11 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				const float fCr = static_cast<float>(dg.simTexCrQpc * inv);
 				const float fUp = static_cast<float>(dg.simTexUpQpc * inv);
 				const float fPr = static_cast<float>(dg.simPresQpc * inv);
-				mc::DebugSessionRecordSimTick(static_cast<float>(simGapMs), fCr, fUp, fPr,
-				                              dg.simTexCrCnt, curRb - s_prevSimRb, curFnt - s_prevSimFnt);
+				const float paceMs = loop.LastPaceMs();
+				mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, dg.simTexCrCnt,
+				                              curRb - s_prevSimRb, curFnt - s_prevSimFnt, loop.FullTickTargetHz(), paceMs);
 				int64_t qPrevEnd = 0, qBeg = 0, qEnd = 0; float wSlotMs = 0.0f;
 				g_activeDev->GetDebugSimPhaseQpc(qPrevEnd, qBeg, qEnd, wSlotMs);
-				const float paceMs = loop.LastPaceMs();
 				mc::DebugSimCpuSample cs{};
 				cs.frameId    = frameId;
 				cs.paceMs     = paceMs;

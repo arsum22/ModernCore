@@ -29,9 +29,30 @@ void DebugSessionPollTick();
 void DebugSessionRecordSwapMeta(uint32_t w, uint32_t h, uint32_t bufCnt, uint32_t maxLat,
                                 bool tearing, bool fse, bool waitable, bool virtGpu, bool gpuPace);
 
+struct DebugSimBudget {
+	double targetMs = 0.0, elapsedMs = 0.0, workMs = 0.0;
+	uint32_t ticks = 0u;
+
+	void Add(uint32_t targetHz, float dtMs, float paceMs, float submitMs)
+	{
+		// Only full ticks reach Present. Their period can change during the same capture.
+		if (!targetHz) return;
+		++ticks;
+		targetMs += 1000.0 / static_cast<double>(targetHz);
+		elapsedMs += dtMs;
+		// Submission includes the wait for a free RenderThread command buffer.
+		const float activeMs = dtMs - paceMs - submitMs;
+		if (activeMs > 0.0f) workMs += activeMs;
+	}
+
+	double TargetHz() const { return ticks ? 1000.0 * ticks / targetMs : 0.0; }
+	bool BelowTarget() const { return elapsedMs * 0.88 > targetMs; }
+	bool CpuBound() const { return workMs * 0.88 > targetMs; }
+};
+
 // Hot-path hooks (call only when IsDebugSessionActive() is true; < 1 us overhead).
 void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, float presMs,
-                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt);
+                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt, uint32_t targetHz, float paceMs);
 
 void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs, float presMs,
                                    float gpuMs, bool wsd, uint32_t cmdBytes);
@@ -202,7 +223,8 @@ void DebugSessionSetHwnd(void *hwnd);
 void DebugSessionRecordResetEvent(uint32_t reqW, uint32_t reqH, bool windowed, bool fse,
                                   uint32_t hr, const char *reason);
 void DebugSessionRecordPresentDetail(uint32_t syncInterval, uint32_t flags, float presMs,
-                                     uint32_t paceDepth, bool gammaActive, uint8_t gammaMid);
+                                     uint32_t paceDepth, bool gammaActive, uint8_t gammaMid,
+                                     bool exclusive, uint32_t refreshHz);
 // reason: 0=noSlot, 1=capWait, 2=presSleep, 3=gpuPace, 4=noLiveView, 5=focusLost, 6=execOk
 void DebugSessionRecordReplaySkip(uint8_t reason);
 // psKind: 0=FFP, 1=CustomPS<3.0(SM1/2), 2=CustomPS>=3.0(SM3)

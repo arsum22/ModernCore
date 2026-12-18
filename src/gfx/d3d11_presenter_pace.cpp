@@ -341,7 +341,8 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	outPresMs = static_cast<float>(static_cast<double>(tp1.QuadPart - tp0.QuadPart) * m_qpcToMs);
 	if (IsDebugSessionActive()) {
 		const bool gAct = m_gammaState.IsActive();
-		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct, m_gammaState.MidRed8Relaxed());
+		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct,
+		                                m_gammaState.MidRed8Relaxed(), isFsPres, m_displayRefreshHz);
 	}
 	const bool hasCefPres = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
 	const float rGpuPres = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);

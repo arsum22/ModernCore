@@ -17,6 +17,7 @@ public:
 
 	int64_t  QpcNow() const;
 	int64_t  SimPeriodQpc() const { return m_targetPeriodQpc; }
+	uint32_t FullTickTargetHz() const { return m_fullTickTargetHz; }
 	int64_t  LastSimTickQpc() const { return m_lastTickQpc; }
 	float    MeasuredSimHz() const { return m_measuredSimHz; }
 	float    LastPaceMs() const { return m_lastPaceMs; }
@@ -31,6 +32,7 @@ private:
 	void    *m_waitTimer       = nullptr;
 	int64_t  m_qpcFreq         = 1;
 	int64_t  m_targetPeriodQpc = 1;
+	uint32_t m_fullTickTargetHz = 0; // [SimThread] Zero means unpaced, even though the camera needs a period.
 	int64_t  m_nextTickQpc     = 0;
 	int64_t  m_lastTickQpc     = 0;
 

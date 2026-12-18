@@ -138,6 +138,7 @@ std::atomic<void *> g_debugHwnd{ nullptr };
 
 // Zero-overhead lock-free forensic counters (reset on DebugSessionExtraReset, updated only while active).
 std::atomic<uint64_t> g_presSync0{ 0 }, g_presSync1{ 0 }, g_presTearOn{ 0 }, g_presTearOff{ 0 };
+std::atomic<uint64_t> g_presTearEligible{ 0 }; // [Atomic: RenderThread->report]
 std::atomic<uint64_t> g_presHist[6]{}; // <0.5, 0.5-2, 2-6, 6-12, 12-20, >20 ms
 std::atomic<uint64_t> g_presGammaOn{ 0 }, g_presGammaOff{ 0 };
 std::atomic<uint32_t> g_gammaMidLast{ 128u };
@@ -232,6 +233,7 @@ void DebugSessionExtraReset(bool enableSampler)
 	g_presSync1.store(0, std::memory_order_relaxed);
 	g_presTearOn.store(0, std::memory_order_relaxed);
 	g_presTearOff.store(0, std::memory_order_relaxed);
+	g_presTearEligible.store(0, std::memory_order_relaxed);
 	for (auto &h : g_presHist) h.store(0, std::memory_order_relaxed);
 	g_presGammaOn.store(0, std::memory_order_relaxed);
 	g_presGammaOff.store(0, std::memory_order_relaxed);
@@ -280,13 +282,18 @@ void DebugSessionRecordResetEvent(uint32_t reqW, uint32_t reqH, bool windowed, b
 }
 
 void DebugSessionRecordPresentDetail(uint32_t syncInterval, uint32_t flags, float presMs,
-                                     uint32_t paceDepth, bool gammaActive, uint8_t gammaMid)
+                                     uint32_t paceDepth, bool gammaActive, uint8_t gammaMid,
+                                     bool exclusive, uint32_t refreshHz)
 {
 	if (!IsDebugSessionActive()) return;
 	if (syncInterval > 0u) g_presSync1.fetch_add(1u, std::memory_order_relaxed);
 	else                   g_presSync0.fetch_add(1u, std::memory_order_relaxed);
 	if (flags & 0x200u)    g_presTearOn.fetch_add(1u, std::memory_order_relaxed);
 	else                   g_presTearOff.fetch_add(1u, std::memory_order_relaxed);
+	// The tearing flag is windowed-only. Alt+Tab and cap changes can occur mid-capture.
+	const uint32_t cap = GetMaxFps();
+	if (!exclusive && g_cfg.allowTearing && (cap == 0u || cap > refreshHz))
+		g_presTearEligible.fetch_add(1u, std::memory_order_relaxed);
 	const uint32_t bi = (presMs < 0.5f) ? 0u : (presMs < 2.0f) ? 1u : (presMs < 6.0f) ? 2u
 	                  : (presMs < 12.0f) ? 3u : (presMs < 20.0f) ? 4u : 5u;
 	g_presHist[bi].fetch_add(1u, std::memory_order_relaxed);
@@ -632,6 +639,7 @@ void DebugSessionExtraAppendFlags(std::string &out, int &flags)
 	const uint64_t tOff = g_presTearOff.load(std::memory_order_relaxed);
 	const uint64_t h12 = g_presHist[4].load(std::memory_order_relaxed);
 	const uint64_t totP = s0 + s1;
+	const uint64_t eligible = g_presTearEligible.load(std::memory_order_relaxed);
 	if (s1 > 0u || (totP > 40u && h12 * 100u / totP >= 35u && GetMaxFps() == 0u)) {
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  [VSYNC-LOCK] sync0=%llu sync1=%llu tearOn=%llu tearOff=%llu pres12_20ms=%llu/%llu\n",
@@ -639,10 +647,10 @@ void DebugSessionExtraAppendFlags(std::string &out, int &flags)
 		            static_cast<unsigned long long>(tOn), static_cast<unsigned long long>(tOff),
 		            static_cast<unsigned long long>(h12), static_cast<unsigned long long>(totP));
 		out += line; ++flags;
-	} else if (g_cfg.allowTearing && totP > 40u && tOn == 0u) {
+	} else if (eligible > 40u && tOn == 0u) {
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  [TEARING-INACTIVE] AllowTearing=1 but 0/%llu presents used DXGI_PRESENT_ALLOW_TEARING\n",
-		            static_cast<unsigned long long>(totP));
+		            "  [TEARING-INACTIVE] AllowTearing=1 but 0/%llu eligible presents used DXGI_PRESENT_ALLOW_TEARING\n",
+		            static_cast<unsigned long long>(eligible));
 		out += line; ++flags;
 	}
 	const uint64_t repOk = g_replayGate[6].load(std::memory_order_relaxed);

@@ -62,7 +62,7 @@ void TestInactiveZeroOpAndResetRing()
 	mc::DebugSessionExtraReset(false);
 
 	// Hot-path calls while inactive must be ignored cleanly.
-	mc::DebugSessionRecordPresentDetail(1u, 0u, 16.6f, 2u, true, 180u);
+	mc::DebugSessionRecordPresentDetail(1u, 0u, 16.6f, 2u, true, 180u, false, 60u);
 	mc::DebugSessionRecordReplaySkip(4u);
 	mc::DebugSessionRecordVisualDraw(true, 3u, 0u, 50.0f, 150.0f, 0xFF6699E6u, 1u, true, true, true);
 	mc::DebugSessionRecordMsaaFrame(8u, true, 1920u, 1080u);
@@ -84,6 +84,50 @@ void TestInactiveZeroOpAndResetRing()
 	      "ResetHistory ring did not evict oldest entries cleanly");
 }
 
+void TestFullTickBudget()
+{
+	// #87691 schedules full frames at 250 Hz, with lightweight subticks at 500 Hz.
+	mc::g_cfg.simHz = 500u;
+	mc::DebugSimBudget slow{};
+	slow.Add(250u, 4.63f, 0.14f, 1.05f);
+	Check(slow.BelowTarget(), "215.8 Hz must be reported below the 250 Hz full-frame target");
+	Check(!slow.CpuBound(), "A blocked submission was charged to simulation CPU work");
+	Check(slow.TargetHz() == 250.0, "Subticks inflated the full-frame target");
+
+	mc::DebugSimBudget capped{};
+	capped.Add(250u, 4.0f, 0.5f, 0.1f);
+	capped.Add(100u, 10.0f, 6.5f, 0.1f);
+	Check(!capped.BelowTarget(), "A cap change within the session created a false slowdown");
+	Check(capped.TargetHz() > 142.8 && capped.TargetHz() < 142.9, "Targets must be weighted by period");
+	mc::DebugSimBudget heavy{};
+	heavy.Add(250u, 6.0f, 0.0f, 0.1f);
+	Check(heavy.BelowTarget() && heavy.CpuBound(), "Slow CPU work went undetected");
+	mc::DebugSimBudget uncapped{};
+	uncapped.Add(0u, 16.0f, 0.0f, 0.2f);
+	Check(!uncapped.BelowTarget() && uncapped.TargetHz() == 0.0, "Unpaced frames have no missed deadline");
+}
+
+void TestTearingEligibility()
+{
+	mc::g_debugSessionActive.store(true, std::memory_order_relaxed);
+	mc::g_cfg.allowTearing = true;
+	auto flagged = [](bool exclusive, uint32_t cap, uint32_t flags) {
+		mc::DebugSessionExtraReset(false);
+		mc::SetMaxFps(cap, false);
+		for (int i = 0; i < 60; ++i)
+			mc::DebugSessionRecordPresentDetail(0u, flags, 3.30f, 2u, false, 0u, exclusive, 144u);
+		std::string out;
+		int count = 0;
+		mc::DebugSessionExtraAppendFlags(out, count);
+		return out.find("[TEARING-INACTIVE]") != std::string::npos;
+	};
+	Check(!flagged(true, 250u, 0u), "#87691 exclusive fullscreen must omit the windowed tearing flag");
+	Check(!flagged(false, 144u, 0u), "Capped at refresh is intentionally tear-free");
+	Check(flagged(false, 250u, 0u), "Missing tearing on eligible windowed frames must be reported");
+	Check(!flagged(false, 250u, 0x200u), "A working tearing flag triggered an alert");
+	mc::g_debugSessionActive.store(false, std::memory_order_relaxed);
+}
+
 void TestActiveForensicsAndAutoFlags()
 {
 	mc::g_cfg = mc::Config{};
@@ -93,7 +137,7 @@ void TestActiveForensicsAndAutoFlags()
 
 	// Simulate 60Hz VSync lock + blocked Replay (noLiveView) + Amazing fog + MSAA 4x + radar stencil + gamma.
 	for (int i = 0; i < 60; ++i) {
-		mc::DebugSessionRecordPresentDetail(0u, 0u, 16.5f, 1u, true, 165u);
+		mc::DebugSessionRecordPresentDetail(0u, 0u, 16.5f, 1u, true, 165u, false, 60u);
 		mc::DebugSessionRecordReplaySkip(4u); // noLiveView
 	}
 	mc::DebugSessionRecordVisualDraw(true, 3u, 0u, 50.0f, 150.0f, 0xFF6699E6u, 1u, true, true, false);
@@ -127,6 +171,8 @@ void TestActiveForensicsAndAutoFlags()
 int main()
 {
 	TestInactiveZeroOpAndResetRing();
+	TestFullTickBudget();
+	TestTearingEligibility();
 	TestActiveForensicsAndAutoFlags();
 	if (g_fails != 0) {
 		fprintf(stderr, "debug_forensics: FAILED (%d errors)\n", g_fails);

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <math.h>
+#include <memory>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -145,6 +146,7 @@ struct SessionState {
 
 	// Histograms
 	Hist8 hRenderDt{};
+	DebugSimBudget simBudget{};
 	Hist8 hPresentMs{};
 	Hist8 hSimExecMs{};
 	Hist8 hRepExecMs{};
@@ -345,10 +347,13 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 		out += line;
 		++flags;
 	}
-	if (g_cfg.simHz > 0u && avgSimHz > 1.0 && avgSimHz < static_cast<double>(g_cfg.simHz) * 0.88) {
+	if (snap.simBudget.BelowTarget()) {
+		const auto &budget = snap.simBudget;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  [SIM-CPU-BOUND] SimHz=%.1f (target=%u Hz), avgSimDt=%.2fms max=%.2fms spikes(>15ms)=%u\n",
-		            avgSimHz, g_cfg.simHz, avgSimDtMs, snap.hSimDtMs.maxV, snap.simSpikeCount);
+		            "  [%s] SimHz=%.1f (full tick target=%.1f Hz), work=%.2fms avgSimDt=%.2fms max=%.2fms spikes(>15ms)=%u\n",
+		            budget.CpuBound() ? "SIM-CPU-BOUND" : "SIM-BELOW-TARGET",
+		            1000.0 * budget.ticks / budget.elapsedMs, budget.TargetHz(), budget.workMs / budget.ticks,
+		            budget.elapsedMs / budget.ticks, snap.hSimDtMs.maxV, snap.simSpikeCount);
 		out += line;
 		++flags;
 	}
@@ -619,16 +624,19 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 
 void FinalizeAndUploadSession()
 {
-	auto *fa = new (std::nothrow) FinalizeArgs{};
+	auto *fa = new (std::nothrow) FinalizeArgs;
 	AcquireSRWLockExclusive(&g_lock);
-	if (!g_debugSessionActive.exchange(false, std::memory_order_acq_rel)) {
+	const bool active = g_debugSessionActive.exchange(false, std::memory_order_acq_rel);
+	if (!fa || !active) {
 		ReleaseSRWLockExclusive(&g_lock);
+		if (active) LogWarn("DebugSession: out of memory saving the capture");
 		delete fa;
 		return;
 	}
-	if (fa) { fa->snap = g_sess; fa->sw = g_swapMeta; fa->nowMs = GetTickCount64(); }
+	fa->snap = g_sess;
+	fa->sw = g_swapMeta;
+	fa->nowMs = GetTickCount64();
 	ReleaseSRWLockExclusive(&g_lock);
-	if (!fa) return;
 	if (g_finalizing.exchange(true, std::memory_order_acq_rel)) { delete fa; return; }
 	HANDLE th = CreateThread(nullptr, 0, &FinalizeSessionWorkerProc, fa, 0, nullptr);
 	if (th) { SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(th); }
@@ -670,7 +678,9 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 	const ULONGLONG now = GetTickCount64();
 
 	AcquireSRWLockExclusive(&g_lock);
-	g_sess = SessionState{};
+	// Reset the capture in place to keep the 41 KiB history off the SimThread stack.
+	std::destroy_at(&g_sess);
+	std::construct_at(&g_sess);
 	DebugSessionExtraReset(!silent);
 	DebugSessionCamReset();
 	DebugDeepReset();
@@ -804,13 +814,14 @@ void DebugSessionPollTick()
 }
 
 void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, float presMs,
-                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt)
+                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt, uint32_t targetHz, float paceMs)
 {
 	if (!g_debugSessionActive.load(std::memory_order_relaxed))
 		return;
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
 		HistAdd(g_sess.hSimDtMs, simDtMs, kSimDtEdges);
+		g_sess.simBudget.Add(targetHz, simDtMs, paceMs, presMs);
 		if (simDtMs >= 15.0f && g_sess.simSpikeCount < kMaxSpikes) {
 			auto &s = g_sess.simSpikes[g_sess.simSpikeCount++];
 			const ULONGLONG now = GetTickCount64();
