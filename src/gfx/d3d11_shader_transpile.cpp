@@ -15,6 +15,7 @@ namespace {
 // Persistent disk DXBC shader cache (eliminates 25-50ms D3DCompile hitches on Amazing/Arizona).
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
 constexpr uint32_t kShaderCacheVer   = 15u; // v15: D3D9->D3D11 half-pixel offset (vsMeta.zw) for screen-space custom VS
+constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
 	uint64_t hash;
@@ -42,8 +43,16 @@ struct CachedShaderBlob {
 
 SRWLOCK                                    g_shCacheLock = SRWLOCK_INIT;
 bool                                       g_shCacheLoaded = false;
-char                                       g_shCachePath[MAX_PATH] = {};
+wchar_t                                    g_shCachePath[MAX_PATH] = {};
 std::unordered_map<uint64_t, CachedShaderBlob> g_shCache;
+
+void TrimShaderCache(HANDLE file, size_t validBytes)
+{
+	if (SetFilePointer(file, static_cast<LONG>(validBytes), nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
+	    SetEndOfFile(file)) return;
+	LogWarn("ShaderCache: could not recover the last complete record (error %lu)", GetLastError());
+	g_shCachePath[0] = L'\0';
+}
 
 void EnsureShaderCacheLoaded()
 {
@@ -51,40 +60,57 @@ void EnsureShaderCacheLoaded()
 	g_shCacheLoaded = true;
 	const char *dir = PluginDir();
 	if (!dir || !dir[0]) return;
-	_snprintf_s(g_shCachePath, sizeof(g_shCachePath), _TRUNCATE, "%s\\ModernCore_shaders.cache", dir);
-	HANDLE hf = CreateFileA(g_shCachePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+	// Server launchers can protect or refresh game files between boots. Use the built-in DXBC cache directory.
+	wchar_t base[MAX_PATH]{}, cacheDir[MAX_PATH]{};
+	const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH - 64u) return;
+	swprintf_s(cacheDir, L"%s\\ModernCore", base);
+	if (!CreateDirectoryW(cacheDir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return;
+	swprintf_s(g_shCachePath, L"%s\\transpiled_v%u.bin", cacheDir, kShaderCacheVer);
+	if (GetFileAttributesW(g_shCachePath) == INVALID_FILE_ATTRIBUTES) {
+		wchar_t game[MAX_PATH]{}, legacy[MAX_PATH]{};
+		WIN32_FILE_ATTRIBUTE_DATA info{};
+		if (MultiByteToWideChar(CP_ACP, 0, dir, -1, game, MAX_PATH) > 0 &&
+		    _snwprintf_s(legacy, _countof(legacy), _TRUNCATE, L"%s\\ModernCore_shaders.cache", game) > 0 &&
+		    GetFileAttributesExW(legacy, GetFileExInfoStandard, &info) && !info.nFileSizeHigh &&
+		    info.nFileSizeLow >= 8u && info.nFileSizeLow <= kMaxShaderCacheBytes)
+			CopyFileW(legacy, g_shCachePath, TRUE);
+	}
+	HANDLE hf = CreateFileW(g_shCachePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
 	                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (hf == INVALID_HANDLE_VALUE) return;
 	LARGE_INTEGER fsz{};
-	if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart < 8LL || fsz.QuadPart > 64LL * 1024LL * 1024LL) {
+	if (!GetFileSizeEx(hf, &fsz)) { CloseHandle(hf); return; }
+	if (fsz.QuadPart < 8LL || fsz.QuadPart > kMaxShaderCacheBytes) {
+		TrimShaderCache(hf, 0);
 		CloseHandle(hf);
 		return;
 	}
 	std::vector<uint8_t> raw(static_cast<size_t>(fsz.QuadPart));
 	DWORD rd = 0;
 	const BOOL ok = ReadFile(hf, raw.data(), static_cast<DWORD>(raw.size()), &rd, nullptr);
-	CloseHandle(hf);
-	if (!ok || rd < 8u) return;
+	if (!ok || rd != raw.size()) { CloseHandle(hf); return; }
 	uint32_t magic = 0, ver = 0;
 	memcpy(&magic, raw.data(), 4);
 	memcpy(&ver, raw.data() + 4, 4);
 	if (magic != kShaderCacheMagic || ver != kShaderCacheVer) {
-		DeleteFileA(g_shCachePath);
+		TrimShaderCache(hf, 0);
+		CloseHandle(hf);
 		return;
 	}
 	size_t off = 8u;
 	while (off + sizeof(DiskShaderRecHdr) <= rd) {
 		DiskShaderRecHdr h{};
 		memcpy(&h, raw.data() + off, sizeof(h));
-		off += sizeof(h);
 		const size_t inlBytes = static_cast<size_t>(h.numInlines) * sizeof(D3D9InlineConst);
 		const size_t vsiBytes = static_cast<size_t>(h.numVsInputs) * sizeof(D3D9VsInputDecl);
 		const size_t dxBytes   = static_cast<size_t>(h.dxbcBytes);
 		const size_t dxAtBytes = static_cast<size_t>(h.dxbcAtBytes);
 		if (h.numInlines > 256u || h.numVsInputs > 32u || dxBytes == 0u || dxBytes > 4u * 1024u * 1024u ||
-		    dxAtBytes > 4u * 1024u * 1024u || off + inlBytes + vsiBytes + dxBytes + dxAtBytes > rd) {
+		    dxAtBytes > 4u * 1024u * 1024u || off + sizeof(h) + inlBytes + vsiBytes + dxBytes + dxAtBytes > rd) {
 			break;
 		}
+		off += sizeof(h);
 		CachedShaderBlob b{};
 		b.hdr = h;
 		if (h.numInlines) { b.inlineConsts.resize(h.numInlines); memcpy(b.inlineConsts.data(), raw.data() + off, inlBytes); off += inlBytes; }
@@ -99,6 +125,9 @@ void EnsureShaderCacheLoaded()
 		}
 		g_shCache[h.hash] = std::move(b);
 	}
+	// Appending past a partial record makes every later shader unreachable at the next launch.
+	if (off < rd) TrimShaderCache(hf, off);
+	CloseHandle(hf);
 	if (!g_shCache.empty())
 		LogInfo("ShaderCache: loaded %zu precompiled D3D11 shaders from disk", g_shCache.size());
 }
@@ -161,26 +190,26 @@ void StoreShaderCache(const TranspiledShader &ts)
 	b.dxbc          = ts.dxbc;
 	b.dxbcAlphaTest = ts.dxbcAlphaTest;
 	g_shCache[ts.hash] = std::move(b);
-	if (g_shCachePath[0] != '\0') {
-		HANDLE hf = CreateFileA(g_shCachePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+	if (g_shCachePath[0] != L'\0') {
+		HANDLE hf = CreateFileW(g_shCachePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
 		                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (hf != INVALID_HANDLE_VALUE) {
 			LARGE_INTEGER fsz{};
-			DWORD wr = 0;
-			if (GetFileSizeEx(hf, &fsz) && fsz.QuadPart == 0) {
-				uint32_t fileHdr[2] = { kShaderCacheMagic, kShaderCacheVer };
-				WriteFile(hf, fileHdr, sizeof(fileHdr), &wr, nullptr);
-			} else {
-				SetFilePointer(hf, 0, nullptr, FILE_END);
+			const uint32_t fileHdr[2] = { kShaderCacheMagic, kShaderCacheVer };
+			const size_t inlineBytes = ts.inlineConsts.size() * sizeof(D3D9InlineConst);
+			const size_t inputBytes = ts.vsInputs.size() * sizeof(D3D9VsInputDecl);
+			const size_t recordBytes = sizeof(h) + inlineBytes + inputBytes + ts.dxbc.size() + ts.dxbcAlphaTest.size();
+			if (GetFileSizeEx(hf, &fsz) && fsz.QuadPart + recordBytes + (fsz.QuadPart ? 0 : sizeof(fileHdr)) <= kMaxShaderCacheBytes &&
+			    SetFilePointer(hf, 0, nullptr, FILE_END) != INVALID_SET_FILE_POINTER) {
+				auto write = [hf](const void *p, size_t bytes) {
+					DWORD written = 0;
+					return !bytes || (WriteFile(hf, p, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes);
+				};
+				if ((!fsz.QuadPart && !write(fileHdr, sizeof(fileHdr))) || !write(&h, sizeof(h)) ||
+				    !write(ts.inlineConsts.data(), inlineBytes) || !write(ts.vsInputs.data(), inputBytes) ||
+				    !write(ts.dxbc.data(), ts.dxbc.size()) || !write(ts.dxbcAlphaTest.data(), ts.dxbcAlphaTest.size()))
+					TrimShaderCache(hf, static_cast<size_t>(fsz.QuadPart));
 			}
-			WriteFile(hf, &h, sizeof(h), &wr, nullptr);
-			if (!ts.inlineConsts.empty())
-				WriteFile(hf, ts.inlineConsts.data(), static_cast<DWORD>(ts.inlineConsts.size() * sizeof(D3D9InlineConst)), &wr, nullptr);
-			if (!ts.vsInputs.empty())
-				WriteFile(hf, ts.vsInputs.data(), static_cast<DWORD>(ts.vsInputs.size() * sizeof(D3D9VsInputDecl)), &wr, nullptr);
-			WriteFile(hf, ts.dxbc.data(), static_cast<DWORD>(ts.dxbc.size()), &wr, nullptr);
-			if (!ts.dxbcAlphaTest.empty())
-				WriteFile(hf, ts.dxbcAlphaTest.data(), static_cast<DWORD>(ts.dxbcAlphaTest.size()), &wr, nullptr);
 			CloseHandle(hf);
 		}
 	}

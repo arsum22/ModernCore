@@ -32,7 +32,9 @@
 namespace mc {
 
 Config g_cfg{};
-const char *PluginDir() { return ""; }
+std::string g_fixtureDir;
+const char *PluginDir() { return g_fixtureDir.c_str(); }
+uint32_t g_compiles = 0;
 void LogInfo(const char *, ...) {}
 void LogWarn(const char *fmt, ...)
 {
@@ -58,6 +60,7 @@ namespace gfx {
 bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
                  std::vector<uint8_t> &outDxbc, bool silent)
 {
+	++g_compiles;
 	ID3DBlob *code = nullptr, *err = nullptr;
 	const HRESULT hr = D3DCompile(src, len, entry, nullptr, nullptr, entry, profile,
 	                              D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
@@ -316,6 +319,80 @@ void ReleaseTranspiled(mc::gfx::TranspiledShader &ts)
 	if (ts.psAlphaTest) { ts.psAlphaTest->Release(); ts.psAlphaTest = nullptr; }
 }
 
+void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
+{
+	using namespace mc::gfx;
+	char tmp[MAX_PATH]{}, root[MAX_PATH]{};
+	if (!GetTempPathA(MAX_PATH, tmp) || !GetTempFileNameA(tmp, "mct", 0, root) ||
+	    !DeleteFileA(root) || !CreateDirectoryA(root, nullptr)) {
+		Check(false, "Create isolated cache fixture");
+		return;
+	}
+	char old[MAX_PATH]{};
+	const DWORD oldSize = GetEnvironmentVariableA("LOCALAPPDATA", old, MAX_PATH);
+	if (oldSize >= MAX_PATH || !SetEnvironmentVariableA("LOCALAPPDATA", root)) {
+		Check(false, "Redirect per-user shader cache");
+		RemoveDirectoryA(root);
+		return;
+	}
+	mc::g_fixtureDir = std::string(root) + "\\game";
+	const std::string userDir = std::string(root) + "\\ModernCore";
+	const std::string cache = userDir + "\\transpiled_v" + std::to_string(kShaderCacheVer) + ".bin";
+	const std::string legacy = mc::g_fixtureDir + "\\ModernCore_shaders.cache";
+	auto restart = [] {
+		g_shCache.clear();
+		g_shCacheLoaded = false;
+		g_shCachePath[0] = 0;
+	};
+	auto load = [&] {
+		TranspiledShader ts{};
+		Check(TranspileD3D9Shader(dev, bc.data(), bc.size(), ts) && ts.ps && ts.psAlphaTest, "Recreate both PS variants");
+		ReleaseTranspiled(ts);
+	};
+	// No writable game path. Recreate both shader variants on WARP with zero compiler calls after boot.
+	restart();
+	load();
+	const uint32_t cold = mc::g_compiles;
+	restart();
+	load();
+	Check(mc::g_compiles == cold, "Recompiled cached pixel shaders on restart without a writable game folder");
+
+	// A partial header after the last complete record must not hide the next saved shader.
+	CreateDirectoryA(mc::g_fixtureDir.c_str(), nullptr);
+	restart();
+	load();
+	Check(GetFileAttributesA(cache.c_str()) != INVALID_FILE_ATTRIBUTES, "DXBC cache must be per-user");
+	{
+		std::ofstream torn(cache, std::ios::binary | std::ios::app);
+		torn.write("bad", 3);
+		Check(torn.good(), "Append partial record to test cache");
+	}
+	restart();
+	load();
+	TranspiledShader extra{};
+	extra.hash = 0x34567890u;
+	extra.isPixelShader = true;
+	extra.dxbc = g_shCache.at(HashBytecode(bc.data(), bc.size())).dxbc;
+	StoreShaderCache(extra);
+	restart();
+	TranspiledShader saved{};
+	Check(TryLookupShaderCache(extra.hash, true, saved) && saved.dxbc == extra.dxbc,
+	      "Interrupted cache append hid a later record");
+	Check(MoveFileA(cache.c_str(), legacy.c_str()) != FALSE, "Prepare legacy game cache fixture");
+	restart();
+	load();
+	Check(mc::g_compiles == cold && GetFileAttributesA(cache.c_str()) != INVALID_FILE_ATTRIBUTES &&
+	      GetFileAttributesA(legacy.c_str()) != INVALID_FILE_ATTRIBUTES, "Reuse legacy DXBC without modifying the game folder");
+	restart();
+	mc::g_fixtureDir.clear();
+	SetEnvironmentVariableA("LOCALAPPDATA", oldSize ? old : nullptr);
+	DeleteFileA(cache.c_str());
+	DeleteFileA(legacy.c_str());
+	RemoveDirectoryA((std::string(root) + "\\game").c_str());
+	RemoveDirectoryA(userDir.c_str());
+	RemoveDirectoryA(root);
+}
+
 void TestD3D9TranspilerOnWarp()
 {
 	ID3D11Device *dev = nullptr;
@@ -397,6 +474,7 @@ void TestD3D9TranspilerOnWarp()
 		Check(ts.ps != nullptr && ts.psAlphaTest != nullptr, "SM 2.0 PS + AlphaTest variant created");
 		Check((ts.samplerMask & 1u) != 0u, "SM 2.0 PS samplerMask=0x%X", ts.samplerMask);
 		ReleaseTranspiled(ts);
+		TestShaderCacheRestart(dev, bc);
 	}
 
 	// Case 4: SM 3.0 PS with 2 samplers + VFACE (two-sided foliage / car env)
