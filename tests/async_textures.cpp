@@ -43,10 +43,24 @@ struct CmdSize { inline static size_t FrameCmdBuffer::*value{}; };
 struct CmdCap { inline static size_t FrameCmdBuffer::*value{}; };
 struct Discard { inline static void (ProxyD3D11Device9::*value)(){}; };
 struct Refs { inline static DualRefCount D11Surface9::*value{}; };
+struct Presenter { inline static D3D11Presenter ProxyD3D11Device9::*value{}; };
+struct StaticContext { inline static ID3D11DeviceContext *D3D11Presenter::*value{}; };
+struct StaticThread { inline static HANDLE D3D11Presenter::*value{}; };
+struct StaticWake { inline static HANDLE D3D11Presenter::*value{}; };
+struct StaticSyncDone { inline static HANDLE D3D11Presenter::*value{}; };
+struct StaticSync { inline static D3D11Presenter::SyncTaskFn D3D11Presenter::*value{}; };
+struct DrainStatic { inline static void (D3D11Presenter::*value)(int64_t, bool){}; };
 template struct Access<CmdSize, &FrameCmdBuffer::m_cmdBytes>;
 template struct Access<CmdCap, &FrameCmdBuffer::m_cmdCap>;
 template struct Access<Discard, &ProxyD3D11Device9::DiscardAsyncUploads>;
 template struct Access<Refs, &D11Surface9::m_refs>;
+template struct Access<Presenter, &ProxyD3D11Device9::m_presenter>;
+template struct Access<StaticContext, &D3D11Presenter::m_ctx>;
+template struct Access<StaticThread, &D3D11Presenter::m_thread>;
+template struct Access<StaticWake, &D3D11Presenter::m_evWake>;
+template struct Access<StaticSyncDone, &D3D11Presenter::m_evSyncDone>;
+template struct Access<StaticSync, &D3D11Presenter::m_syncFn>;
+template struct Access<DrainStatic, &D3D11Presenter::DrainStaticTexUploads>;
 
 static int failures;
 static void Check(bool ok, const char *why)
@@ -175,7 +189,7 @@ static void TestLargeUpload(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11D
 	tex->Release();
 }
 
-// Fail only the worker's next non-throwing byte array allocation after LockRect or GetDC.
+// Fail only the calling thread's next non-throwing byte array allocation.
 static thread_local bool g_failArray = false;
 void *operator new[](size_t n, const std::nothrow_t &) noexcept
 {
@@ -264,6 +278,117 @@ static HRESULT WriteSurface(D11Surface9 *surf, uint8_t value)
 	if (FAILED(surf->LockRect(&lr, nullptr, 0)) || !lr.pBits) return E_FAIL;
 	memset(lr.pBits, value, static_cast<size_t>(lr.Pitch) * surf->Desc().Height);
 	return surf->UnlockRect();
+}
+
+static void TestStaticRelock(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Device *warp,
+                             ID3D11Texture2D *tex, bool failDetach)
+{
+	D3D11_TEXTURE2D_DESC td{};
+	tex->GetDesc(&td);
+	ID3D11Texture2D *otherTex = nullptr;
+	if (FAILED(warp->CreateTexture2D(&td, nullptr, &otherTex))) { Check(false, "unrelated static texture"); return; }
+	const HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	const HANDLE syncDone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	const HANDLE start = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	if (!wake || !syncDone || !start) {
+		if (wake) CloseHandle(wake);
+		if (syncDone) CloseHandle(syncDone);
+		if (start) CloseHandle(start);
+		otherTex->Release();
+		Check(false, "static upload events");
+		return;
+	}
+	ID3D11DeviceContext *ctx = nullptr;
+	warp->GetImmediateContext(&ctx);
+	auto &presenter = dev->*Presenter::value;
+	presenter.*StaticContext::value = ctx;
+	presenter.*StaticWake::value = wake;
+	presenter.*StaticSyncDone::value = syncDone;
+	std::thread render([&] {
+		WaitForSingleObject(start, INFINITE);
+		WaitForSingleObject(wake, INFINITE);
+		(presenter.*DrainStatic::value)(0, false);
+		if (const auto task = presenter.*StaticSync::value) task(nullptr, warp, ctx);
+		SetEvent(syncDone);
+	});
+	presenter.*StaticThread::value = render.native_handle();
+	D3DSURFACE_DESC d{};
+	d.Width = td.Width;
+	d.Height = td.Height;
+	d.Format = D3DFMT_A8R8G8B8;
+	d.Pool = D3DPOOL_MANAGED;
+	auto *surf = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, 0, d, false);
+	auto *other = new D11Surface9(dev, nullptr, otherTex, nullptr, nullptr, nullptr, 0, d, false);
+	cmd->Reset(60);
+	Check(SUCCEEDED(WriteSurface(surf, 0x11)) && SUCCEEDED(WriteSurface(other, 0x22)), "queue two static uploads");
+	Check(surf->HasInflightUploads() && other->HasInflightUploads(), "both static uploads share CPU storage");
+	const auto *original = surf->CpuBuf().data();
+	auto *queued = failDetach ? nullptr : surf->CpuBuf().retainShare();
+	ResetEvent(wake);
+	SetEvent(start);
+
+	const RECT rect{ 1, 1, 2, 2 };
+	D3DLOCKED_RECT lr{};
+	if (failDetach) RawByteBufTrim();
+	g_failArray = failDetach;
+	const bool locked = SUCCEEDED(surf->LockRect(&lr, &rect, 0)) && lr.pBits;
+	Check(!g_failArray, "copy-on-write allocation failure was injected");
+	g_failArray = false;
+	Check(locked, "relock a managed CPU-backed texture");
+	if (failDetach) {
+		Check(!surf->HasInflightUploads() && !other->HasInflightUploads() && surf->CpuBuf().data() == original,
+		      "failed detach retires both uploads and reuses the now-exclusive CPU storage");
+	} else {
+		Check(surf->HasInflightUploads() && other->HasInflightUploads(), "CPU relock must leave both queued uploads pending");
+	}
+	if (locked) {
+		std::memset(lr.pBits, 0x33, 4);
+		if (!failDetach)
+			Check(queued && queued->ptr[static_cast<size_t>(lr.Pitch) + 4] == 0x11, "relock must preserve the queued snapshot");
+		Check(SUCCEEDED(surf->UnlockRect()), "record the new dirty rectangle");
+		const auto *bytes = Payload(*cmd, 0);
+		Check(bytes && bytes[0] == 0x33, "new pixels are recorded independently of the initial upload");
+	}
+	SetEvent(wake);
+	render.join();
+	Check(!surf->HasInflightUploads() && !other->HasInflightUploads(), "both snapshots retire on the render thread");
+	if (const auto *bytes = Payload(*cmd, 0)) {
+		CmdUploadTex2D update{};
+		memcpy(&update, cmd->CmdData() + sizeof(CmdHeader), sizeof(update));
+		auto *exec = new D3D11Executor;
+		exec->*Context::value = ctx;
+		(exec->*Upload::value)(update, bytes);
+		delete exec;
+		td.Usage = D3D11_USAGE_STAGING;
+		td.BindFlags = 0;
+		td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ID3D11Texture2D *staging = nullptr;
+		if (SUCCEEDED(warp->CreateTexture2D(&td, nullptr, &staging))) {
+			ctx->CopyResource(staging, tex);
+			D3D11_MAPPED_SUBRESOURCE pixels{};
+			if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &pixels))) {
+				const auto *image = static_cast<const uint8_t *>(pixels.pData);
+				Check(image[0] == 0x11 && image[pixels.RowPitch + 4] == 0x33 && image[pixels.RowPitch + 8] == 0x11,
+				      "WARP keeps the initial upload around the newer dirty rectangle");
+				ctx->Unmap(staging, 0);
+			} else Check(false, "map static relock pixels");
+			staging->Release();
+		} else Check(false, "create static relock staging texture");
+	}
+	presenter.*StaticSync::value = nullptr;
+	presenter.*StaticThread::value = nullptr;
+	presenter.*StaticWake::value = nullptr;
+	presenter.*StaticSyncDone::value = nullptr;
+	presenter.*StaticContext::value = nullptr;
+	CloseHandle(start);
+	CloseHandle(syncDone);
+	CloseHandle(wake);
+	ctx->Release();
+	if (queued) queued->Release();
+	cmd->Reset(61);
+	surf->Release();
+	other->Release();
+	otherTex->Release();
 }
 
 static void TestSequence(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Texture2D *tex)
@@ -396,6 +521,8 @@ int main()
 	TestRetry(dev, cmd, tex);
 	TestSequence(dev, cmd, tex);
 	TestPressure(dev, cmd, warp);
+	TestStaticRelock(dev, cmd, warp, tex, false);
+	TestStaticRelock(dev, cmd, warp, tex, true);
 	dev->*Cur::value = nullptr;
 	delete cmd;
 	dev->Release();
