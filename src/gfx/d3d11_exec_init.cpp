@@ -298,18 +298,25 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 	DXGI_FORMAT     scanIbFmt   = m_ibFmt;
 	uint32_t        scanOff0    = 0;
 	uint32_t        scanStride0 = 0;
-	struct OffRtTrack { ID3D11RenderTargetView *rtv = nullptr; uint32_t w = 0u, h = 0u; uint8_t phase = 0u; bool reused = false; };
+	struct OffRtTrack {
+		ID3D11RenderTargetView *rtv = nullptr;
+		uint32_t w = 0u, h = 0u;
+		uint8_t phase = 0u;
+		bool reused = false;
+		uint8_t copiesBeforeWrite = 0u;
+	};
 	OffRtTrack offTracks[32]{}; uint32_t offTrackCnt = 0u; bool offOverflow = false;
-	auto markOffWrite = [&](ID3D11RenderTargetView *rtv, uint32_t w, uint32_t h) {
-		if (!rtv) return;
+	OffRtTrack *scanOff = nullptr;
+	auto bindOffTarget = [&](ID3D11RenderTargetView *rtv, uint32_t w, uint32_t h) -> OffRtTrack * {
 		for (uint32_t i = 0; i < offTrackCnt; ++i) {
 			if (offTracks[i].rtv == rtv) {
 				if (offTracks[i].phase == 2u) { info.reusesOffscreenRt = true; offTracks[i].reused = true; offTracks[i].phase = 1u; offTracks[i].w = w; offTracks[i].h = h; }
-				return;
+				return &offTracks[i];
 			}
 		}
-		if (offTrackCnt < 32u) offTracks[offTrackCnt++] = { rtv, w, h, 1u, false };
-		else { info.reusesOffscreenRt = true; offOverflow = true; }
+		if (offTrackCnt == 32u) { info.reusesOffscreenRt = true; offOverflow = true; return nullptr; }
+		offTracks[offTrackCnt] = { rtv, w, h, 1u, false };
+		return &offTracks[offTrackCnt++];
 	};
 	ID3D11Resource *scanTexRes[kPixelSamplerCount]; memcpy(scanTexRes, m_texRes, sizeof(scanTexRes));
 	int scanSlotCount = 8;
@@ -334,6 +341,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 	};
 	auto markBoundStretchLive = [&]() {
+		if (scanOff && scanCwe) scanOff->copiesBeforeWrite = static_cast<uint8_t>(scanStretchCnt);
 		for (int s = 0; s < scanSlotCount; ++s) {
 			if (!scanTexRes[s]) continue;
 			if (scanOnMain && mainColorRes && scanTexRes[s] == mainColorRes) info.replayBindsMainAsSrv = true;
@@ -450,7 +458,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		switch (hdr->op) {
 		case CmdOp::ResetState:
 			flushHudSpan(); lastActiveCmdOff = cmdOff;
-			scanOnMain = false; scanRtW = 0u; scanRtH = 0u;
+			scanOnMain = false; scanOff = nullptr; scanRtW = 0u; scanRtH = 0u;
 			scanRadarMode = 0u; scanPassMotionId = 0u; sawRhwZMask = false;
 			scanZEnable = true; scanZWrite = true; scanZFunc = D3DCMP_LESSEQUAL; scanStencilEn = false; scanAlphaBlend = false;
 			scanSrcBlend = D3DBLEND_ONE; scanDestBlend = D3DBLEND_ZERO; scanBlendOp = D3DBLENDOP_ADD;
@@ -572,8 +580,9 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			scanOnMain = (c.rtv == mainRtv);
 			scanRtW = c.rtW; scanRtH = c.rtH;
 			if (!scanOnMain) noteMainWriteForCf();
+			scanOff = nullptr;
 			if (mainRtv && c.rtv) {
-				if (!scanOnMain) markOffWrite(c.rtv, c.rtW, c.rtH);
+				if (!scanOnMain) scanOff = bindOffTarget(c.rtv, c.rtW, c.rtH);
 				else for (uint32_t oi = 0; oi < offTrackCnt; ++oi) if (offTracks[oi].phase == 1u) offTracks[oi].phase = 2u;
 			}
 			break;
@@ -591,6 +600,8 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			flushHudSpan(); lastActiveCmdOff = cmdOff;
 			const auto &c = *static_cast<const CmdClear *>(pay);
 			const bool targetsMain = c.rtv ? (c.rtv == mainRtv) : scanOnMain;
+			if (scanOff && (!c.rtv || c.rtv == scanOff->rtv) && (c.flags & D3DCLEAR_TARGET))
+				scanOff->copiesBeforeWrite = static_cast<uint8_t>(scanStretchCnt);
 			if (targetsMain) {
 				resetMsaa2d(cmdOff); noteMainWriteForCf();
 				if ((c.flags & D3DCLEAR_ZBUFFER) != 0u) { sawRhwZMask = false; if (info.has3dAoWorld) aoWorldLocked = true; }
@@ -963,6 +974,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 
 	// Propagate chained StretchRect liveness backwards FIRST (e.g. MAIN -> 960x540 -> 480x270)
 	// before building liveStretchOffs & replayBindsMainAsSrv (#15).
+	bool replayFilteredCopy = false;
 	if (stretchOverflow) {
 		info.liveStretchCount = 0xFFFFFFFFu; info.bindsMainAsSrv = true; info.replayBindsMainAsSrv = true;
 	} else {
@@ -979,8 +991,24 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		                         info.liveStretchOffs, 16u, info.liveStretchCount,
 		                         info.deadStretchOffs, 16u, info.deadStretchCount,
 		                         info.replayBindsMainAsSrv, info.bindsMainAsSrv);
+		// Replay must not overwrite a filtered HUD backdrop with the raw copy while skipping its filter.
+		// A copy can have no destination RTV, or a different view of the same texture.
+		if (info.liveStretchCount && (!info.reusesOffscreenRt || !info.replayBindsMainAsSrv)) {
+			for (uint32_t i = 0; i < offTrackCnt && !replayFilteredCopy; ++i) {
+				const auto &target = offTracks[i];
+				if (!target.copiesBeforeWrite) continue;
+				ID3D11Resource *res = nullptr;
+				target.rtv->GetResource(&res);
+				if (!res) continue;
+				for (uint32_t j = 0; j < target.copiesBeforeWrite; ++j) {
+					if (nodes[j].live && nodes[j].dstTex == res) { replayFilteredCopy = true; break; }
+				}
+				res->Release();
+			}
+			if (replayFilteredCopy) info.reusesOffscreenRt = true;
+		}
 	}
-	if (info.reusesOffscreenRt && !offOverflow && !stretchOverflow && !info.replayBindsMainAsSrv && mainW >= 128u && mainH >= 128u) {
+	if (info.reusesOffscreenRt && !replayFilteredCopy && !offOverflow && !stretchOverflow && !info.replayBindsMainAsSrv && mainW >= 128u && mainH >= 128u) {
 		ID3D11RenderTargetView *rRtvs[32]{}; uint32_t rWs[32]{}, rHs[32]{}, rCnt = 0u;
 		for (uint32_t i = 0; i < offTrackCnt; ++i) if (offTracks[i].reused) { rRtvs[rCnt] = offTracks[i].rtv; rWs[rCnt] = offTracks[i].w; rHs[rCnt++] = offTracks[i].h; }
 		if (rCnt > 0u) FinalizeSmallOffTargets(info, rRtvs, rWs, rHs, rCnt, mainW, mainH);

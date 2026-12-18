@@ -618,6 +618,105 @@ void TestDepthAfterStretch(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx:
 	scene.Release();
 }
 
+void TestReplayHudBackdrop(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec)
+{
+	using namespace mc::gfx;
+	using Microsoft::WRL::ComPtr;
+	// #99601: two downscales, a copy, then alternating offscreen filters before the HUD reads the result.
+	static const char source[] = R"(
+		Texture2D src : register(t0);
+		float4 main(float4 pos : SV_Position) : SV_Target {
+			float4 left = src.Load(int3(4, 8, 0));
+			float4 right = src.Load(int3(12, 8, 0));
+			return pos.y < 16 ? (left + right) * 0.5 : left;
+		}
+	)";
+	ComPtr<ID3DBlob> dxbc;
+	TranspiledShader compiled{};
+	compiled.isPixelShader = true;
+	compiled.majorVer = 3;
+	compiled.samplerMask = 1u;
+	if (FAILED(D3DCompile(source, sizeof(source) - 1, nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &dxbc, nullptr)) ||
+	    FAILED(dev->CreatePixelShader(dxbc->GetBufferPointer(), dxbc->GetBufferSize(), nullptr, &compiled.ps))) {
+		Check(false, "HUD backdrop shader");
+		return;
+	}
+	D11PixelShader9 shader(nullptr, nullptr, 0, std::move(compiled));
+	TargetPair targets[4]{};
+	ComPtr<ID3D11ShaderResourceView> srvs[4];
+	for (unsigned i = 0; i < 4; ++i) {
+		if (!targets[i].Create(dev, 1u) || FAILED(dev->CreateShaderResourceView(targets[i].colorTex, nullptr, &srvs[i]))) {
+			Check(false, "HUD backdrop surface %u", i);
+			for (auto &t : targets) t.Release();
+			return;
+		}
+	}
+	FrameCmdBuffer buf;
+	buf.Reset(80u);
+	EmitFramePrologue(buf, targets[0]);
+	EmitRS(buf, D3DRS_ZENABLE, FALSE);
+	EmitRS(buf, D3DRS_ZWRITEENABLE, FALSE);
+	EmitDrawQuadUP(buf, kW / 2, 0, kW, kH, 0.5f, 1, 0xffffffffu);
+	for (unsigned i = 0; i < 3; ++i) {
+		CmdStretchRect blit{};
+		blit.srcTex = targets[i].colorTex; blit.srcSrv = srvs[i].Get();
+		blit.dstTex = targets[i + 1].colorTex;
+		blit.srcW = blit.dstW = kW; blit.srcH = blit.dstH = kH;
+		if (i < 2) {
+			blit.dstRtv = targets[i + 1].rtv;
+			blit.hasSrcRect = blit.hasDstRect = blit.linearFilter = 1u;
+			const LONG size = static_cast<LONG>(kW >> i);
+			blit.srcRect = { 0, 0, size, size };
+			blit.dstRect = { 0, 0, size / 2, size / 2 };
+		}
+		buf.Emit(CmdOp::StretchRect, blit);
+	}
+	buf.Emit(CmdOp::SetPS, CmdSetPS{ &shader });
+	auto draw = [&](unsigned from, unsigned to) {
+		buf.Emit(CmdOp::SetTargets, CmdSetTargets{ targets[to].rtv, nullptr, nullptr, nullptr, kW, kH });
+		buf.Emit(CmdOp::SetTexture, CmdSetTexture{ 0u, srvs[from].Get(), targets[from].colorTex, 0u });
+		EmitDrawQuadUP(buf, 0, 0, kW, kH, 0.5f, 1, 0xffffffffu);
+		buf.Emit(CmdOp::SetTexture, CmdSetTexture{});
+	};
+	for (unsigned i = 0; i < 5; ++i) {
+		draw(3, 2);
+		draw(2, 3);
+	}
+	draw(3, 0);
+	buf.Emit(CmdOp::SetPS, CmdSetPS{ nullptr });
+	for (unsigned pass = 0; pass < 4; ++pass) {
+		exec.Execute(buf, pass != 0, nullptr, targets[0].rtv);
+		std::vector<Bgra8> px;
+		Check(ReadbackBgra(dev, ctx, targets[0].colorTex, px), "HUD backdrop readback");
+		if (!px.empty()) {
+			const auto p = px[(kH / 2) * kW + kW / 2];
+			Check(p.r >= 127u && p.r <= 128u && p.g == p.r && p.b == p.r,
+			      "HUD backdrop pass %u: expected filtered gray, got %u,%u,%u", pass, p.r, p.g, p.b);
+		}
+	}
+	// A bound but unmodified copy and an unrelated offscreen draw must still use the fast path.
+	buf.Reset(81u);
+	EmitFramePrologue(buf, targets[0]);
+	CmdStretchRect copy{};
+	copy.srcTex = targets[0].colorTex; copy.srcW = kW; copy.srcH = kH;
+	copy.dstTex = targets[3].colorTex; copy.dstW = kW; copy.dstH = kH;
+	buf.Emit(CmdOp::StretchRect, copy);
+	buf.Emit(CmdOp::SetTargets, CmdSetTargets{ targets[3].rtv, nullptr, nullptr, nullptr, kW, kH });
+	EmitRS(buf, D3DRS_ZENABLE, FALSE);
+	buf.Emit(CmdOp::SetPS, CmdSetPS{ &shader });
+	draw(3, 2);
+	draw(3, 0);
+	buf.Emit(CmdOp::SetPS, CmdSetPS{ nullptr });
+	exec.Execute(buf, false, nullptr, targets[0].rtv);
+	const float blue[4] = { 0, 0, 1, 1 };
+	ctx->ClearRenderTargetView(targets[2].rtv, blue);
+	exec.Execute(buf, true, nullptr, targets[0].rtv);
+	std::vector<Bgra8> control;
+	Check(ReadbackBgra(dev, ctx, targets[2].colorTex, control) && !control.empty() && control[0].b == 255,
+	      "Unrelated offscreen surface must not be redrawn on Replay");
+	for (auto &t : targets) t.Release();
+}
+
 void TestPixelSamplerSlots(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec)
 {
 	using namespace mc::gfx;
@@ -718,6 +817,7 @@ int main()
 	Test2_Msaa4xDrawUpRadarMask(dev, ctx, exec);
 	Test3_TightDeltaRhwCoplanarBias(dev, ctx, exec);
 	TestDepthAfterStretch(dev, ctx, exec);
+	TestReplayHudBackdrop(dev, ctx, exec);
 
 	exec.Shutdown();
 	ctx->Release();
@@ -727,6 +827,6 @@ int main()
 		fprintf(stderr, "radar_zmask: %d failure(s)\n", g_fails);
 		return 1;
 	}
-	printf("radar_zmask: PASS (ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias + DepthAfterStretch)\n");
+	printf("radar_zmask: PASS (ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias + DepthAfterStretch + ReplayHudBackdrop)\n");
 	return 0;
 }
