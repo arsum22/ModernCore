@@ -2,15 +2,6 @@
 
 # ModernCore
 
-**Made by the community**
-
-<p align="center">
-  <a href="https://github.com/xKumorio"><img src="./.github/community/xKumorio.svg" alt="@xKumorio" width="104" height="94"></a>
-  <a href="https://github.com/lamajey"><img src="./.github/community/lamajey.svg" alt="@lamajey" width="104" height="94"></a>
-  <a href="https://github.com/arsum22"><img src="./.github/community/arsum22.svg" alt="@arsum22" width="104" height="94"></a>
-  <a href="https://github.com/ShiroKSH"><img src="./.github/community/ShiroKSH.svg" alt="@ShiroKSH" width="104" height="94"></a>
-</p>
-
 **Direct3D 11.1 GPU-driven renderer & decoupled sub-tick engine for GTA: San Andreas**  
 Built for **GTA:SA 1.0 US & SA-MP** (`ModernCore 1.2`, by Softik Inquisitor)
 
@@ -19,6 +10,15 @@ Built for **GTA:SA 1.0 US & SA-MP** (`ModernCore 1.2`, by Softik Inquisitor)
 [![Discord](https://img.shields.io/badge/Discord-Bugs%20%26%20Support-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a9tQ66UfpX)
 
 [![Download Nightly](https://img.shields.io/badge/Nightly%20Build-Download%20Latest%20(Unreleased)-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://xkumorio.github.io/ModernCore/ModernCore%28tg%20%40softik_inquisitor%29.asi)
+
+**Made by the community**
+
+<p align="center">
+  <a href="https://github.com/xKumorio"><img src="./.github/community/xKumorio.svg" alt="@xKumorio" width="104" height="94"></a>
+  <a href="https://github.com/lamajey"><img src="./.github/community/lamajey.svg" alt="@lamajey" width="104" height="94"></a>
+  <a href="https://github.com/arsum22"><img src="./.github/community/arsum22.svg" alt="@arsum22" width="104" height="94"></a>
+  <a href="https://github.com/ShiroKSH"><img src="./.github/community/ShiroKSH.svg" alt="@ShiroKSH" width="104" height="94"></a>
+</p>
 
 <br>
 
