@@ -96,6 +96,8 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 		for (int i = 0; i < kGpuPaceSlots; ++i) m_dev->CreateQuery(&qdEv, &m_gpuPaceEv[i]);
 	}
 	m_repTsWriteIdx = 0u; m_repDiagTick = 0u; m_localWaitQpcSum = 0LL; m_localWsdBatch = 0u;
+	m_presentFps = {};
+	m_fpsWindowQpc = 0;
 	m_gpuPaceIssuedSeq = 0; m_gpuPaceCompletedSeq = 0;
 
 	m_evWake       = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -693,7 +695,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 
 	float presMs = 0.0f;
 	int64_t endQpc = 0;
-	if (m_needSwapRecreate.load(std::memory_order_acquire)) { UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, 0.0f, endQpc, fromReplay); return; }
+	if (m_needSwapRecreate.load(std::memory_order_acquire)) { UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, 0.0f, endQpc, fromReplay, E_FAIL); return; }
 	const HRESULT hr = PresentSwapChain(flags, fromReplay && (noTear == 0), true, presMs, endQpc);
 	if (curCap != 0u || !IsHybridGpu() || m_isExclusiveFs.load(std::memory_order_relaxed)) {
 		m_presPaceDelayMs = 0.0f;
@@ -701,7 +703,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 		m_presPaceDelayMs = UpdateHybridPresentPaceDelayMs(m_presPaceDelayMs, presMs);
 	}
 	m_localEmaPresMs = (m_localEmaPresMs <= 0.0f) ? presMs : (m_localEmaPresMs * 0.9f + presMs * 0.1f);
-	++m_localPresentBatch;
+	if (IsSubmittedPresent(hr)) ++m_localPresentBatch;
 	if (!fromReplay || m_localPresentBatch >= 64u) {
 		m_presentCount.fetch_add(m_localPresentBatch, std::memory_order_relaxed);
 		m_localPresentBatch = 0u;
@@ -722,7 +724,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 			SentinelOnTdr();
 		}
 	}
-	UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, presMs, endQpc, fromReplay);
+	UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, presMs, endQpc, fromReplay, hr);
 }
 
 void D3D11Presenter::ReleaseReplaySlot()

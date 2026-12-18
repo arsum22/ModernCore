@@ -4,6 +4,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d11_gamma.h"
 #include "presenter_pace_policy.h"
+#include "present_fps_accounting.h"
 #include "window_focus_policy.h"
 
 #include <atomic>
@@ -153,7 +154,7 @@ private:
 	bool RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirectBb, bool endGpuQ);
 	bool ExecuteDecoupledReplay(bool sleepIfIdle = true);
 	bool WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake);
-	void UpdateRenderFps(float frameExecMs, float presMs, int64_t nowQpc, bool fromReplay);
+	void UpdateRenderFps(float frameExecMs, float presMs, int64_t nowQpc, bool fromReplay, HRESULT result);
 	void PollGpuTimer();
 	void PollReplayGpuTimer();
 	void WaitWithMsgPump(HANDLE ev);
@@ -276,7 +277,7 @@ private:
 	PresentSchedule           m_presentSchedule{}; // [RenderThread]
 	int64_t                   m_lastFocusCheckQpc = 0;
 	uint32_t                  m_downsampleCounter = 0;
-	uint32_t                  m_fpsFrames      = 0;
+	PresentFpsAccounting      m_presentFps{}; // [RenderThread]
 	uint32_t                  m_hbCounter         = 0;
 	uint32_t                  m_localPresentBatch = 0;
 	uint32_t                  m_localReplayBatch  = 0;
