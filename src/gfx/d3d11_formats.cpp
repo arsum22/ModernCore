@@ -596,9 +596,9 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 		if (SUCCEEDED(factory->QueryInterface(IID_PPV_ARGS(&fac6))) && fac6) {
 			for (UINT idx = 0; ; ++idx) {
 				IDXGIAdapter1 *ad = nullptr;
-				if (fac6->EnumAdapterByGpuPreference(idx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&ad)) == DXGI_ERROR_NOT_FOUND)
+				// A failing driver may repeat the same error for every index. Try the next selection path.
+				if (FAILED(fac6->EnumAdapterByGpuPreference(idx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&ad))) || !ad)
 					break;
-				if (!ad) continue;
 				DXGI_ADAPTER_DESC1 desc{};
 				const bool isSw = SUCCEEDED(ad->GetDesc1(&desc)) &&
 				                  ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u || desc.VendorId == 0x1414u);
@@ -619,8 +619,7 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 		std::vector<AdCand> cands;
 		for (UINT idx = 0; ; ++idx) {
 			IDXGIAdapter1 *ad = nullptr;
-			if (factory->EnumAdapters1(idx, &ad) == DXGI_ERROR_NOT_FOUND) break;
-			if (!ad) continue;
+			if (FAILED(factory->EnumAdapters1(idx, &ad)) || !ad) break;
 			DXGI_ADAPTER_DESC1 desc{};
 			const bool ok = SUCCEEDED(ad->GetDesc1(&desc));
 			const bool isSw = ok && ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u || desc.VendorId == 0x1414u);
