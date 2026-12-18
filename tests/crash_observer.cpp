@@ -242,6 +242,13 @@ int main(int argc, char **argv)
 	const auto newer = mc::SelectCrashRecord("[AUTO-CRASH] Code=0xC00000FD", retry, previous);
 	Check(!newer.ownsPending, "Immediate upload must not consume another crash");
 
+	Check(!mc::IsPriorBootDiagnostic("[AUTO-DEGRADE]"),
+	      "A runtime step-down must attach the active log, even if an older log exists");
+	Check(mc::IsPriorBootDiagnostic("[AUTO-BOOT-FAIL]") && mc::IsPriorBootDiagnostic("[AUTO-BOOT-L1]"),
+	      "Boot recovery must attach the interrupted session, including passive recovery");
+	Check(!mc::IsPriorBootDiagnostic("[AUTO-DIAG]"),
+	      "Unclassified diagnostics must not attach a different session");
+
 	CleanupTempPaths();
 
 	// 3) Spawn isolated child process to verify LogMarkShutdown() suppresses exit-time crashes.

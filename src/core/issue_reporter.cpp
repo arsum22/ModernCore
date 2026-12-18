@@ -696,10 +696,10 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	char pendingPath[MAX_PATH] = {};
 	BuildPendingCrashPath(pendingPath, sizeof(pendingPath));
 
-	const bool hasPrevLog = (PrevLogPath()[0] != '\0' &&
-	                         GetFileAttributesA(PrevLogPath()) != INVALID_FILE_ATTRIBUTES);
+	const bool usePrevLog = args.fromNextBoot && PrevLogPath()[0] != '\0' &&
+	                        GetFileAttributesA(PrevLogPath()) != INVALID_FILE_ATTRIBUTES;
 	constexpr size_t kMaxTrace = 128u * 1024u;
-	const auto log = ReadFileTail((args.fromNextBoot && hasPrevLog) ? PrevLogPath() : LogPath(), kMaxTrace);
+	const auto log = ReadFileTail(usePrevLog ? PrevLogPath() : LogPath(), kMaxTrace);
 	const auto pending = args.bootDiagOnly ? std::vector<uint8_t>{} : ReadFileTail(pendingPath, kMaxTrace);
 	auto view = [](const std::vector<uint8_t> &data) {
 		return data.empty() ? std::string_view{} : std::string_view(reinterpret_cast<const char *>(data.data()), data.size());
@@ -726,7 +726,8 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	           reinterpret_cast<const uint8_t *>(mods.data()), mods.size());
 	AppendPart(body, boundary, "ini", "ModernCore.ini", "text/plain", iniData.data(), iniData.size());
 	AppendPart(body, boundary, "log", "ModernCore.log", "text/plain", trace, bytes);
-	AppendPart(body, boundary, "dump", args.bootDiagOnly ? "ModernCore_prev.log" : "ModernCore_crash.log",
+	const char *diagName = usePrevLog ? "ModernCore_prev.log" : "ModernCore_diag.log";
+	AppendPart(body, boundary, "dump", args.bootDiagOnly ? diagName : "ModernCore_crash.log",
 	           "text/plain", trace, bytes);
 
 	const std::string endMark = "--" + boundary + "--\r\n";
@@ -798,7 +799,7 @@ void IssueReportNotifyBootOrDegradeAsync(const char *tag, const char *reason)
 	memset(args, 0, sizeof(*args));
 	_snprintf_s(args->summary, sizeof(args->summary), _TRUNCATE, "%s %s",
 	            tag ? tag : "[AUTO-DIAG]", reason ? reason : "degraded");
-	args->fromNextBoot = true;
+	args->fromNextBoot = tag && IsPriorBootDiagnostic(tag);
 	args->bootDiagOnly = true;
 	HANDLE th = CreateThread(nullptr, 0, &CrashReportWorkerProc, args, 0, nullptr);
 	if (th) {

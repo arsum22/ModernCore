@@ -5,6 +5,11 @@
 
 namespace mc {
 
+constexpr bool IsPriorBootDiagnostic(std::string_view tag)
+{
+	return tag == "[AUTO-BOOT-FAIL]" || tag == "[AUTO-BOOT-L1]";
+}
+
 struct CrashRecord {
 	std::string_view title;
 	std::string_view trace;
