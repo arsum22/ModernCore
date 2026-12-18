@@ -23,6 +23,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -180,7 +181,13 @@ void D3D11Executor::UnbindW2dTagVb() {}
 #include "../src/gfx/retained_motion_gpu.cpp"
 #include "../src/gfx/d3d11_shaders.cpp"
 #include "../src/gfx/d3d11_shader_transpile.cpp"
+// Restrict fault injection to the frame storage, leaving the rest of the test process intact.
+static bool g_failFrameStorage = false;
+#define malloc(bytes) (g_failFrameStorage ? nullptr : std::malloc(bytes))
+#define realloc(ptr, bytes) (g_failFrameStorage ? nullptr : std::realloc(ptr, bytes))
 #include "../src/gfx/d3d11_cmd_buffer.cpp"
+#undef realloc
+#undef malloc
 #define ColorToFloat4 ColorToFloat4Stream
 #include "../src/gfx/d3d11_cmd_stream.cpp"
 #undef ColorToFloat4
@@ -572,10 +579,33 @@ void TestWarpPassthroughMotionAndSlots()
 	ctx->Release(); dev->Release();
 }
 
+void TestFrameStorageAllocationFailure()
+{
+	using namespace mc::gfx;
+	const DWORD fvf = D3DFVF_XYZ;
+	g_failFrameStorage = true;
+	FrameCmdBuffer buf;
+	buf.Emit(CmdOp::SetFvf, fvf);
+	Check(!buf.CmdData() && buf.CmdBytes() == 0, "Failed allocation must leave the stream empty");
+	Check(buf.AllocArena(&fvf, sizeof(fvf)) == FrameCmdBuffer::kInvalidArenaOff && buf.ArenaBytes() == 0,
+	      "Failed allocation must leave the arena empty");
+	g_failFrameStorage = false;
+
+	buf.Reset(1);
+	buf.Emit(CmdOp::SetFvf, fvf);
+	Check(buf.CmdData() && buf.CmdBytes() == sizeof(CmdHeader) + sizeof(fvf) &&
+	      memcmp(buf.CmdData() + sizeof(CmdHeader), &fvf, sizeof(fvf)) == 0,
+	      "First command after recovery must contain its payload");
+	const uint32_t off = buf.AllocArena(&fvf, sizeof(fvf));
+	Check(off == 0 && buf.ArenaPtr(off) && memcmp(buf.ArenaPtr(off), &fvf, sizeof(fvf)) == 0,
+	      "First arena allocation after recovery must start at zero");
+}
+
 } // namespace
 
 int main()
 {
+	TestFrameStorageAllocationFailure();
 	TestCaptureHookInstallPolicy();
 	TestIssue74784DrivingCpuBoundSimHzCollapse();
 	TestWarpPassthroughMotionAndSlots();
