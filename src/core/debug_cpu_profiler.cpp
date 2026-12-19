@@ -48,6 +48,10 @@ uint32_t                 g_profSimTid   = 0;
 uint32_t                 g_profSelfTid  = 0;
 std::atomic<bool>        g_profStop{ false };
 std::vector<ProfSample>  g_samples;
+bool                     g_requested = false; // [SimThread -> report worker] serialized by session finalization
+const char              *g_failure = nullptr;
+uint32_t                 g_missed = 0;
+int64_t                  g_sampleTicks = 0, g_maxSampleTicks = 0;
 uint32_t                 g_sleepCnt     = 0;
 LARGE_INTEGER            g_startQpc{};
 LARGE_INTEGER            g_stopQpc{};
@@ -57,6 +61,30 @@ std::vector<ThreadSnap>  g_startThreads;
 uint64_t FtToU64(const FILETIME &ft) noexcept
 {
 	return (static_cast<uint64_t>(ft.dwHighDateTime) << 32u) | static_cast<uint64_t>(ft.dwLowDateTime);
+}
+
+void ReadModuleSpan(ModuleSpan &ms, HMODULE module)
+{
+	__try {
+		const auto *b   = reinterpret_cast<const uint8_t *>(ms.base);
+		const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(b);
+		if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew >= 0 && static_cast<uint32_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS) <= ms.size) {
+			const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(b + dos->e_lfanew);
+			if (nt->Signature == IMAGE_NT_SIGNATURE) {
+				ms.stamp = nt->FileHeader.TimeDateStamp;
+				ms.gtaLayout = gta::IsProfileLayout(ms.base, ms.size, ms.stamp) &&
+				               module == GetModuleHandleA(nullptr) && IsGta10US();
+				const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+				for (WORD si = 0; si < nt->FileHeader.NumberOfSections; ++si) {
+					if ((sec[si].Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
+					const uintptr_t lo = ms.base + sec[si].VirtualAddress;
+					const uintptr_t hi = lo + (std::max)(sec[si].Misc.VirtualSize, sec[si].SizeOfRawData);
+					if (ms.execLo == 0u || lo < ms.execLo) ms.execLo = lo;
+					if (hi > ms.execHi) ms.execHi = hi;
+				}
+			}
+		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 std::vector<ModuleSpan> SnapshotModules()
@@ -76,26 +104,7 @@ std::vector<ModuleSpan> SnapshotModules()
 			ms.end  = ms.base + ms.size;
 			_snprintf_s(ms.name, sizeof(ms.name), _TRUNCATE, "%s", me.szModule);
 			ms.isSystem = (winLen > 0u && _strnicmp(me.szExePath, winDir, winLen) == 0);
-			__try {
-				const auto *b   = reinterpret_cast<const uint8_t *>(ms.base);
-				const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(b);
-				if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew >= 0 && static_cast<uint32_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS) <= ms.size) {
-					const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(b + dos->e_lfanew);
-					if (nt->Signature == IMAGE_NT_SIGNATURE) {
-						ms.stamp = nt->FileHeader.TimeDateStamp;
-						ms.gtaLayout = gta::IsProfileLayout(ms.base, ms.size, ms.stamp) &&
-						               me.hModule == GetModuleHandleA(nullptr) && IsGta10US();
-						const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
-						for (WORD si = 0; si < nt->FileHeader.NumberOfSections; ++si) {
-							if ((sec[si].Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u) continue;
-							const uintptr_t lo = ms.base + sec[si].VirtualAddress;
-							const uintptr_t hi = lo + (std::max)(sec[si].Misc.VirtualSize, sec[si].SizeOfRawData);
-							if (ms.execLo == 0u || lo < ms.execLo) ms.execLo = lo;
-							if (hi > ms.execHi) ms.execHi = hi;
-						}
-					}
-				}
-			} __except (EXCEPTION_EXECUTE_HANDLER) {}
+			ReadModuleSpan(ms, me.hModule);
 			out.push_back(ms);
 		} while (Module32Next(snap, &me));
 	}
@@ -252,18 +261,29 @@ void WalkSuspendedStackSeh(uintptr_t esp, uintptr_t ebp, uintptr_t stackLo, uint
 DWORD WINAPI CpuSamplerProc(LPVOID)
 {
 	g_profSelfTid = GetCurrentThreadId();
+	// Enumerating loaded modules and process threads can take a full tick on busy clients.
+	g_samples.reserve(16384u);
+	g_startMods = SnapshotModules();
+	g_startThreads = SnapshotThreads();
+	QueryPerformanceCounter(&g_startQpc);
+	LARGE_INTEGER freq{};
+	QueryPerformanceFrequency(&freq);
+	DWORD interval = 2;
 	uintptr_t stackLo = 0, stackHi = 0;
-	while (!g_profStop.load(std::memory_order_relaxed) && IsDebugSessionActive()) {
-		Sleep(2);
+	while (!g_profStop.load(std::memory_order_acquire)) {
+		Sleep(interval);
+		// SessionStart publishes active after creating the worker. Only an explicit stop ends it.
+		if (!IsDebugSessionActive()) continue;
 		if (g_profStop.load(std::memory_order_relaxed) || !g_profSimH) break;
 		if (g_simInPaceSleep.load(std::memory_order_relaxed)) {
 			++g_sleepCnt;
 			continue;
 		}
-		if (g_samples.size() >= kMaxProfSamples) continue;
+		if (g_samples.size() >= kMaxProfSamples) break;
 
 		ProfSample s{};
-
+		LARGE_INTEGER t0{}, t1{};
+		QueryPerformanceCounter(&t0);
 		if (SuspendThread(g_profSimH) != static_cast<DWORD>(-1)) {
 			CONTEXT ctx{};
 			ctx.ContextFlags = CONTEXT_CONTROL;
@@ -291,8 +311,15 @@ DWORD WINAPI CpuSamplerProc(LPVOID)
 			}
 			ResumeThread(g_profSimH);
 		}
-		if (s.depth > 0u)
-			g_samples.push_back(s);
+		QueryPerformanceCounter(&t1);
+		const int64_t cost = t1.QuadPart - t0.QuadPart;
+		g_sampleTicks += cost;
+		g_maxSampleTicks = (std::max)(g_maxSampleTicks, cost);
+		// Back off after expensive stack walks. Include scheduling time in the conservative estimate.
+		const auto delay = static_cast<DWORD>((std::min)(32LL, cost * 200000LL / freq.QuadPart));
+		interval = (std::max)(2ul, delay);
+		if (s.depth > 0u) g_samples.push_back(s);
+		else ++g_missed;
 	}
 	return 0;
 }
@@ -302,24 +329,37 @@ DWORD WINAPI CpuSamplerProc(LPVOID)
 void StartCpuProfiler(uint32_t simTid)
 {
 	StopCpuProfiler();
+	g_requested = true;
+	if (g_profThread) {
+		g_failure = "previous_busy";
+		return;
+	}
+	g_startQpc = {};
 	g_samples.clear();
-	g_samples.reserve(16384u);
-	g_sleepCnt   = 0;
+	g_startMods.clear();
+	g_startThreads.clear();
+	g_sleepCnt = g_missed = g_profSelfTid = 0;
+	g_sampleTicks = g_maxSampleTicks = 0;
 	g_profSimTid = simTid;
-	g_startMods  = SnapshotModules();
-	g_startThreads = SnapshotThreads();
-	QueryPerformanceCounter(&g_startQpc);
 	g_profStop.store(false, std::memory_order_release);
 	g_profSimH = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, simTid);
 	if (g_profSimH)
 		g_profThread = CreateThread(nullptr, 0, CpuSamplerProc, nullptr, 0, nullptr);
+	g_failure = !g_profSimH ? "open_failed" : !g_profThread ? "create_failed" : nullptr;
+}
+
+void RequestCpuProfilerStop()
+{
+	g_profStop.store(true, std::memory_order_release);
 }
 
 void StopCpuProfiler()
 {
-	g_profStop.store(true, std::memory_order_release);
+	RequestCpuProfilerStop();
+	g_requested = false;
 	if (g_profThread) {
-		WaitForSingleObject(g_profThread, 300);
+		// The worker still owns its handles and vectors after a timeout.
+		if (WaitForSingleObject(g_profThread, 300) != WAIT_OBJECT_0) return;
 		CloseHandle(g_profThread);
 		g_profThread = nullptr;
 	}
@@ -332,23 +372,37 @@ void StopCpuProfiler()
 
 void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugSimCpuSample *ticks, uint32_t count)
 {
+	const bool requested = g_requested;
 	StopCpuProfiler();
-	const auto endMods    = SnapshotModules();
-	const auto endThreads = SnapshotThreads();
+	if (g_profThread || (requested && g_failure && strcmp(g_failure, "previous_busy") == 0)) {
+		out += "[MC_CPU sampler=busy]\n";
+		return;
+	}
+	const bool profiled = requested && !g_failure;
+	const auto endMods = profiled ? SnapshotModules() : std::vector<ModuleSpan>{};
+	const auto endThreads = profiled ? SnapshotThreads() : std::vector<ThreadSnap>{};
 	const auto &modsRef   = endMods.empty() ? g_startMods : endMods;
 
 	LARGE_INTEGER freq{};
 	QueryPerformanceFrequency(&freq);
-	const double wallMs = (freq.QuadPart > 0 && g_stopQpc.QuadPart > g_startQpc.QuadPart)
+	const double wallMs = (profiled && g_startQpc.QuadPart > 0 && freq.QuadPart > 0 && g_stopQpc.QuadPart > g_startQpc.QuadPart)
 		? (static_cast<double>(g_stopQpc.QuadPart - g_startQpc.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart))
 		: 0.0;
 
 	char line[384]{};
 
+	const char *state = !requested ? "off" : g_failure ? g_failure : !g_samples.empty() ? "ok" : g_sleepCnt ? "idle" : "empty";
+	const double costMs = profiled && freq.QuadPart > 0 ? 1000.0 / freq.QuadPart : 0.0;
+	_snprintf_s(line, sizeof(line), _TRUNCATE,
+	            "[MC_CPU sampler=%s samples=%zu idle=%u failed=%u capped=%u sampleWallMs=%.3f maxSampleMs=%.3f]\n",
+	            state, profiled ? g_samples.size() : 0u, profiled ? g_sleepCnt : 0u, profiled ? g_missed : 0u,
+	            static_cast<unsigned>(profiled && g_samples.size() >= kMaxProfSamples), g_sampleTicks * costMs, g_maxSampleTicks * costMs);
+	out += line;
+
 	if (count) out += "\n[7e.1 SCENE STACK SAMPLES / VEHICLE STEP (-1 = unavailable)]\n";
 	for (uint32_t i = 0; i < count; ++i) {
 		const auto &t = ticks[i];
-		const auto scene = ProfileScene(g_samples, t.sceneBeginQpc, t.sceneEndQpc);
+		const auto scene = profiled ? ProfileScene(g_samples, t.sceneBeginQpc, t.sceneEndQpc) : SceneProfile{};
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  f=%llu seq=%u mode=%d vehicleStepCm=%.1f prevCm=%.1f prevTickMs=%.2f cutVeh=%d cutCam=%d "
 		            "rbCount=%u rbMs=%.2f rbBeforeCopyMs=%.2f rbMapMs=%.2f rbWorstMs=%.2f sceneSamples=%u sameStack=%u",
@@ -450,7 +504,7 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 	}
 
 	// --- [7g] & [7h] SimThread EIP + Call-Stack Profiler ---
-	if (!g_samples.empty()) {
+	if (profiled && !g_samples.empty()) {
 		struct FnStat {
 			uint32_t    selfCnt   = 0;
 			uint32_t    inclCnt   = 0;
@@ -532,7 +586,7 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 
 		out += "\n[7g. SIM THREAD CPU HOTSPOTS (SELF vs INCLUSIVE & PHASES)]\n";
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  Samples: active=%zu paceSleep=%u (SimCPU active=%.1f%%, rate=%.0fHz, avgStack=%.1f)\n  By Module (Self%% / Incl%%):",
+		            "  Samples: active=%zu paceSleep=%u (non-pace share=%.1f%%, rate=%.0fHz, avgStack=%.1f)\n  By Module (Self%% / Incl%%):",
 		            g_samples.size(), g_sleepCnt, busyPct, sampHz, static_cast<double>(depthSum) / totS);
 		out += line;
 
@@ -637,7 +691,7 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 	}
 
 	// --- [7i] Loaded Non-System Plugins & Game Modules (Base + Size) ---
-	if (!modsRef.empty()) {
+	if (profiled && !modsRef.empty()) {
 		out += "\n[7i. LOADED PLUGINS & GAME MODULES]\n";
 		uint32_t col = 0;
 		for (const auto &m : modsRef) {

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
+#include "debug_cpu_profiler.h"
 #include "build_identity.h"
 #include "debug_session_cam_deep.h"
 #include "config.h"
@@ -646,6 +647,7 @@ void FinalizeAndUploadSession()
 	AcquireSRWLockExclusive(&g_lock);
 	const bool active = g_debugSessionActive.exchange(false, std::memory_order_acq_rel);
 	g_manualTrace.store(false, std::memory_order_relaxed);
+	if (active) RequestCpuProfilerStop();
 	if (!fa || !active) {
 		const uint32_t ticket = active ? g_sess.dumpTicket : 0;
 		ReleaseSRWLockExclusive(&g_lock);

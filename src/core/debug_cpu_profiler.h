@@ -29,6 +29,7 @@ inline void SetRenderThreadId(uint32_t tid) noexcept
 }
 
 void StartCpuProfiler(uint32_t simTid);
+void RequestCpuProfilerStop();
 void StopCpuProfiler();
 struct DebugSimCpuSample;
 void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugSimCpuSample *ticks, uint32_t count);
