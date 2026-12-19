@@ -711,8 +711,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetFVF(DWORD fvf)
 	if (m_vdecl) m_vdecl->ReleasePrivate();
 	m_vdecl = d;
 	m_fvf   = fvf;
-	// Any external SetFVF invalidates RenderWare's LastVertexDeclaration cache so Im2D/CEF draws re-bind.
-	InvalidateRwVertexCache(false);
+	// Any external SetFVF must invalidate BOTH RenderWare caches (LastVertexDeclaration and
+	// LastFvf): otherwise a mod that changes the FVF leaves RenderWare convinced its own FVF is
+	// still bound and it skips the re-bind, exactly like the declaration path this PR fixed.
+	InvalidateRwVertexCache(true, reinterpret_cast<uintptr_t>(d));
 	auto &cmd = Cmd();
 	if (d) {
 		cmd.Retain(d);
