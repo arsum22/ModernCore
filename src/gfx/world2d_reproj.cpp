@@ -432,8 +432,26 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 				return 0u;
 			}
 		}
-		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 8u && h >= 6.0f && h <= 80.0f)))
-			m_matchedRects.push_back({ c.minX, c.minY, c.maxX, c.maxY, bestId, isRhw ? 1u : 0u });
+		// An unchanged projected badge can still have a neighbouring anchor under its icon.
+		// Coalesce only after every independent HUD and motion veto has passed.
+		constexpr uint16_t kOrthoBadge = 2u;
+		const bool stableOrtho = strictStaticHud && !isRhw && !isVertsOnly && !inRadarCorner &&
+		                        !inTopRightHud && !inCrosshair && (a.flags & 0xFu) == kW2DKindCalcScreen;
+		if (stableOrtho && c.primCount == 2u && !m_matchedRects.empty() && !m_currClusters.empty()) {
+			const auto &parent = m_matchedRects.back();
+			const auto &last = m_currClusters.back();
+			const float px = 0.5f * (parent.minX + parent.maxX);
+			const float py = 0.5f * (parent.minY + parent.maxY);
+			if (parent.flags == kOrthoBadge && last.primCount > 12u && last.cx == px && last.cy == py &&
+			    last.w == parent.maxX - parent.minX && last.h == parent.maxY - parent.minY &&
+			    c.minX > parent.minX && c.maxX < px && c.minY > parent.minY && c.maxY < parent.maxY &&
+			    h * 2.0f <= last.h && fabsf(cy - py) <= 0.25f * h)
+				bestId = parent.anchorId;
+		}
+		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 8u && h >= 6.0f && h <= 80.0f))) {
+			const uint16_t flags = isRhw ? 1u : ((stableOrtho && c.primCount > 12u && w > h) ? kOrthoBadge : 0u);
+			m_matchedRects.push_back({ c.minX, c.minY, c.maxX, c.maxY, bestId, flags });
+		}
 		if (mc::IsDebugSessionActive())
 			mc::DebugSessionRecordW2dEvent(3u, isRhw, isVertsOnly, c.minX, c.minY, c.maxX, c.maxY, c.primCount, m_anchors[bestId].flags & 0xFu, bestId);
 		return bestId;

@@ -3,6 +3,7 @@
 #include <d3d9.h>
 #include <d3d11.h>
 #include <vector>
+#include <utility>
 #pragma comment(lib, "user32.lib")
 
 // Inspect the CPU history without creating a swap chain or depending on the desktop cursor.
@@ -150,5 +151,90 @@ int main()
 	render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(mirrored), sizeof(mirrored), sizeof(mirrored[0]),
 	                         D3DPT_TRIANGLESTRIP, 3, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
 	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "right edge HP cap must stay attached");
+
+	// Real compact orthographic badges from Amazing #173505. Two candidate screen positions are simulated.
+	using namespace mc::gfx;
+	struct Piece {
+		int l, r, t, b, n;
+	};
+	struct Badge {
+		Piece parent, icon, text;
+		float x, y, x2;
+	};
+	const Badge badges[] = {
+	    {{845, 918, 305, 336, 178}, {854, 866, 315, 326, 2}, {870, 908, 316, 325, 12}, 882, 320, 860},
+	    {{919, 993, 300, 331, 178}, {929, 940, 310, 321, 2}, {944, 984, 312, 320, 12}, 956, 310, 938},
+	    {{923, 990, 274, 300, 178}, {932, 946, 281, 293, 2}, {950, 975, 283, 292, 10}, 956, 310, 938},
+	};
+	static World2DReproj r;
+	r.m_active = r.m_hasPrevFrame = r.m_hasCalcScreenAnchors = true;
+	r.m_simView = r.m_prevSimView = identity;
+	r.m_vpW = 1920;
+	r.m_vpH = 1080;
+	r.m_anchorCount = 2;
+	auto init = [&](Badge pair, float frameShift, bool proven = false) {
+		r.m_matchedRects.clear();
+		r.m_prevClusters.clear();
+		r.m_currClusters.clear();
+		for (unsigned i = 1; i <= 2; ++i) {
+			auto &a = r.m_anchors[i];
+			a.flags = kW2DKindCalcScreen | 0x10u;
+			a.screenPos[0] = a.prevScreenPos[0] = (i == 1) ? pair.x : pair.x2;
+			a.screenPos[1] = a.prevScreenPos[1] = pair.y;
+		}
+		for (auto p : {pair.parent, pair.icon, pair.text})
+			r.m_prevClusters.push_back({(p.l + p.r) * 0.5f + frameShift, (p.t + p.b) * 0.5f, float(p.r - p.l),
+			                            float(p.b - p.t), unsigned(p.n), uint8_t(proven && p.n == 2)});
+	};
+	auto draw = [&](Piece p, bool rhw = false, bool verts = false) {
+		r.m_clusters.clear();
+		r.m_clusters.push_back({float(p.l), float(p.t), float(p.r), float(p.b), unsigned(p.n), 0, 0});
+		if (verts) {
+			float cam[3]{};
+			return r.MatchClusterToAnchor(r.m_clusters.back(), rhw, false, {}, false, cam, cam, true, nullptr);
+		}
+		r.MatchCurrentClusters(rhw, false, {}, 0, 0, 1920, 1080);
+		return r.m_clusters.back().anchorId;
+	};
+	for (const auto &b : badges) {
+		for (float shift : {0.0f, 2.0f}) {
+			init(b, shift);
+			const auto a = draw(b.parent);
+			const auto i = draw(b.icon);
+			const auto txt = draw(b.text);
+			check(a == 1 && i == a && txt == a, "orthographic badge icon and glyphs follow parent");
+		}
+		init(b, 0.0f, true);
+		check(draw(b.parent) == 1 && draw(b.icon) == 0, "known fixed HUD is never reattached");
+		init(b, 0.0f);
+		r.m_anchors[2].prevScreenPos[0] += 4.0f;
+		check(draw(b.parent) == 1 && draw(b.icon) == 0, "stationary icon rejected for moving anchor");
+		init(b, 0.0f);
+		check(draw(b.parent) == 1 && draw(b.icon, false, true) == 2, "verts-only unaffected");
+		init(b, 0.0f);
+		check(draw(b.parent) == 1 && draw(b.icon, true) == 2, "RHW unaffected");
+		init(b, 0.0f);
+		check(draw(b.icon) == 2, "no parent keeps nearest anchor");
+		init(b, 0.0f);
+		check(draw(b.parent) == 1 && draw(b.text) == 1 && draw(b.icon) == 2,
+		      "a stale parent cannot grab a later icon");
+	}
+
+	for (const auto [dx, dy] : {std::pair{157, 115}, std::pair{-766, 547}, std::pair{840, -205}}) {
+		auto b = badges[0];
+		for (auto part : {&b.parent, &b.icon, &b.text}) {
+			part->l += dx;
+			part->r += dx;
+			part->t += dy;
+			part->b += dy;
+		}
+		b.x += dx;
+		b.x2 += dx;
+		b.y += dy;
+		init(b, 0.0f);
+		check(draw(b.parent) == 1 && draw(b.icon) == 2,
+		      "crosshair, radar and upper right HUD preserve independent anchors");
+	}
+
 	return failures;
 }

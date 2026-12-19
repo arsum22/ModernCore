@@ -115,7 +115,7 @@ private:
 	struct MatchedRect2D {
 		float    minX, minY, maxX, maxY;
 		uint16_t anchorId;
-		uint16_t flags; // bit 0 = isRhw
+		uint16_t flags; // bit 0 = isRhw, bit 1 = stationary projected badge
 	};
 
 	uint16_t MatchClusterToAnchor(const Cluster2D &c, bool isRhw, bool scissorEn, const RECT &sc,
