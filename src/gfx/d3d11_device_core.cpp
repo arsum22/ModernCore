@@ -770,6 +770,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		if (SentinelTakeVaTrimRequest(freeVa)) {
 			RecordLifecycle(LifecycleEvent::VaTrim, freeVa, 0);
 			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools", freeVa);
+			m_recentUploads.Trim();
 			RawByteBufTrim();
 			m_presenter.RequestReadbackTrim();
 			wantTrimPools = true;

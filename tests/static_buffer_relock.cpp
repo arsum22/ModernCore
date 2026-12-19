@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#pragma comment(lib, "build/obj/moderncore_test.lib")
+#pragma comment(lib, "delayimp.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxguid.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "winhttp.lib")
+#include "core/debug_diag.h"
+#include "gfx/d3d11_device9.h"
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
+using namespace mc::gfx;
+
+template<auto member> struct CmdAccess {
+	friend void Bind(ProxyD3D11Device9 &dev, FrameCmdBuffer *cmd) { dev.*member = cmd; }
+};
+void Bind(ProxyD3D11Device9 &, FrameCmdBuffer *);
+template struct CmdAccess<&ProxyD3D11Device9::m_curCmd>;
+
+static unsigned failures;
+static void Check(bool ok, const char *why)
+{
+	if (!ok) { ++failures; std::printf("FAIL %s\n", why); }
+}
+
+template<class T> static bool Fill(T *buf, BYTE value, DWORD flags = 0)
+{
+	void *dst = nullptr;
+	if (FAILED(buf->Lock(0, 0, &dst, flags)) || !dst) return false;
+	memset(dst, value, buf->Desc().Size);
+	return SUCCEEDED(buf->Unlock());
+}
+
+template<class T> static void CheckUpdate(T *buf, BYTE value)
+{
+	void *p = nullptr;
+	const bool ok = SUCCEEDED(buf->Lock(32, 4, &p, 0)) && p;
+	Check(ok, "overlapping lock");
+	if (!ok) return;
+	Check(static_cast<BYTE *>(p)[0] == value, "read-modify-write preserves old bytes");
+	memset(p, 17, 4);
+	Check(SUCCEEDED(buf->Unlock()), "partial unlock");
+	p = nullptr;
+	const bool read = SUCCEEDED(buf->Lock(0, 0, &p, D3DLOCK_READONLY)) && p;
+	Check(read, "read lock");
+	if (!read) return;
+	const auto *bytes = static_cast<const BYTE *>(p);
+	Check(bytes[0] == value && bytes[32] == 17 && bytes[35] == 17 && bytes[36] == value &&
+	      bytes[buf->Desc().Size - 1] == value, "latest complete data");
+	Check(SUCCEEDED(buf->Unlock()), "read unlock");
+}
+
+static void CheckBudget()
+{
+	RecentBufferUploads pool;
+	std::vector<uint8_t> data(1, 9), out;
+	uint64_t expired = pool.Store(data);
+	uint64_t current = 0;
+	for (size_t i = 0; i < RecentBufferUploads::kSlots; ++i) {
+		data.assign(1, 7);
+		current = pool.Store(data);
+	}
+	Check(!pool.Take(expired, &out) && out.empty(), "expired ticket cannot read a reused slot");
+	Check(pool.Take(current, &out) && out.size() == 1 && out.front() == 7, "last ticket still valid");
+	const size_t big = RecentBufferUploads::kBudget / 2 + 1;
+	data.assign(big, 1);
+	uint64_t first = pool.Store(data);
+	data.assign(big, 2);
+	uint64_t second = pool.Store(data);
+	Check(first && second && !pool.Take(first, &out), "budget evicts oldest upload");
+	pool.Trim();
+	Check(!pool.Take(second, &out), "VA trim invalidates outstanding copies");
+	data.assign(1, 3);
+	current = pool.Store(data);
+	Check(pool.Take(current, &out) && out[0] == 3, "reuse after VA trim");
+}
+
+int main()
+{
+	CheckBudget();
+	ID3D11Device *gpu = nullptr;
+	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, nullptr))) return 2;
+	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, D3DCREATE_MULTITHREADED);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(1);
+	Bind(*dev, cmd);
+	constexpr UINT size = 131096;
+	D3D11_BUFFER_DESC desc{};
+	desc.ByteWidth = size;
+	desc.BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER;
+	auto create = [&]() {
+		ID3D11Buffer *buf = nullptr;
+		Check(SUCCEEDED(gpu->CreateBuffer(&desc, nullptr, &buf)), "WARP buffer");
+		return buf;
+	};
+
+	// A real repeated size and burst count from Amazing. No render worker can service a readback here.
+	D11VertexBuffer9 *vb[30]{};
+	const auto before = mc::Diag().readbackCnt.load();
+	for (unsigned i = 0; i < 30; ++i) {
+		auto *buf = create();
+		vb[i] = new D11VertexBuffer9(dev, buf, size, 0, 0, D3DPOOL_MANAGED);
+		buf->Release();
+		Check(Fill(vb[i], BYTE(i + 1)), "full VB write");
+	}
+	cmd->Reset(2);
+	for (unsigned i = 0; i < 30; ++i) CheckUpdate(vb[i], BYTE(i + 1));
+	const auto burst = mc::Diag().readbackCnt.load() - before;
+	std::printf("30 static VB relocks, GPU readbacks=%u\n", unsigned(burst));
+	Check(!burst, "no GPU synchronization for complete uploads");
+
+	auto *buf = create();
+	auto *ib = new D11IndexBuffer9(dev, buf, size, 0, D3DFMT_INDEX16, D3DPOOL_DEFAULT);
+	buf->Release();
+	Check(Fill(ib, 29), "full IB write");
+	Check(Fill(ib, 71, D3DLOCK_DISCARD), "discard previous IB data");
+	CheckUpdate(ib, 71);
+	cmd->Reset(3);
+	auto *other = create();
+	auto *worker = new D11VertexBuffer9(dev, other, size, 0, 0, D3DPOOL_DEFAULT);
+	other->Release();
+	std::thread upload([&] { Check(Fill(worker, 85), "worker VB write"); });
+	upload.join();
+	CheckUpdate(worker, 85);
+	Check(mc::Diag().readbackCnt.load() == before, "IB and worker avoid readbacks");
+	const auto *hdr = reinterpret_cast<const CmdHeader *>(cmd->CmdData());
+	Check(cmd->CmdBytes() >= 2u * (sizeof(CmdHeader) + sizeof(CmdUploadBuffer)) &&
+	      hdr->op == CmdOp::UploadBuffer && reinterpret_cast<const CmdUploadBuffer *>(hdr + 1)->size == size,
+	      "worker upload recorded before partial update");
+	worker->Release();
+
+	auto *partialGpu = create();
+	auto *partial = new D11VertexBuffer9(dev, partialGpu, size, 0, 0, D3DPOOL_MANAGED);
+	partialGpu->Release();
+	void *ptr = nullptr;
+	Check(SUCCEEDED(partial->Lock(4, 4, &ptr, 0)) && ptr, "partial first write");
+	Check(SUCCEEDED(partial->Unlock()), "partial first unlock");
+	const auto reads = mc::Diag().readbackCnt.load();
+	// Without a render worker the fallback must report failure and retry instead of exposing zeros.
+	for (unsigned i = 0; i < 2; ++i) {
+		ptr = partial;
+		Check(FAILED(partial->Lock(0, 0, &ptr, D3DLOCK_READONLY)) && !ptr, "incomplete upload cannot supply a full shadow");
+	}
+	Check(mc::Diag().readbackCnt.load() == reads + 2, "readback retries after failure");
+	partial->Release();
+	ib->Release();
+	for (auto *v : vb) v->Release();
+	cmd->Reset(4);
+	Bind(*dev, nullptr);
+	delete cmd;
+	dev->Release();
+	gpu->Release();
+	std::printf("static_buffer_relock failures=%u\n", failures);
+	return failures ? 1 : 0;
+}

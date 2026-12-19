@@ -7,6 +7,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
 #include "d3d11_resources.h"
+#include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
 #include "world2d_reproj.h"
 
@@ -424,6 +425,12 @@ public:
 	void ApplyState(const StateSnapshot &in);
 
 private:
+	friend class D11VertexBuffer9;
+	friend class D11IndexBuffer9;
+	RecentBufferUploads m_recentUploads;
+	HRESULT RestoreStaticBuffer(uint64_t &ticket, bool preserve, ID3D11Buffer *buf, UINT size,
+	                            const uint64_t *frame, std::vector<uint8_t> &data, ReadbackKind kind);
+
 	HRESULT ResetLocked(D3DPRESENT_PARAMETERS *pPP);
 	HRESULT PresentLocked(LARGE_INTEGER tp0);
 

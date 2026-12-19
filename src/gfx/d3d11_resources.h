@@ -532,6 +532,7 @@ public:
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
+	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
 	ProxyD3D11Device9   *m_dev;
 	DualRefCount         m_refs;
 	ID3D11Buffer        *m_buf = nullptr;
@@ -588,6 +589,7 @@ public:
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
+	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
 	ProxyD3D11Device9  *m_dev;
 	DualRefCount        m_refs;
 	ID3D11Buffer       *m_buf = nullptr;
