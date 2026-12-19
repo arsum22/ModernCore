@@ -5,6 +5,7 @@
 #define MC_BUILD_COMMIT "unknown"
 #define MC_BUILD_STATE "unknown"
 #define MC_BUILD_CHANNEL "unknown"
+#define MC_BUILD_VERSION "unknown"
 #endif
 
-#define MC_BUILD_LINE "[MC_BUILD commit=" MC_BUILD_COMMIT " state=" MC_BUILD_STATE " channel=" MC_BUILD_CHANNEL "]"
+#define MC_BUILD_LINE "[MC_BUILD version=" MC_BUILD_VERSION " commit=" MC_BUILD_COMMIT " state=" MC_BUILD_STATE " channel=" MC_BUILD_CHANNEL "]"
