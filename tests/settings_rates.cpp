@@ -82,6 +82,24 @@ int main()
 	sim::hkSampCmdFpsLimit("\t0 ");
 	LoadConfig();
 	Check(GetMaxFps() == 0, "unlimited");
+	if (!LoadRates("ExclusiveFullscreen=0\r\nCameraInterp=1\r\nLanguage=0\r\n")) return 2;
+	ui::hkCmdMc("fse 2");
+	ui::hkCmdMc("cam typo");
+	ui::hkCmdMc("lang typo");
+	LoadConfig();
+	Check(!g_cfg.exclusiveFullscreen, "invalid FSE command changed settings");
+	Check(g_cfg.cameraInterp, "invalid camera command changed settings");
+	Check(g_cfg.language == 0, "invalid language command changed settings");
+	ui::hkCmdMc("fse 1  \t");
+	ui::hkCmdMc("cam 0");
+	ui::hkCmdMc("lang en");
+	LoadConfig();
+	Check(g_cfg.exclusiveFullscreen && !g_cfg.cameraInterp && g_cfg.language == 1, "explicit switches");
+	ui::hkCmdMc("fse");
+	ui::hkCmdMc("cam 1 extra");
+	ui::hkCmdMc("lang");
+	LoadConfig();
+	Check(!g_cfg.exclusiveFullscreen && !g_cfg.cameraInterp && g_cfg.language == 2, "toggle and invalid suffix");
 	printf("settings_rates failures=%d\n", failures);
 	return failures != 0;
 }

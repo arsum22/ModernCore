@@ -42,6 +42,18 @@ void SendMcCommandList()
 	}
 }
 
+bool ParseToggle(const char *arg, bool &value)
+{
+	if (!*arg) {
+		value = !value;
+		return true;
+	}
+	unsigned long numeric = 0;
+	if (!ParseRate(arg, 0, 1, numeric)) return false;
+	value = numeric != 0;
+	return true;
+}
+
 void __cdecl hkCmdMc(const char *arg)
 {
 	if (arg) {
@@ -88,9 +100,10 @@ void __cdecl hkCmdMc(const char *arg)
 	if (_strnicmp(arg, "fse", 3) == 0 && (arg[3] == '\0' || arg[3] == ' ' || arg[3] == '\t')) {
 		const char *p = arg + 3;
 		while (*p == ' ' || *p == '\t') ++p;
-		if (*p == '0')      g_cfg.exclusiveFullscreen = false;
-		else if (*p == '1') g_cfg.exclusiveFullscreen = true;
-		else                g_cfg.exclusiveFullscreen = !g_cfg.exclusiveFullscreen;
+		if (!ParseToggle(p, g_cfg.exclusiveFullscreen)) {
+			SendSampChatInfo("-> ModernCore /mc fse [0|1]");
+			return;
+		}
 		if (g_cfg.exclusiveFullscreen) g_cfg.borderless = false;
 		SaveConfig();
 		char msg[180]{};
@@ -102,9 +115,10 @@ void __cdecl hkCmdMc(const char *arg)
 	if (_strnicmp(arg, "cam", 3) == 0 && (arg[3] == '\0' || arg[3] == ' ' || arg[3] == '\t')) {
 		const char *p = arg + 3;
 		while (*p == ' ' || *p == '\t') ++p;
-		if (*p == '0')      g_cfg.cameraInterp = false;
-		else if (*p == '1') g_cfg.cameraInterp = true;
-		else                g_cfg.cameraInterp = !g_cfg.cameraInterp;
+		if (!ParseToggle(p, g_cfg.cameraInterp)) {
+			SendSampChatInfo("-> ModernCore /mc cam [0|1]");
+			return;
+		}
 		SaveConfig();
 		char msg[180]{};
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}0ms Camera + Sub-Tick Motion: {A8FFB0}%s {CCCCCC}(/mc cam)", g_cfg.cameraInterp ? "ON" : "OFF");
@@ -260,7 +274,11 @@ void __cdecl hkCmdMc(const char *arg)
 		if (_stricmp(sub, "en") == 0 || _stricmp(sub, "english") == 0) g_cfg.language = 1u;
 		else if (_stricmp(sub, "ru") == 0 || _stricmp(sub, "russian") == 0) g_cfg.language = 0u;
 		else if (_stricmp(sub, "zh") == 0 || _stricmp(sub, "cn") == 0 || _stricmp(sub, "chinese") == 0) g_cfg.language = 2u;
-		else g_cfg.language = static_cast<uint8_t>((g_cfg.language + 1u) % 3u);
+		else if (!*sub) g_cfg.language = static_cast<uint8_t>((g_cfg.language + 1u) % 3u);
+		else {
+			SendSampChatInfo("-> ModernCore /mc lang [ru|en|zh]");
+			return;
+		}
 		g_cfg.english = (g_cfg.language == 1u);
 		SaveConfig();
 		SendSampChatInfo(g_cfg.language == 2u
