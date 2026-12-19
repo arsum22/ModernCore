@@ -5,6 +5,7 @@
 #include "swapchain_transition.h"
 #include "d3d11_state_block.h"
 #include "d3d9_bridge.h"
+#include "../core/amazing_camera_extent.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
@@ -76,7 +77,7 @@ void ProxyD3D11Device9::RestoreDisplayModeIfNeeded()
 	m_displayModeChanged = false;
 }
 
-bool ProxyD3D11Device9::Initialize()
+bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 {
 	ApplyWindowModeForPP(m_pp);
 
@@ -110,8 +111,26 @@ bool ProxyD3D11Device9::Initialize()
 		if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
 			m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom));
 	}
-	if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
+	const AmazingStartupExtent requested{m_pp.BackBufferWidth, m_pp.BackBufferHeight};
+	AmazingStartupExtent fitted{};
+	if (SentinelEnv().hasAmazing && !m_pp.Windowed && m_hwnd && GetClientRect(m_hwnd, &cr) &&
+	    cr.right - cr.left >= 64 && cr.bottom - cr.top >= 64) {
+		fitted = FitAmazingStartupExtent(requested, {static_cast<UINT>(cr.right - cr.left),
+		                                           static_cast<UINT>(cr.bottom - cr.top)});
+	}
+	if (fitted.width) {
+		m_pp.BackBufferWidth = fitted.width;
+		m_pp.BackBufferHeight = fitted.height;
+	}
+	if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight)) {
+		if (fitted.width) UninstallAmazingCameraExtent();
 		return false;
+	}
+	if (fitted.width) {
+		startupParams.BackBufferWidth = fitted.width;
+		startupParams.BackBufferHeight = fitted.height;
+		PlanAmazingCameraExtent(requested, fitted);
+	}
 	m_swapChain9 = new D11SwapChain9(this);
 
 	m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);

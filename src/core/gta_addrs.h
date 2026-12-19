@@ -18,7 +18,14 @@ constexpr uintptr_t kIdleMouseSetPosCall       = 0x0053E9F1u;
 constexpr uintptr_t kIdleConstructRenderCall   = 0x0053E9F9u;
 constexpr uintptr_t kIdleProcessPedsAfterPreRenderCall = 0x0053EA03u;
 constexpr uintptr_t kIdleRenderEffectsCall     = 0x0053EAD3u;
+constexpr uintptr_t kRsGlobalMaximumWidth      = 0x00C17044u;
 constexpr uintptr_t kRsGlobalMaxFps            = 0x00C1704Cu;
+
+// InitializeScene loads RsGlobal and passes the cached dimensions to both RwRasterCreate calls.
+constexpr uintptr_t kSceneCameraExtentLoadRva  = 0x1BD61Au;
+constexpr uintptr_t kSceneColorRasterCallRva   = 0x1BD643u;
+constexpr uintptr_t kSceneDepthRasterCallRva   = 0x1BD651u;
+constexpr uintptr_t kRwRasterCreateRva         = 0x3FB230u;
 
 constexpr uintptr_t kTimerUpdate               = 0x00561B10u;
 constexpr uintptr_t kTimerFrameCounter         = 0x00B7CB4Cu;

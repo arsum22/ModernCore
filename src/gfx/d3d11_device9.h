@@ -28,7 +28,7 @@ public:
 	                  UINT adapter, D3DDEVTYPE devType, DWORD behaviorFlags);
 	~ProxyD3D11Device9();
 
-	bool Initialize();
+	bool Initialize(D3DPRESENT_PARAMETERS &startupParams);
 
 	// The bridge holds the publication lock until the weak reference is pinned.
 	bool TryAddRef()

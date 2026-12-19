@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d9_bridge.h"
+#include "../core/amazing_camera_extent.h"
 #include "d3d11_device9.h"
 #include "font_atlas.h"
 #include "../core/config.h"
@@ -663,7 +664,7 @@ public:
 		RecordLifecycle(LifecycleEvent::CreateDevice, pPP->BackBufferWidth, pPP->BackBufferHeight);
 		InstallDetourBridge(m_real, adapter, devType);
 		auto *dev = new ProxyD3D11Device9(this, targetWnd, *pPP, adapter, devType, behavior);
-		if (!dev->Initialize()) {
+		if (!dev->Initialize(*pPP)) {
 			const bool unsupported = dev->IsUnsupportedHardware();
 			dev->Release();
 			g_mainSlotBusy.store(false, std::memory_order_release);
@@ -1051,6 +1052,7 @@ bool InstallD3D9Bridge()
 
 void ShutdownD3D9Bridge()
 {
+	UninstallAmazingCameraExtent();
 	if (g_ldrNotifyCookie) {
 		if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {
 			if (auto unregFn = reinterpret_cast<LdrUnregisterDllNotificationFn>(GetProcAddress(ntdll, "LdrUnregisterDllNotification")))
