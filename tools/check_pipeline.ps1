@@ -219,16 +219,55 @@ exit /b %ERRORLEVEL%
 
 function Gate-Analyze {
     Step-Banner "[STATIC ANALYSIS] MSVC /analyze AUDIT ACROSS src/"
-    $bat = @"
-if not exist build\analyze_obj mkdir build\analyze_obj
-if not exist build\precompiled_shaders.h (
-    cl /nologo /O2 /MT /EHsc /std:c++20 /utf-8 tools\gen_shaders.cpp /Fo:build\ /Fe:build\gen_shaders.exe d3dcompiler.lib >nul || exit /b 1
-    build\gen_shaders.exe build\precompiled_shaders.h || exit /b 1
-)
-cl /nologo /MP /c /O2 /arch:SSE2 /MT /GR- /EHs-c- /W4 /analyze:only /analyze:external- /external:anglebrackets /external:W0 /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX /DMC_HAS_PRECOMPILED_SHADERS /Isrc /Ibuild /Fo"build\analyze_obj\\" ^
-    src\main.cpp src\core\*.cpp src\input\*.cpp src\sim\*.cpp src\gfx\*.cpp src\retained\*.cpp src\ui\*.cpp > "$AnalyzeLog" 2>&1
-exit /b %ERRORLEVEL%
-"@
+
+    # Derive the translation units from the tree instead of a hand-kept directory list: the old list
+    # (main.cpp + core/input/sim/gfx/retained/ui) had to be edited by hand whenever src\ gained a
+    # subdirectory, and until someone noticed, Gate-Loc counted those files while /analyze skipped them.
+    # Resolve src\ from the tree we are actually sitting in and keep the emitted paths relative, the
+    # same shape the hand-written list used - tests\check_pipeline.ps1 dot-sources this script with a
+    # redirected $RepoRoot, so nothing here may depend on that variable.
+    $srcRoot = (Resolve-Path -LiteralPath "src").Path
+    $srcFiles = @(Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Filter "*.cpp" |
+        Sort-Object FullName |
+        ForEach-Object { "src\" + $_.FullName.Substring($srcRoot.Length + 1) })
+    if ($srcFiles.Count -eq 0) { throw "No C++ sources found under src\; nothing to analyze." }
+
+    $clFlags = (@(
+        '/nologo', '/MP', '/c', '/O2', '/arch:SSE2', '/MT', '/GR-', '/EHs-c-', '/W4',
+        '/analyze:only', '/analyze:external-', '/external:anglebrackets', '/external:W0',
+        '/std:c++20', '/utf-8', '/DNDEBUG', '/DNOMINMAX', '/DMC_HAS_PRECOMPILED_SHADERS',
+        '/Isrc', '/Ibuild', '/Fo"build\analyze_obj\\"'
+    ) -join ' ')
+
+    $batLines = @(
+        'if not exist build\analyze_obj mkdir build\analyze_obj',
+        'if not exist build\precompiled_shaders.h (',
+        '    cl /nologo /O2 /MT /EHsc /std:c++20 /utf-8 tools\gen_shaders.cpp /Fo:build\ /Fe:build\gen_shaders.exe d3dcompiler.lib >nul || exit /b 1',
+        '    build\gen_shaders.exe build\precompiled_shaders.h || exit /b 1',
+        ')'
+    )
+    # cmd caps a command line at 8191 characters, so hand cl the sources in chunks; the first chunk
+    # creates the report, the rest append to it.
+    $chunks = @()
+    $cur = @()
+    $len = 0
+    foreach ($f in $srcFiles) {
+        $quoted = '"' + $f + '"'
+        if ($cur.Count -gt 0 -and ($len + $quoted.Length + 1) -gt 4000) {
+            $chunks += ,$cur
+            $cur = @()
+            $len = 0
+        }
+        $cur += $quoted
+        $len += $quoted.Length + 1
+    }
+    if ($cur.Count -gt 0) { $chunks += ,$cur }
+    for ($i = 0; $i -lt $chunks.Count; ++$i) {
+        $redirect = if ($i -eq 0) { '> ' } else { '>> ' }
+        $batLines += ('cl ' + $clFlags + ' ' + ($chunks[$i] -join ' ') + ' ' + $redirect + '"' + $AnalyzeLog + '" 2>&1 || exit /b 1')
+    }
+    $batLines += 'exit /b 0'
+    $bat = $batLines -join "`r`n"
     if (Test-Path -LiteralPath $AnalyzeLog) { Remove-Item -LiteralPath $AnalyzeLog -Force }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $rc = Run-InVs32 $bat
