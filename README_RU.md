@@ -17,8 +17,10 @@
   <a href="https://github.com/xKumorio"><img src="./.github/community/xKumorio.svg" alt="@xKumorio" width="104" height="94"></a>
   <a href="https://github.com/lamajey"><img src="./.github/community/lamajey.svg" alt="@lamajey" width="104" height="94"></a>
   <a href="https://github.com/arsum22"><img src="./.github/community/arsum22.svg" alt="@arsum22" width="104" height="94"></a>
+  <a href="https://github.com/xxnetme"><img src="./.github/community/xxnetme.svg" alt="@xxnetme" width="104" height="94"></a>
   <a href="https://github.com/ShiroKSH"><img src="./.github/community/ShiroKSH.svg" alt="@ShiroKSH" width="104" height="94"></a>
   <a href="https://github.com/devodrag"><img src="./.github/community/devodrag.svg" alt="@devodrag" width="104" height="94"></a>
+  <a href="https://github.com/mentaletion666"><img src="./.github/community/mentaletion666.svg" alt="@mentaletion666" width="104" height="94"></a>
 </p>
 
 <br>
