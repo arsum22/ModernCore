@@ -13,9 +13,10 @@
 
 namespace {
 std::string_view response;
-std::string logText, chat;
+std::string logText, warnings, chat;
 DWORD g_testStatus = 200, chunk = 5;
 bool readError = false;
+DWORD sendError = 0, receiveError = 0;
 char g_pendingPath[MAX_PATH]{}, currentIni[MAX_PATH]{}, currentLog[MAX_PATH]{};
 std::string multipart;
 int errors = 0;
@@ -49,12 +50,25 @@ BOOL FakeRead(void *, void *out, DWORD size, DWORD *got)
 
 BOOL FakeSend(void *, const wchar_t *, DWORD, void *data, DWORD size, DWORD, DWORD_PTR)
 {
+	if (sendError) { SetLastError(sendError); return FALSE; }
 	if (retryEntered) {
 		if (InterlockedIncrement(&retryPosts) != 1) return FALSE;
 		SetEvent(retryEntered);
 		if (WaitForSingleObject(retryRelease, 10000) != WAIT_OBJECT_0) return FALSE;
 	}
 	multipart.assign(static_cast<const char *>(data), size);
+	return TRUE;
+}
+
+BOOL FakeReceive(HINTERNET, void *)
+{
+	if (receiveError) { SetLastError(receiveError); return FALSE; }
+	return TRUE;
+}
+
+BOOL FakeClose(HINTERNET)
+{
+	SetLastError(ERROR_SUCCESS);
 	return TRUE;
 }
 
@@ -67,8 +81,8 @@ template<typename... T> HINTERNET Open(T...) { return FakeHandle(); }
 #define WinHttpOpenRequest Open
 #define WinHttpSetTimeouts Success
 #define WinHttpSendRequest FakeSend
-#define WinHttpReceiveResponse Success
-#define WinHttpCloseHandle Success
+#define WinHttpReceiveResponse FakeReceive
+#define WinHttpCloseHandle FakeClose
 #define WinHttpQueryHeaders FakeStatus
 #define WinHttpQueryDataAvailable FakeAvailable
 #define WinHttpReadData FakeRead
@@ -96,7 +110,16 @@ void LogInfo(const char *fmt, ...)
 	va_end(args);
 	logText = msg;
 }
-void LogWarn(const char *, ...) {}
+void LogWarn(const char *fmt, ...)
+{
+	char msg[512]{};
+	va_list args;
+	va_start(args, fmt);
+	vsnprintf(msg, sizeof(msg), fmt, args);
+	va_end(args);
+	warnings += msg;
+	warnings += '\n';
+}
 }
 
 namespace {
@@ -104,6 +127,7 @@ void Run(std::string_view reply, int expected, bool silent = true)
 {
 	response = reply;
 	logText.clear();
+	warnings.clear();
 	chat.clear();
 	auto *args = new mc::WorkerArgs();
 	args->silent = silent;
@@ -129,6 +153,16 @@ void Crash(std::string_view reply)
 int main()
 {
 	constexpr auto skipped = R"({"ok": true, "id": 0, "sampled": false})";
+	sendError = ERROR_WINHTTP_CANNOT_CONNECT;
+	Run("", 0, false);
+	Check(warnings.find("WinHttpSendRequest failed (Win32 12029)") != std::string::npos,
+	      "transport send failure lost the stage or error code");
+	sendError = 0;
+	receiveError = ERROR_WINHTTP_TIMEOUT;
+	Run("", 0, false);
+	Check(warnings.find("WinHttpReceiveResponse failed (Win32 12002)") != std::string::npos,
+	      "transport receive failure lost the stage or error code");
+	receiveError = 0;
 	Run(skipped, 0);
 	Check(logText.find("skipped by server") != std::string::npos, "sampling was not explained");
 	Run(skipped, 0, false);
