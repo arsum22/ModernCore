@@ -447,7 +447,7 @@ void D3D11Presenter::Drain()
 
 bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
                                         ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-                                        uint8_t *dst, uint32_t dstPitch)
+                                        uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times)
 {
 	if (!dev || !dctx || !tex || !dst || w == 0 || h == 0)
 		return false;
@@ -461,6 +461,8 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	const auto mip = GetReadbackFootprint(td.Format, w, h);
 	if (!m_rbStaging.Ensure(dev, td.Format, mip)) return false;
 	auto *staging = m_rbStaging.Get();
+	LARGE_INTEGER stamp{};
+	if (times && QueryPerformanceCounter(&stamp)) times->beforeCopy = stamp.QuadPart;
 	if (td.SampleDesc.Count > 1u) {
 		D3D11_TEXTURE2D_DESC rtd{ td.Width, td.Height, 1, 1, td.Format, { 1, 0 }, D3D11_USAGE_DEFAULT, 0, 0, 0 };
 		ID3D11Texture2D *tmp1x = nullptr;
@@ -478,6 +480,8 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	                           !m_deviceRemoved.load(std::memory_order_acquire);
 	D3D11_MAPPED_SUBRESOURCE ms{};
 	HRESULT hr = E_FAIL;
+	// Wall time to mapped pixels includes any replay interleaved while the GPU is busy.
+	if (times && QueryPerformanceCounter(&stamp)) times->mapBegin = stamp.QuadPart;
 	if (canInterleave) {
 		dctx->Flush();
 		LARGE_INTEGER rbT0{}, rbNow{};
@@ -503,6 +507,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	} else {
 		hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
 	}
+	if (times && QueryPerformanceCounter(&stamp)) times->mapEnd = stamp.QuadPart;
 	if (FAILED(hr))
 		return false;
 	const uint32_t copyRow = (std::min)(dstPitch, static_cast<uint32_t>(ms.RowPitch));
@@ -519,7 +524,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 }
 
 bool D3D11Presenter::ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-                                      uint8_t *dst, uint32_t dstPitch, bool preserveReplay, bool resolveMain)
+                                      uint8_t *dst, uint32_t dstPitch, bool preserveReplay, bool resolveMain, ReadbackTimes *times)
 {
 	if (!tex || !dst || w == 0 || h == 0)
 		return false;
@@ -528,12 +533,13 @@ bool D3D11Presenter::ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uin
 		ID3D11Texture2D *tex;
 		uint32_t         subres, w, h, dstPitch;
 		uint8_t         *dst;
+		ReadbackTimes   *times;
 		bool             resolveMain, ok;
-	} ctx{ this, tex, subres, w, h, dstPitch, dst, resolveMain, false };
+	} ctx{ this, tex, subres, w, h, dstPitch, dst, times, resolveMain, false };
 	RunSyncOnRenderThread([](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 		auto *c = static_cast<RbCtx *>(u);
 		ID3D11Texture2D *src = c->resolveMain ? c->self->ResolveMainReadbackTex(c->tex, c->w, c->h) : c->tex;
-		c->ok = c->self->ExecuteReadbackNow(dev, dctx, src, (src != c->tex) ? 0u : c->subres, c->w, c->h, c->dst, c->dstPitch);
+		c->ok = c->self->ExecuteReadbackNow(dev, dctx, src, (src != c->tex) ? 0u : c->subres, c->w, c->h, c->dst, c->dstPitch, c->times);
 	}, &ctx, preserveReplay);
 	return ctx.ok;
 }

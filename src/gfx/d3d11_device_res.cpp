@@ -1030,19 +1030,23 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	const bool curFrameWritten = (surf->m_mainCmdWriteFrame == m_frameId.load(std::memory_order_relaxed));
 	const bool needFlush = !frontBuffer && (isMain || surf->IsGpuWritten() || curFrameWritten) && m_curCmd && m_curCmd->CmdBytes() > 0 && m_curSlot >= 0;
 	const bool canPreserve = !isMain && !m_mainColorDirtyThisFrame && !m_emittedRetainedThisFrame;
+	LARGE_INTEGER start{};
+	ReadbackTimes stamps{};
+	auto *times = dbgAct && GetCurrentThreadId() == m_simThreadId && QueryPerformanceCounter(&start) ? &stamps : nullptr;
 	bool ok = false;
 	if (UsePresentedColor(frontBuffer, isMain, curFrameWritten || m_mainColorDirtyThisFrame || m_emittedRetainedThisFrame,
 	                      m_suppressReplayThisFrame)) {
-		ok = m_presenter.ReadbackFrontBufferToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch);
-	} else if (TryReadbackFromOffscreenIso(surf, w, h, rbPitch, rbDst, ok)) {
+		ok = m_presenter.ReadbackFrontBufferToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, times);
+	} else if (TryReadbackFromOffscreenIso(surf, w, h, rbPitch, rbDst, ok, times)) {
 	} else if (needFlush) {
 		struct SyncRbCtx {
 			D3D11Presenter  *pres;
 			ID3D11Texture2D *tex;
 			uint32_t         subres, w, h, dstPitch;
 			uint8_t         *dst;
+			ReadbackTimes   *times;
 			bool             isMain, ok;
-		} rctx{ &m_presenter, surf->D3DTex(), surf->Subresource(), w, h, rbPitch, rbDst, isMain, false };
+		} rctx{ &m_presenter, surf->D3DTex(), surf->Subresource(), w, h, rbPitch, rbDst, times, isMain, false };
 
 		// Atomic flush + readback under one queue lock (keep skinned/wt handles unique via cmdSeq).
 		SyncHeldDeviceRefs();
@@ -1052,7 +1056,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 			[](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 				auto *c = static_cast<SyncRbCtx *>(u);
 				ID3D11Texture2D *src = c->isMain ? c->pres->ResolveMainReadbackTex(c->tex, c->w, c->h) : c->tex;
-				c->ok = c->pres->ExecuteReadbackNow(dev, dctx, src, (src != c->tex) ? 0u : c->subres, c->w, c->h, c->dst, c->dstPitch);
+				c->ok = c->pres->ExecuteReadbackNow(dev, dctx, src, (src != c->tex) ? 0u : c->subres, c->w, c->h, c->dst, c->dstPitch, c->times);
 			}, &rctx);
 		m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
 		EmitTargets();
@@ -1062,9 +1066,12 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		m_presenter.WaitSyncDone();
 		ok = rctx.ok;
 	} else {
-		ok = m_presenter.ReadbackTexToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, canPreserve, isMain);
+		ok = m_presenter.ReadbackTexToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, canPreserve, isMain, times);
 	}
 
+	LARGE_INTEGER finish{};
+	if (times && QueryPerformanceCounter(&finish))
+		m_dbgReads.Record(CurrentFrameId(), start.QuadPart, finish.QuadPart, stamps);
 	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
 		                 out.CpuBuf().data(), out.CpuPitch(), w, h);

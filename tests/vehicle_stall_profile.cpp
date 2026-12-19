@@ -17,6 +17,35 @@
 #include "core/scene_profile.h"
 #include "core/sim_tick_diagnostics.h"
 #include "core/debug_session_extra.cpp"
+#include "gfx/d3d11_presenter.h"
+#include <memory>
+#include <wrl/client.h>
+
+static bool CheckSurfaceTiming()
+{
+	using Microsoft::WRL::ComPtr;
+	ComPtr<ID3D11Device> dev;
+	ComPtr<ID3D11DeviceContext> ctx;
+	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+	                            D3D11_SDK_VERSION, &dev, nullptr, &ctx))) return false;
+	constexpr UINT side = 512u;
+	std::vector<uint32_t> pixels(side * side, 0xffc45031u);
+	std::vector<uint32_t> result(side * side);
+	const D3D11_SUBRESOURCE_DATA data{pixels.data(), side * 4u, 0};
+	const D3D11_TEXTURE2D_DESC desc{side, side, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0},
+	                               D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+	ComPtr<ID3D11Texture2D> tex;
+	if (FAILED(dev->CreateTexture2D(&desc, &data, &tex))) return false;
+	auto presenter = std::make_unique<mc::gfx::D3D11Presenter>();
+	mc::ReadbackTimes t{};
+	for (int i = 0; i < 2; ++i) {
+		result[0] = 0;
+		if (!presenter->ExecuteReadbackNow(dev.Get(), ctx.Get(), tex.Get(), 0, side, side,
+		                                   reinterpret_cast<uint8_t *>(result.data()), side * 4u, i ? &t : nullptr) ||
+		    result != pixels) return false;
+	}
+	return t.beforeCopy > 0 && t.beforeCopy <= t.mapBegin && t.mapBegin <= t.mapEnd;
+}
 
 int main()
 {
@@ -38,9 +67,14 @@ int main()
 	frame.paceMs = 4.33f;
 	frame.workMs = 381.57f;
 	frame.sceneMs = 378.87f;
+	FrameReadbacks reads{};
+	reads.Record(frame.frameId, 10, 110, {30, 35, 95});
+	reads.Record(frame.frameId, 120, 180, {130, 140, 160});
+	frame.readbacks = reads.Sample(frame.frameId, 0.1);
 	DebugSessionRecordSimCpu(frame);
 	frame.frameId += 2;
 	frame.frameSeq += 2;
+	frame.readbacks = reads.Sample(frame.frameId, 0.1);
 	DebugSessionRecordSimCpu(frame);
 	g_debugSessionActive.store(false);
 	std::string out;
@@ -52,6 +86,16 @@ int main()
 	}
 	if (out.find("seq=43001 mode=18 vehicleStepCm=800.9 prevCm=127.2 prevTickMs=10.00") == std::string::npos ||
 	    out.find("seq=43003 mode=18 vehicleStepCm=800.9 prevCm=-1.0") == std::string::npos) return 3;
+	if (out.find("rbCount=0 rbMs=0.00 rbBeforeCopyMs=0.00 rbMapMs=0.00") == std::string::npos) {
+		puts("FAIL: scene samples cannot distinguish render queue delays from surface Map waits");
+		return 4;
+	}
+	if (out.find("rbCount=2 rbMs=16.00 rbBeforeCopyMs=3.00 rbMapMs=8.00 rbWorstMs=10.00") == std::string::npos)
+		return 11;
+	reads.Record(frame.frameId, 10, 30, {});
+	const auto failed = reads.Sample(frame.frameId, 0.1);
+	if (failed.count != 1 || failed.totalMs != 2.f || failed.beforeCopyMs || failed.mapMs) return 12;
+	if (!CheckSurfaceTiming()) return 13;
 	const std::vector<ProfSample> samples{
 		{199, {1, 2, 3}, 3}, {200, {4, 5, 6}, 3}, {231, {4, 5}, 2},
 		{300, {4, 5, 7}, 3}, {399, {4, 5, 6}, 3}, {400, {4, 5, 7}, 3},

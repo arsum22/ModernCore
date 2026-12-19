@@ -9,6 +9,7 @@
 #include "texture_device_loss.h"
 #include "slot_events.h"
 #include "readback_staging.h"
+#include "../core/readback_profile.h"
 #include "window_focus_policy.h"
 
 #include <atomic>
@@ -89,9 +90,10 @@ public:
 	bool            IsAppActive() const { return m_focusState.IsAppActive(); }
 	bool            HasTearingSwapChain() const { return m_swapChainHasTearing; }
 	bool            ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-	                                 uint8_t *dst, uint32_t dstPitch, bool preserveReplay = false, bool resolveMain = false);
+	                                 uint8_t *dst, uint32_t dstPitch, bool preserveReplay = false, bool resolveMain = false,
+	                                 ReadbackTimes *times = nullptr);
 	bool            ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uint32_t subres, uint32_t w, uint32_t h,
-	                                         uint8_t *dst, uint32_t dstPitch);
+	                                         uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times = nullptr);
 	ID3D11Texture2D *ResolveMainReadbackTex(ID3D11Texture2D *fallbackTex, uint32_t w, uint32_t h) const;
 	bool            EnqueueStaticTexUpload(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
 	                                       uint32_t x, uint32_t y, uint32_t w, uint32_t h,
@@ -101,7 +103,7 @@ public:
 	                                                const uint8_t *src, int srcPitch);
 	bool            ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
 	                                   ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-	                                   uint8_t *dst, uint32_t dstPitch);
+	                                   uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times = nullptr);
 	bool            CheckHeartbeatStalled() const;
 	void            ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv,
 	                                        SyncTaskFn afterFn = nullptr, void *afterUser = nullptr);

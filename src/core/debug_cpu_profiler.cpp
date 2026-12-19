@@ -350,9 +350,11 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 		const auto &t = ticks[i];
 		const auto scene = ProfileScene(g_samples, t.sceneBeginQpc, t.sceneEndQpc);
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  f=%llu seq=%u mode=%d vehicleStepCm=%.1f prevCm=%.1f prevTickMs=%.2f cutVeh=%d cutCam=%d sceneSamples=%u sameStack=%u",
+		            "  f=%llu seq=%u mode=%d vehicleStepCm=%.1f prevCm=%.1f prevTickMs=%.2f cutVeh=%d cutCam=%d "
+		            "rbCount=%u rbMs=%.2f rbBeforeCopyMs=%.2f rbMapMs=%.2f rbWorstMs=%.2f sceneSamples=%u sameStack=%u",
 		            static_cast<unsigned long long>(t.frameId), t.frameSeq, t.cameraMode, t.vehicleStepCm,
-		            t.prevStepCm, t.prevTickMs, t.vehicleCut, t.cameraCut, scene.total, scene.matching);
+		            t.prevStepCm, t.prevTickMs, t.vehicleCut, t.cameraCut, t.readbacks.count, t.readbacks.totalMs,
+		            t.readbacks.beforeCopyMs, t.readbacks.mapMs, t.readbacks.worstMs, scene.total, scene.matching);
 		out += line;
 		if (scene.stack) {
 			for (uint8_t j = 0; j < scene.stack->depth; ++j) {

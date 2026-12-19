@@ -171,6 +171,7 @@ public:
 
 	// Internal resource hooks (called by D11* wrappers)
 	uint64_t CurrentFrameId() const { return m_frameId.load(std::memory_order_relaxed); }
+	ReadbackProfile DebugReadbacks(uint64_t id, double msPerTick) const { return m_dbgReads.Sample(id, msPerTick); }
 	uint32_t CurrentFrameSeq() const { return m_curCmd ? m_curCmd->FrameSeq() : 0u; }
 	void DeferRelease(IUnknown *obj);
 	void DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes);
@@ -504,7 +505,8 @@ private:
 	void AbortOffscreenIsoToMain();
 	void CheckOffscreenDrawHazard(bool usesVb, bool usesIb);
 	bool CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 *dst, FrameCmdBuffer *&outCmd);
-	bool TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t w, uint32_t h, uint32_t rbPitch, uint8_t *rbDst, bool &outOk);
+	bool TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t w, uint32_t h, uint32_t rbPitch, uint8_t *rbDst,
+	                                 bool &outOk, ReadbackTimes *times);
 	FrameDrawStats            m_curStats{};
 	FrameDrawStats            m_lastStats{};
 
@@ -627,6 +629,7 @@ private:
 	UINT                      m_blitTmpW   = 0;
 	UINT                      m_blitTmpH   = 0;
 	DXGI_FORMAT               m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
+	FrameReadbacks            m_dbgReads{}; // [SimThread] Surface readbacks during a debug session.
 	int64_t                   m_dbgBeginSceneQpc  = 0;
 	int64_t                   m_dbgEndSceneQpc    = 0;
 	int64_t                   m_dbgPrevPresEndQpc = 0;

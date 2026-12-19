@@ -162,7 +162,7 @@ bool ProxyD3D11Device9::CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 
 }
 
 bool ProxyD3D11Device9::TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t w, uint32_t h,
-                                                    uint32_t rbPitch, uint8_t *rbDst, bool &outOk)
+                                                    uint32_t rbPitch, uint8_t *rbDst, bool &outOk, ReadbackTimes *times)
 {
 	const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
 	if (!surf || surf == m_mainColor || surf->m_offCmdWriteFrame != fid)
@@ -174,13 +174,14 @@ bool ProxyD3D11Device9::TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t 
 		ID3D11Texture2D *tex;
 		uint32_t         subres, w, h, dstPitch;
 		uint8_t         *dst;
+		ReadbackTimes   *times;
 		bool             ok;
-	} rctx{ &m_presenter, surf->D3DTex(), surf->Subresource(), w, h, rbPitch, rbDst, false };
+	} rctx{ &m_presenter, surf->D3DTex(), surf->Subresource(), w, h, rbPitch, rbDst, times, false };
 	m_presenter.ExecuteOffscreenCmdSync(
 		m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr,
 		[](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 			auto *c = static_cast<OffRbCtx *>(u);
-			c->ok = c->pres->ExecuteReadbackNow(dev, dctx, c->tex, c->subres, c->w, c->h, c->dst, c->dstPitch);
+			c->ok = c->pres->ExecuteReadbackNow(dev, dctx, c->tex, c->subres, c->w, c->h, c->dst, c->dstPitch, c->times);
 		}, &rctx);
 	m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
 	m_offscreenDirty = false;
@@ -509,7 +510,7 @@ ID3D11Texture2D *D3D11Presenter::ResolveMainReadbackTex(ID3D11Texture2D *fallbac
 }
 
 bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uint32_t subres, uint32_t w, uint32_t h,
-                                              uint8_t *dst, uint32_t dstPitch)
+                                              uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times)
 {
 	if (!mainColorTex || !dst || w == 0 || h == 0) return false;
 	struct FbCtx {
@@ -517,8 +518,9 @@ bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uin
 		ID3D11Texture2D *mainTex;
 		uint32_t         subres, w, h, dstPitch;
 		uint8_t         *dst;
+		ReadbackTimes   *times;
 		bool             ok;
-	} ctx{ this, mainColorTex, subres, w, h, dstPitch, dst, false };
+	} ctx{ this, mainColorTex, subres, w, h, dstPitch, dst, times, false };
 
 	RunSyncOnRenderThread([](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 		auto *c = static_cast<FbCtx *>(u);
@@ -539,7 +541,7 @@ bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uin
 			srcTex = self->ResolveMainReadbackTex(c->mainTex, c->w, c->h);
 			if (srcTex != c->mainTex) srcSub = 0u;
 		}
-		c->ok = self->ExecuteReadbackNow(dev, dctx, srcTex, srcSub, c->w, c->h, c->dst, c->dstPitch);
+		c->ok = self->ExecuteReadbackNow(dev, dctx, srcTex, srcSub, c->w, c->h, c->dst, c->dstPitch, c->times);
 	}, &ctx, true);
 	return ctx.ok;
 }

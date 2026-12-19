@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "readback_profile.h"
+
 #include <atomic>
 #include <stdint.h>
 #include <string>
@@ -102,6 +104,7 @@ void DebugSessionRecordWeaponScroll(uint8_t evKind, int8_t prevSlot, int8_t newS
                                     bool padDisabled, bool wheelUp, bool wheelDn, bool cycL, bool cycR);
 
 struct DebugSimCpuSample {
+	ReadbackProfile readbacks{};
 	int64_t  sceneBeginQpc = 0, sceneEndQpc = 0;
 	uint32_t frameSeq = 0;
 	int      cameraMode = -1;

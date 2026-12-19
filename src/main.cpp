@@ -162,6 +162,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 					                              tick.readbacks, tick.fonts, loop.FullTickTargetHz(), paceMs);
 				const auto &motion = mc::retained::MotionTracker::Instance();
 				cs.frameSeq = g_activeDev->CurrentFrameSeq();
+				cs.readbacks = g_activeDev->DebugReadbacks(frameId, inv);
 				if (has3DView) {
 					cs.cameraMode = cam.LastMode();
 					cs.vehicleStepCm = motion.LocalVehicleStepCm(frameId);
