@@ -176,13 +176,22 @@ exit /b %ERRORLEVEL%
             throw "Missing or invalid benchmark metric '$k'. Baseline left unchanged."
         }
     }
-    if ($SaveBaseline -or -not (Test-Path $BaselinePath)) {
+    if ($SaveBaseline) {
         $cur | ConvertTo-Json -Depth 4 | Set-Content -Path $BaselinePath -Encoding UTF8
         Write-Host "  [BASELINE] Saved local FPS baseline -> build\bench_baseline.json" -ForegroundColor Yellow
         return
     }
+    if (-not (Test-Path -LiteralPath $BaselinePath)) {
+        # Never invent a baseline in compare mode: a fresh tree (clean clone, CI, build\ wiped) would
+        # silently adopt today's numbers - including any regression - as the reference and still pass.
+        throw "No benchmark baseline at build\bench_baseline.json. Run 'check.bat save-baseline' once on this machine first; compare mode does not create the baseline itself."
+    }
 
-    $base = Get-Content -Path $BaselinePath -Raw | ConvertFrom-Json
+    try {
+        $base = Get-Content -LiteralPath $BaselinePath -Raw | ConvertFrom-Json
+    } catch {
+        throw "Benchmark baseline build\bench_baseline.json is unreadable ($($_.Exception.Message)). Re-run 'check.bat save-baseline'."
+    }
     foreach ($k in ($fpsKeys + $msKeys)) {
         $value = [double]$base.$k
         if ($value -le 0 -or [double]::IsNaN($value) -or [double]::IsInfinity($value)) {
