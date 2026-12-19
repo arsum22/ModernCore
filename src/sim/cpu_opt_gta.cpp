@@ -46,7 +46,6 @@ constexpr uintptr_t kOcclusionProcess    = 0x7201C0u;
 constexpr uintptr_t kIsEntityOccluded    = 0x71FAE0u;
 constexpr uintptr_t kNumActiveOccluders  = 0xC73CC0u;
 constexpr uintptr_t kUpdateAtomicDnCols  = 0x5D6850u;
-constexpr uintptr_t kExtraVertColOffAddr = 0x8D12BCu;
 constexpr uintptr_t kRpGeometryLockAddr  = 0x74C7D0u;
 constexpr uintptr_t kRpGeometryUnlockAddr = 0x74C800u;
 
@@ -187,13 +186,10 @@ bool IsVanillaBuildingDnPipe(const rw::RxPipeline *pipe)
 	return rcb == gta::kBuildingDnRenderCB && isGtaCb(icb) && isGtaCb(ricb) && isGtaCb(lcb);
 }
 
-void __cdecl HkUpdateAtomicVertCols(rw::RpAtomic *atomic, float dnBalance)
+void UpdateAtomicVertCols(rw::RpAtomic *atomic, rw::CDNGeomExtension *ext, float dnBalance,
+                          RpGeomLockFn lock, RpGeomUnlockFn unlock)
 {
-	if (!atomic || !atomic->geometry) return;
 	rw::RpGeometry *geom = atomic->geometry;
-	const int32_t extOff = *reinterpret_cast<const int32_t *>(kExtraVertColOffAddr);
-	if (extOff <= 0) return;
-	auto *ext = reinterpret_cast<rw::CDNGeomExtension *>(reinterpret_cast<uint8_t *>(geom) + extOff);
 	ext->currentDNValue = dnBalance;
 
 	const auto *nightCols = reinterpret_cast<const uint8_t *>(ext->nightColTable);
@@ -202,9 +198,11 @@ void __cdecl HkUpdateAtomicVertCols(rw::RpAtomic *atomic, float dnBalance)
 	const int32_t nVerts  = geom->numVertices;
 	if (!nightCols || !dayCols || !dstCols || nVerts <= 0) return;
 
-	// Skip CPU lerp ONLY for atomics that will actually be captured by Retained GPU (vanilla BuildingDN pipeline,
-	// non-native prelit geometry, <=65535 verts, no MatFX); custom pipelines (SkyGFX, Arizona VC) get live preLitLum.
-	if (g_dnVertColRetained && g_cfg.retainedStatic && SentinelLevel() >= DegradeLevel::kL3CoupledRetained &&
+	// The render callback can reject a retained draw after this update. Keep preLitLum valid
+	// even when no native instance exists yet and there is no buffer to reinstance.
+	bool needLock = true;
+	if (!geom->repEntry && !atomic->repEntry && !g_dnVertColExtMod &&
+	    g_dnVertColRetained && g_cfg.retainedStatic && SentinelLevel() >= DegradeLevel::kL3CoupledRetained &&
 	    mc::retained::IsBuildingDnRetainedActive() && IsVanillaBuildingDnPipe(atomic->pipeline) &&
 	    (geom->flags & 0x03000000u) == 0u && (geom->flags & rw::kRpGeomPrelit) != 0u && nVerts <= 65535 &&
 	    geom->mesh && geom->mesh->numMeshes > 0 && (geom->mesh->flags & rw::kRpMeshHeaderLinelist) == 0u) {
@@ -218,16 +216,24 @@ void __cdecl HkUpdateAtomicVertCols(rw::RpAtomic *atomic, float dnBalance)
 			memcpy(&passMask, &mat->surfaceProps.specular, sizeof(passMask));
 			if ((passMask & 0x1u) != 0u) { hasMatFx = true; break; }
 		}
-		if (!hasMatFx) return;
+		needLock = hasMatFx;
 	}
 
-	reinterpret_cast<RpGeomLockFn>(kRpGeometryLockAddr)(geom, 8);
+	if (needLock) lock(geom, rw::kPrelightLock);
+	else geom->lockedSinceLastInst |= rw::kPrelightLock;
 
 	float t = dnBalance;
 	if (t < 0.0f) t = 0.0f;
 	else if (t > 1.0f) t = 1.0f;
 	const uint16_t wNight = static_cast<uint16_t>(t * 256.0f + 0.5f);
 	const uint16_t wDay   = static_cast<uint16_t>(256u - wNight);
+
+	if (!wNight || !wDay) {
+		const auto *src = wNight ? nightCols : dayCols;
+		if (src != dstCols) memcpy(dstCols, src, static_cast<size_t>(nVerts) * sizeof(rw::RwRGBA));
+		if (needLock) unlock(geom);
+		return;
+	}
 
 	struct DnBlendCtx {
 		const uint8_t *nightCols;
@@ -262,7 +268,17 @@ void __cdecl HkUpdateAtomicVertCols(rw::RpAtomic *atomic, float dnBalance)
 		}
 	}, &bctx);
 
-	reinterpret_cast<RpGeomUnlockFn>(kRpGeometryUnlockAddr)(geom);
+	if (needLock) unlock(geom);
+}
+
+void __cdecl HkUpdateAtomicVertCols(rw::RpAtomic *atomic, float dnBalance)
+{
+	if (!atomic || !atomic->geometry) return;
+	const int32_t extOff = *reinterpret_cast<const int32_t *>(gta::kExtraVertColPluginOff);
+	if (extOff <= 0) return;
+	auto *ext = reinterpret_cast<rw::CDNGeomExtension *>(reinterpret_cast<uint8_t *>(atomic->geometry) + extOff);
+	UpdateAtomicVertCols(atomic, ext, dnBalance, reinterpret_cast<RpGeomLockFn>(kRpGeometryLockAddr),
+	                     reinterpret_cast<RpGeomUnlockFn>(kRpGeometryUnlockAddr));
 }
 
 } // namespace
@@ -368,7 +384,7 @@ bool InstallBuildingDnVertColOpt(bool retainedGpuActive)
 
 	memcpy(g_dnHookJmp, jmp, 5);
 	g_dnVertColInstalled = true;
-	LogInfo("BuildingDnVertColOpt: 0x5D6850 hooked (Retained GPU zero-lock skip + SSE2 fallback)");
+	LogInfo("BuildingDnVertColOpt: 0x5D6850 hooked (synchronized native and retained colors)");
 	return true;
 }
 

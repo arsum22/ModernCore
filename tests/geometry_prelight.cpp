@@ -6,6 +6,7 @@
 #include "gfx/d3d11_device9.h"
 
 #include <cassert>
+#include <cstdio>
 
 namespace mc::gfx {
 class MeshRecorder {
@@ -96,6 +97,22 @@ int main()
 		check(false, false, 16);
 		geom.lockedSinceLastInst = 0;
 	}
+
+	// A native instance can still need the prelight update after a retained upload.
+	// Reusing immutable day/night buffers must not consume that update.
+	check(true, true, 224);
+	const auto before = dev.uploads;
+	geom.lockedSinceLastInst = rw::kPrelightLock;
+	if (!cache.PeekCached(&geom, dev.frame, true)) {
+		printf("FAIL pending native prelight forces a retained cache miss\n");
+		return 1;
+	}
+	check(true, true, 224);
+	assert(dev.uploads == before && geom.lockedSinceLastInst == rw::kPrelightLock);
+	geom.lockedSinceLastInst |= 2;
+	assert(!cache.PeekCached(&geom, dev.frame, true));
+	geom.lockedSinceLastInst = 0;
+	check(false, false, 16);
 
 	// A zeroed night table still selects the day table. A late mod must switch to live colors
 	// even if those initially match the day table and the mesh serial never changes.

@@ -25,7 +25,10 @@ PrelightMode GetPrelightMode(const rw::RpGeometry *geom, bool allowDayNight)
 
 bool CanReuse(const CachedGeometry &cg, const rw::RpGeometry *geom, uint64_t curFid, PrelightMode mode)
 {
-	return !cg.isDynamicBypass && cg.meshSerial == geom->mesh->serialNum &&
+	// The native dirty bit covers preLitLum. A two-table upload does not sample it.
+	const auto dirty = geom->lockedSinceLastInst;
+	return (!dirty || (dirty == rw::kPrelightLock && cg.hasDayNight)) &&
+	       !cg.isDynamicBypass && cg.meshSerial == geom->mesh->serialNum &&
 	       cg.prelightMode == mode && (mode != PrelightMode::Live || curFid < cg.lastPrelitCheckFid + 4u);
 }
 
@@ -382,7 +385,7 @@ void GeometryCache::Evict(const rw::RpGeometry *geom)
 
 const CachedGeometry *GeometryCache::PeekCached(const rw::RpGeometry *geom, uint64_t curFid, bool allowDayNight)
 {
-	if (!geom || !geom->mesh || geom->lockedSinceLastInst != 0) return nullptr;
+	if (!geom || !geom->mesh) return nullptr;
 	Slot *const s = FindSlot(geom);
 	if (!s) return nullptr;
 	CachedGeometry &cg = m_entries[s->entryIdx];
@@ -417,7 +420,7 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 				return nullptr;
 			cg.isDynamicBypass = false;
 			cg.relockStreak    = 0u;
-		} else if (geom->lockedSinceLastInst == 0 && CanReuse(cg, geom, curFid, mode)) {
+		} else if (CanReuse(cg, geom, curFid, mode)) {
 			cg.lastUsedFid = curFid;
 			return &cg;
 		}
@@ -469,7 +472,7 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 		const bool sameMode = cg.prelightMode == mode;
 		if (sameMode && sameTopo) {
 			// GPU shader interpolates dayCols/nightCols directly: ignore redundant CPU prelight-only locks!
-			if (cg.hasDayNight && lockBits != 0u && (lockBits & ~0x08u) == 0u) {
+			if (cg.hasDayNight && lockBits == rw::kPrelightLock) {
 				cg.meshSerial  = mh->serialNum;
 				cg.lastUsedFid = curFid;
 				return &cg;

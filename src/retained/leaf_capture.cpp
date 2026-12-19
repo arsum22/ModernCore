@@ -505,7 +505,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		g_pendingHasLit = true;
 		g_pendingLights = curLights;
 	}
-	const_cast<rw::RpGeometry *>(geom)->lockedSinceLastInst = 0;
+	FinishRigidCapture(*atomic, isDnPipe);
 	if (isCarPipe && IsSubTickInterpActive()) {
 		const float vehPos[3] = { ltm->pos.x, ltm->pos.y, ltm->pos.z };
 		World2DAnchorCollector::Instance().RecordVehicleAnchor(vehPos, 1.0f, motionId);

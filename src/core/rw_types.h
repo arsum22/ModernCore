@@ -320,6 +320,7 @@ constexpr uint32_t kIm3DVertexUv           = 0x00000001u;
 constexpr uint32_t kIm3DAllOpaque          = 0x00000002u;
 constexpr uint32_t kIm3DVertexXyz          = 0x00000008u;
 
+constexpr uint16_t kPrelightLock        = 0x0008u;
 constexpr uint32_t kRpGeomTristrip       = 0x00000001u;
 constexpr uint32_t kRpGeomTextured       = 0x00000004u;
 constexpr uint32_t kRpGeomPrelit         = 0x00000008u;

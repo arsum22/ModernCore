@@ -9,7 +9,7 @@ bool InstallStaticShadowCache();
 // Disables GTA:SA 2004 PS2 CPU software occlusion (0x7201C0) + early-outs CEntity::IsEntityOccluded (0x71FAE0).
 bool InstallOcclusionOff();
 
-// Skips redundant CPU day/night vertex color blending (0x5D6850) for Retained GPU buildings & SSE2-accelerates MatFX fallback.
+// Synchronizes day/night colors for retained and native building draws (0x5D6850).
 bool InstallBuildingDnVertColOpt(bool retainedGpuActive = true);
 // True when an external lighting/color mod patched 0x5D6850 (UpdateAtomicVertCols).
 bool IsBuildingDnExternalMod();

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../core/sentinel.h"
+#include "../core/rw_types.h"
 
 namespace mc::retained {
 
@@ -27,6 +28,14 @@ inline bool ShouldInstallIm3DHooks(bool isGta10Us, DegradeLevel level)
 inline bool ShouldCaptureBuildingStatic(bool retainedStatic, DegradeLevel level)
 {
 	return retainedStatic && level >= DegradeLevel::kL3CoupledRetained;
+}
+
+inline void FinishRigidCapture(const rw::RpAtomic &atomic, bool isDn)
+{
+	// The retained upload never updates RenderWare's own vertex buffer.
+	auto &geom = *atomic.geometry;
+	const bool native = isDn && (geom.repEntry || atomic.repEntry);
+	geom.lockedSinceLastInst = native ? (geom.lockedSinceLastInst & rw::kPrelightLock) : 0u;
 }
 
 inline bool ShouldCaptureDynamicRigid(bool retainedStatic, bool retainedDynamic, DegradeLevel level)
