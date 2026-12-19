@@ -109,6 +109,6 @@ int main()
 	source->Release();
 	ctx->Release();
 	warp->Release();
-	printf("texture_update failures=%d\n", failures);
+	printf("texture_mip_copy failures=%d\n", failures);
 	return failures != 0;
 }

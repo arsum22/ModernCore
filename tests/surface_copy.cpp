@@ -45,6 +45,6 @@ int main()
 		++failures;
 	}
 	dev->Release();
-	printf("surface_update failures=%d\n",failures);
+	printf("surface_copy failures=%d\n",failures);
 	return failures != 0;
 }
