@@ -7,6 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
+#include <type_traits>
 
 namespace mc {
 
@@ -72,7 +75,7 @@ struct SimTraceRow {
 struct RndTraceRow {
 	uint64_t fId = 0;
 	int16_t  mode = 0;
-	bool     isNew = false, snapped = false, useSub = false;
+	bool     isNew = false, sampleGap = false, snapped = false, useSub = false;
 	float    alpha = 0.0f, uCam = 0.0f, outY = 0.0f, outP = 0.0f, simY = 0.0f, simP = 0.0f;
 	float    dYaw = 0.0f, dPit = 0.0f, dPosCm = 0.0f, dTgtCm = 0.0f, dLocCm = 0.0f;
 	float    liveY = 0.0f, liveP = 0.0f, nmY = 0.0f, nmP = 0.0f, orbP = 0.0f, projSc = 1.0f;
@@ -165,6 +168,12 @@ struct CamStats {
 	// Render-side aggregates (written only by RenderThread under g_camLock)
 	uint64_t rndFrames      = 0;
 	uint64_t handoffCnt     = 0;
+	uint64_t sampleGaps     = 0;
+	uint64_t maxGapFrom     = 0;
+	uint64_t maxGapTo       = 0;
+	float    maxGapPosCm    = 0.0f;
+	float    maxGapYawDeg   = 0.0f;
+	float    maxGapPitDeg   = 0.0f;
 	uint64_t alphaBackwards = 0;
 	uint64_t alphaZero      = 0;
 	uint64_t alphaExtrap    = 0;
@@ -242,6 +251,18 @@ struct CamStats {
 
 SRWLOCK  g_camLock = SRWLOCK_INIT;
 CamStats g_cs{};
+static_assert(std::is_trivially_destructible_v<CamStats>);
+
+std::unique_ptr<CamStats> SnapshotCamStats()
+{
+	auto snapshot = std::unique_ptr<CamStats>(new (std::nothrow) CamStats);
+	if (snapshot) {
+		AcquireSRWLockShared(&g_camLock);
+		*snapshot = g_cs;
+		ReleaseSRWLockShared(&g_camLock);
+	}
+	return snapshot;
+}
 
 bool IsAimMode(int16_t m)
 {
@@ -253,7 +274,7 @@ bool IsAimMode(int16_t m)
 void DebugSessionCamReset()
 {
 	AcquireSRWLockExclusive(&g_camLock);
-	g_cs = CamStats{};
+	new (&g_cs) CamStats{};
 	ReleaseSRWLockExclusive(&g_camLock);
 }
 
@@ -438,21 +459,37 @@ void DebugSessionRecordCamRender(const DebugCamRenderSample &r)
 	}
 
 	float dYawDeg = 0.0f, dPitDeg = 0.0f, dPosCm = 0.0f, dTgtCm = 0.0f, dLocCm = 0.0f;
-	bool isNewSim = false;
+	float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+	const bool isNewSim = c.hasPrevRnd && r.frameId != c.prevRndFId;
+	const bool sampleGap = isNewSim && (r.frameId < c.prevRndFId || r.frameId - c.prevRndFId > 1u);
 	if (c.hasPrevRnd) {
-		isNewSim = (r.frameId != c.prevRndFId);
+		dYawDeg = WrapPiLocal(r.outYaw - c.prevRndYaw) * kRadToDeg;
+		dPitDeg = (r.outPitch - c.prevRndPit) * kRadToDeg;
+		dx = r.outPos[0] - c.prevRndPos[0];
+		dy = r.outPos[1] - c.prevRndPos[1];
+		dz = r.outPos[2] - c.prevRndPos[2];
+		dPosCm  = sqrtf(dx * dx + dy * dy + dz * dz) * 100.0f;
+	}
+	if (sampleGap) {
+		// An unobserved interval cannot establish continuity at a single handoff.
+		if (++c.sampleGaps == 1 || dPosCm > c.maxGapPosCm) {
+			c.maxGapFrom = c.prevRndFId;
+			c.maxGapTo = r.frameId;
+			c.maxGapPosCm = dPosCm;
+			c.maxGapYawDeg = dYawDeg;
+			c.maxGapPitDeg = dPitDeg;
+		}
+		c.hasPrevDPos = false;
+		c.prevDPitSign = c.prevDYawSign = 0.0f;
+		c.posIdleFrames = c.pitIdleFrames = c.yawIdleFrames = 0u;
+	}
+	if (c.hasPrevRnd && !sampleGap) {
 		if (!isNewSim && r.alpha < c.prevRndAlpha - 0.001f)
 			++c.alphaBackwards;
 		if (!c.prevRndUseSub && r.useSub) ++c.subEnterCnt;
 		const bool isSubExit = (c.prevRndUseSub && !r.useSub);
 		if (isSubExit) ++c.subExitCnt;
 
-		dYawDeg = WrapPiLocal(r.outYaw - c.prevRndYaw) * kRadToDeg;
-		dPitDeg = (r.outPitch - c.prevRndPit) * kRadToDeg;
-		const float dx = r.outPos[0] - c.prevRndPos[0];
-		const float dy = r.outPos[1] - c.prevRndPos[1];
-		const float dz = r.outPos[2] - c.prevRndPos[2];
-		dPosCm  = sqrtf(dx * dx + dy * dy + dz * dz) * 100.0f;
 		if (r.hasTarget && c.prevRndHasTgt) {
 			const float tx = r.tgtPos[0] - c.prevRndTgt[0], ty = r.tgtPos[1] - c.prevRndTgt[1], tz = r.tgtPos[2] - c.prevRndTgt[2];
 			const float lx = r.locOut[0] - c.prevRndLoc[0], ly = r.locOut[1] - c.prevRndLoc[1], lz = r.locOut[2] - c.prevRndLoc[2];
@@ -582,6 +619,7 @@ void DebugSessionRecordCamRender(const DebugCamRenderSample &r)
 
 	RndTraceRow rr{};
 	rr.fId = r.frameId; rr.mode = r.mode; rr.isNew = isNewSim; rr.snapped = r.snapped; rr.useSub = r.useSub;
+	rr.sampleGap = sampleGap;
 	rr.alpha = r.alpha; rr.uCam = r.uCam; rr.outY = r.outYaw * kRadToDeg; rr.outP = r.outPitch * kRadToDeg;
 	rr.simY = r.simYaw * kRadToDeg; rr.simP = r.simPitch * kRadToDeg;
 	rr.dYaw = dYawDeg; rr.dPit = dPitDeg; rr.dPosCm = dPosCm; rr.dTgtCm = dTgtCm; rr.dLocCm = dLocCm;
@@ -619,10 +657,9 @@ void DebugSessionRecordCamRender(const DebugCamRenderSample &r)
 
 void DebugSessionCamAppendFlags(std::string &out, int &flags)
 {
-	CamStats c{};
-	AcquireSRWLockShared(&g_camLock);
-	c = g_cs;
-	ReleaseSRWLockShared(&g_camLock);
+	const auto snapshot = SnapshotCamStats();
+	if (!snapshot) return;
+	const auto &c = *snapshot;
 	if (c.simTicks == 0 && c.rndFrames == 0)
 		return;
 
@@ -672,10 +709,12 @@ void DebugSessionCamAppendFlags(std::string &out, int &flags)
 
 void DebugSessionCamAppendReport(std::string &out)
 {
-	CamStats c{};
-	AcquireSRWLockShared(&g_camLock);
-	c = g_cs;
-	ReleaseSRWLockShared(&g_camLock);
+	const auto snapshot = SnapshotCamStats();
+	if (!snapshot) {
+		out += "[7c. CAMERA & AIM/BULLET FORENSICS]\n  Camera statistics unavailable (insufficient memory).\n\n";
+		return;
+	}
+	auto &c = *snapshot;
 	if (c.simTicks == 0 && c.rndFrames == 0)
 		return;
 
@@ -745,6 +784,13 @@ void DebugSessionCamAppendReport(std::string &out)
 	            static_cast<unsigned long long>(c.hoGt050), static_cast<unsigned long long>(c.hoGt100),
 	            c.repMaxYawDeg, c.repMaxPitDeg, c.repMaxPosCm);
 	out += line;
+	if (c.sampleGaps) {
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "  Sample gaps: count=%llu | largest displacement f=%llu->%llu dPos=%.1fcm dYaw=%+.2fdeg dPit=%+.2fdeg\n",
+		            static_cast<unsigned long long>(c.sampleGaps), static_cast<unsigned long long>(c.maxGapFrom),
+		            static_cast<unsigned long long>(c.maxGapTo), c.maxGapPosCm, c.maxGapYawDeg, c.maxGapPitDeg);
+		out += line;
+	}
 	_snprintf_s(line, sizeof(line), _TRUNCATE,
 	            "  Orbit/Sub: subMaxPos=%.1fcm subExitMax=(%.2fdeg,%.2fdeg,%.1fcm) | maxTgtStep=%.1fcm maxLocStep=%.1fcm maxOrbP=%.2fdeg maxProjDelta=%.4f\n",
 	            c.subMaxPosCm, c.subExitMaxYaw, c.subExitMaxPit, c.subExitMaxPos,
@@ -823,7 +869,7 @@ void DebugSessionCamAppendReport(std::string &out)
 			const auto &r = c.worstRnd[i];
 			_snprintf_s(line, sizeof(line), _TRUNCATE,
 			            "      f=%llu %s a=%.3f uC=%.2f | out=(%.2f,%.2f) sim=(%.2f,%.2f) | l=(%d,%d) lA=(%+.2f,%+.2f) orb=%+.2f | d=(%+.2f,%+.2f,%.1fcm T=%.1f L=%.1f) loc=(%.2f,%.2f,%.2f) nm=(%+.2f,%+.2f) sub=%d pS=%.3f\n",
-			            static_cast<unsigned long long>(r.fId), r.isNew ? "NEW" : "REP", r.alpha, r.uCam,
+			            static_cast<unsigned long long>(r.fId), r.sampleGap ? "GAP" : (r.isNew ? "NEW" : "REP"), r.alpha, r.uCam,
 			            r.outY, r.outP, r.simY, r.simP, r.liveDx, r.liveDy, r.liveY, r.liveP, r.orbP,
 			            r.dYaw, r.dPit, r.dPosCm, r.dTgtCm, r.dLocCm, r.locOut[0], r.locOut[1], r.locOut[2],
 			            r.nmY, r.nmP, r.useSub ? 1 : 0, r.projSc);
@@ -847,7 +893,7 @@ void DebugSessionCamAppendReport(std::string &out)
 			const auto &r = c.worstPosRnd[i];
 			_snprintf_s(line, sizeof(line), _TRUNCATE,
 			            "      RND f=%llu %s a=%.3f uC=%.2f | out=(%.2f,%.2f) orb=%+.2f | d=(%+.2f,%+.2f,%.1fcm T=%.1f L=%.1f) loc=(%.2f,%.2f,%.2f) l=(%d,%d) sub=%d pS=%.3f\n",
-			            static_cast<unsigned long long>(r.fId), r.isNew ? "NEW" : "REP", r.alpha, r.uCam,
+			            static_cast<unsigned long long>(r.fId), r.sampleGap ? "GAP" : (r.isNew ? "NEW" : "REP"), r.alpha, r.uCam,
 			            r.outY, r.outP, r.orbP, r.dYaw, r.dPit, r.dPosCm, r.dTgtCm, r.dLocCm,
 			            r.locOut[0], r.locOut[1], r.locOut[2], r.liveDx, r.liveDy, r.useSub ? 1 : 0, r.projSc);
 			out += line;
