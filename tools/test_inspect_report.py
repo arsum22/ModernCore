@@ -33,6 +33,8 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(parsed["over_budget"], 1)
         self.assertEqual(parsed["slowest"][0]["seq"], 53)
         self.assertEqual(parsed["no_render_observation"], 0)
+        self.assertEqual(report.trace_summary(data + "[/MC_TRACE_V1]", 0.078)["within_50ms"][0]["frame"], 44)
+        self.assertEqual(report.trace_summary(data + "[/MC_TRACE_V1]", 1.078)["within_50ms"], [])
         self.assertEqual(report.trace_summary(header + columns + "[/MC_TRACE_V1]")["status"], "incomplete")
 
 

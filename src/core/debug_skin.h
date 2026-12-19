@@ -10,6 +10,17 @@ inline std::atomic<bool> g_manualTrace{false}; // [Atomic: SimThread -> RenderTh
 
 struct DebugSkinCapture {
 	uint32_t accepted = 0, native = 0, empty = 0, failedItems = 0, bones = 0;
+	uint32_t alphaZero = 0, noIndices = 0, geometryFallback = 0, poseFallback = 0, textureFallback = 0, offscreenNative = 0;
+	uint32_t emptyVerts = 0, emptyBones = 0;
+
+	void Empty(uint32_t verts, uint32_t boneCount)
+	{
+		// Shape of the first empty atomic, without retaining a game pointer or player identifier.
+		if (empty++ == 0) {
+			emptyVerts = verts;
+			emptyBones = boneCount;
+		}
+	}
 };
 
 struct DebugSkinRender {

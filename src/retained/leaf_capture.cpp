@@ -835,7 +835,10 @@ int32_t __cdecl hkSkinD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNod
 		if (g_manualTrace.load(std::memory_order_relaxed) && g_dev) {
 			auto &stats = g_dev->SkinCaptureStats();
 			if (captured) ++stats.accepted;
-			else ++stats.native;
+			else {
+				++stats.native;
+				if (!g_dev->IsRenderingToMainTarget()) ++stats.offscreenNative;
+			}
 		}
 		if (captured) return 1;
 	}

@@ -117,6 +117,9 @@ public:
 			add(r.direct); add(r.prep); add(r.replays); add(r.cached); add(r.aborts);
 			add(r.render.submitted); add(r.render.culled); add(r.render.rejected);
 			add(r.hud); add(r.width); add(r.height);
+			add(r.capture.alphaZero); add(r.capture.noIndices); add(r.capture.geometryFallback);
+			add(r.capture.poseFallback); add(r.capture.textureFallback); add(r.capture.offscreenNative);
+			add(r.capture.emptyVerts); add(r.capture.emptyBones);
 			p[-1] = '\n';
 			if (p - line > begin - body.get()) break;
 			begin -= p - line;
@@ -130,7 +133,8 @@ public:
 		out += "elapsed_us,frame,seq,work_us,game_us,scene_us,post_us,pace_us,slot_us,present_us,create_us,upload_us,"
 		       "readbacks,readback_us,map_us,target_hz,camera,gap,scene_valid,rigid,skin_items,im3d,pass,world_text,"
 		       "skin_accepted,skin_native,skin_empty,skin_failed_items,bones,direct,prep,replay,cl_reuse,cl_abort,"
-		       "skin_submitted,skin_culled,skin_rejected,hud_spans,rt_w,rt_h\n";
+		       "skin_submitted,skin_culled,skin_rejected,hud_spans,rt_w,rt_h,"
+		       "alpha_zero,no_indices,geometry_fallback,pose_fallback,texture_fallback,offscreen_native,empty_verts,empty_bones\n";
 		out.append(begin, end);
 		out += "[/MC_TRACE_V1]\n";
 	}

@@ -85,7 +85,7 @@ def identity(report, archive):
     return result
 
 
-def trace_summary(report):
+def trace_summary(report, at=None):
     header = re.search(r"^\[MC_TRACE_V1 (.+?)\]\n", report, re.M)
     if not header:
         return {"status": "absent"}
@@ -109,19 +109,29 @@ def trace_summary(report):
                   "slot_us", "readback_us", "target_hz", "skin_items", "skin_failed_items",
                   "skin_submitted", "skin_culled", "skin_rejected", "direct", "prep", "replay", "cl_reuse")
         top = sorted(rows, key=lambda r: r["work_us"], reverse=True)[:5]
-        return dict(meta, status="ok", slowest=[{k: r[k] for k in fields} for r in top],
-                    no_render_observation=sum(not (r["direct"] or r["replay"] or r["cl_reuse"]) for r in rows),
-                    failed_skin_items=sum(r["skin_failed_items"] for r in rows),
-                    rejected_skin_instances=sum(r["skin_rejected"] for r in rows),
-                    over_budget=sum(r["work_us"] * r["target_hz"] > 1_000_000 for r in rows))
+        skin_fields = ("skin_accepted", "skin_native", "skin_empty", "alpha_zero", "no_indices",
+                       "geometry_fallback", "pose_fallback", "texture_fallback", "offscreen_native")
+        result = dict(meta, status="ok", slowest=[{k: r[k] for k in fields} for r in top],
+                      no_render_observation=sum(not (r["direct"] or r["replay"] or r["cl_reuse"]) for r in rows),
+                      failed_skin_items=sum(r["skin_failed_items"] for r in rows),
+                      rejected_skin_instances=sum(r["skin_rejected"] for r in rows),
+                      over_budget=sum(r["work_us"] * r["target_hz"] > 1_000_000 for r in rows))
+        if rows:
+            result["skin_counts"] = {k: sum(r[k] for r in rows) for k in skin_fields if k in rows[0]}
+        if at is not None:
+            target = at * 1_000_000
+            context = fields + skin_fields + ("empty_verts", "empty_bones", "rigid", "pass", "hud_spans")
+            result["within_50ms"] = [{k: r[k] for k in context if k in r}
+                                     for r in rows if abs(r["elapsed_us"] - target) <= 50_000]
+        return result
     except (KeyError, ValueError, csv.Error):
         return {"status": "invalid"}
 
 
-def summarize(text, archive=None):
+def summarize(text, archive=None, at=None):
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
-    result = {"build": identity(report, archive), "trace": trace_summary(report)}
+    result = {"build": identity(report, archive), "trace": trace_summary(report, at)}
     totals = re.search(r"^  Totals: (.+)$", report, re.M)
     if totals:
         result["totals"] = {key: float(value) for key, value in re.findall(
@@ -150,6 +160,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--at", type=float, help="show ticks within 50 ms of this second from capture start")
     args = parser.parse_args()
-    print(json.dumps(summarize(args.log.read_text(encoding="utf-8", errors="replace"), args.archive),
+    print(json.dumps(summarize(args.log.read_text(encoding="utf-8", errors="replace"), args.archive, args.at),
                      indent=2, allow_nan=False))

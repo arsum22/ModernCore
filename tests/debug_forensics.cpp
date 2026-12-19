@@ -188,7 +188,9 @@ void TestManualTrace()
 		s.workMs = 46.76f;
 		s.gameMs = 10.2f;
 		s.sceneMs = 36.24f;
-		s.skin = {49, 3, 2, 7, 333};
+		s.skin = {49, 3, 0, 7, 333, 8, 4, 1, 0, 1, 1};
+		s.skin.Empty(1340, 46);
+		s.skin.Empty(200, 19);
 		mc::DebugSessionRecordSimCpu(s);
 		mc::DebugExecSnapshot exec{};
 		exec.frameSeq = 803;
@@ -213,8 +215,10 @@ void TestManualTrace()
 		Check((out.find(",54511,804,46760,10200,36240,") != std::string::npos) == manual,
 		      "Missing per-tick timings linked to frame and submission");
 		if (manual) {
+			Check(out.find("alpha_zero,no_indices,geometry_fallback,pose_fallback,texture_fallback,offscreen_native,empty_verts,empty_bones") != std::string::npos,
+			      "Empty and native skin decisions are indistinguishable");
 			Check(out.find("kept=1 omitted=0 unmatchedExec=1]") != std::string::npos, "Old replay joined to wrong tick");
-			Check(out.find(",49,3,2,7,333,0,1,1,1,1,78,9,4,0,0,0\n") != std::string::npos,
+			Check(out.find(",49,3,2,7,333,0,1,1,1,1,78,9,4,0,0,0,8,4,1,0,1,1,1340,46\n") != std::string::npos,
 			      "Incorrect capture, replay or CL reuse attribution");
 		}
 	}

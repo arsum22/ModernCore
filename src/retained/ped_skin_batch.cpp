@@ -477,19 +477,25 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::RpAtomic *atomic,
                                           const rw::RpSkin *skin, const rw::RpHAnimHierarchy *hier)
 {
+	auto *trace = (g_manualTrace.load(std::memory_order_relaxed) && dev) ? &dev->SkinCaptureStats() : nullptr;
 	if (!dev || !atomic || !atomic->geometry || !atomic->object.object.parent || !skin || !hier ||
 	    !skin->boneData.invBoneToSkinMat || hier->numNodes <= 0 || hier->numNodes > 256) {
+		if (trace) ++trace->poseFallback;
 		return false;
 	}
 
 	const CachedSkinnedGeometry *cg = GetOrExtract(dev, atomic->geometry, skin);
 	if (!cg || cg->submeshes.size() != atomic->geometry->mesh->numMeshes ||
 	    static_cast<uint32_t>(hier->numNodes) < cg->numBones || cg->invBind.size() < cg->numBones) {
+		if (trace) ++trace->geometryFallback;
 		return false;
 	}
 
 	const uint32_t nBones = cg->numBones;
-	if (nBones == 0) return false;
+	if (nBones == 0) {
+		if (trace) ++trace->poseFallback;
+		return false;
+	}
 	// Reserve 2x3 = 6 float4s/bone so curr+prev bone palettes fit cleanly in one batch.
 	if ((m_totalBones + nBones) * 6u > mc::gfx::RetainedGpuRenderer::kMaxBoneFloat4s ||
 	    m_draws.size() + atomic->geometry->mesh->numMeshes > mc::gfx::RetainedGpuRenderer::kMaxDrawsPerBatch) {
@@ -499,7 +505,10 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 	auto fnGetLtm = reinterpret_cast<FrameGetLtmFn>(gta::kRwFrameGetLtm);
 	auto *atmFr = static_cast<rw::RwFrame *>(atomic->object.object.parent);
 	const rw::RwMatrix *atmLtm = ((atmFr->object.privateFlags & 0x03u) == 0u) ? &atmFr->ltm : fnGetLtm(atmFr);
-	if (!atmLtm) return false;
+	if (!atmLtm) {
+		if (trace) ++trace->poseFallback;
+		return false;
+	}
 
 	const uint32_t srcMatOff = static_cast<uint32_t>(m_snapMats.size());
 	const bool noMats = (hier->flags & rw::kHAnimNoMatrices) != 0;
@@ -507,13 +516,21 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 
 	m_snapMats.resize(srcMatOff + nBones);
 	if (noMats) {
-		if (!hier->pNodeInfo) { m_snapMats.resize(srcMatOff); return false; }
+		if (!hier->pNodeInfo) {
+			if (trace) ++trace->poseFallback;
+			m_snapMats.resize(srcMatOff);
+			return false;
+		}
 		for (uint32_t b = 0; b < nBones; ++b) {
 			const rw::RwMatrix *ltm = hier->pNodeInfo[b].pFrame ? fnGetLtm(hier->pNodeInfo[b].pFrame) : atmLtm;
 			m_snapMats[srcMatOff + b] = ltm ? *ltm : *atmLtm;
 		}
 	} else {
-		if (!hier->pMatrixArray) { m_snapMats.resize(srcMatOff); return false; }
+		if (!hier->pMatrixArray) {
+			if (trace) ++trace->poseFallback;
+			m_snapMats.resize(srcMatOff);
+			return false;
+		}
 		memcpy(&m_snapMats[srcMatOff], hier->pMatrixArray, nBones * sizeof(rw::RwMatrix));
 	}
 
@@ -630,16 +647,23 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 
 	for (uint16_t m = 0; m < atomic->geometry->mesh->numMeshes; ++m) {
 		const auto &cs = cg->submeshes[m];
-		if (cs.indexCount == 0) continue;
+		if (cs.indexCount == 0) {
+			if (trace) ++trace->noIndices;
+			continue;
+		}
 		const rw::RpMaterial *mat = rwMeshes[m].material;
 		const rw::RwRGBA mCol = (mat && modMatCol) ? mat->color : rw::RwRGBA{ 255, 255, 255, 255 };
-		if (modMatCol && mCol.a == 0) continue;
+		if (modMatCol && mCol.a == 0) {
+			if (trace) ++trace->alphaZero;
+			continue;
+		}
 
 		bool texHasAlpha = false, swapped = false;
 		const bool hasSkinUv = (atomic->geometry->flags & (rw::kRpGeomTextured | rw::kRpGeomTextured2)) != 0;
 		const rw::RwTexture *skinTex = (hasSkinUv && mat) ? mat->texture : nullptr;
 		mc::gfx::D11Texture9 *pTex = skinTex ? ExtractSkinTex(dev, skinTex, texHasAlpha, swapped) : nullptr;
 		if ((skinTex && (!pTex || !pTex->Srv())) || (swapped && dev->HasCustomPixelShaderBound())) {
+			if (trace) ++trace->textureFallback;
 			m_draws.resize(drawStart);
 			m_snapMats.resize(srcMatOff);
 			return false;
@@ -704,7 +728,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 	}
 
 	if (m_draws.size() == drawStart) {
-		if (g_manualTrace.load(std::memory_order_relaxed)) ++dev->SkinCaptureStats().empty;
+		if (trace) trace->Empty(cg->vertCount, nBones);
 		m_snapMats.resize(srcMatOff);
 		return true;
 	}
