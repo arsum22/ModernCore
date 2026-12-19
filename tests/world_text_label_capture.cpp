@@ -56,6 +56,44 @@ void PureStaticLosQueryBatch(const float *, const LosRayInput *, uint32_t count,
 }
 }
 
+namespace {
+unsigned nativeTagBegins, nativeHealthDraws;
+void __fastcall NativeTagBegin(void *, void *) { ++nativeTagBegins; }
+void __fastcall NativeHealthDraw(void *, void *, const float *, float hp, float armor, float dist)
+{
+	if (hp == 73.0f && armor == 15.0f && dist == 5.0f) ++nativeHealthDraws;
+}
+
+bool CheckOptionalHooks(mc::gfx::WorldTextDevice &dev)
+{
+	using namespace mc::retained;
+	const float pos[3]{1.0f, 2.0f, 3.0f};
+	mc::g_cfg.worldTextGpu = true;
+	g_installed = true;
+	g_origTagBegin = &NativeTagBegin;
+	g_origHealthBarDraw = &NativeHealthDraw;
+	bool ok = true;
+	for (unsigned mask = 0; mask < 4; ++mask) {
+		DetachWorldTextDevice();
+		g_dev = &dev;
+		g_hasNameTags = (mask & 1u) != 0;
+		g_hasHealthBars = (mask & 2u) != 0;
+		nativeTagBegins = nativeHealthDraws = 0;
+		hkTagBegin(nullptr, nullptr);
+		hkHealthBarDraw(nullptr, nullptr, pos, 73.0f, 15.0f, 5.0f);
+		if (nativeTagBegins != unsigned(!g_hasNameTags) || g_inTagPass != g_hasNameTags ||
+		    nativeHealthDraws != unsigned(!g_hasHealthBars) || g_hpCount != unsigned(g_hasHealthBars) ||
+		    (g_hpCount && g_hpStaged[0].health != 73.0f)) {
+			std::printf("World text hooks mask=%u native begin=%u native HP=%u staged HP=%u\n",
+			            mask, nativeTagBegins, nativeHealthDraws, g_hpCount);
+			ok = false;
+		}
+	}
+	ShutdownWorldTextL5();
+	return ok;
+}
+}
+
 int main()
 {
 	mc::gfx::WorldTextDevice dev{};
@@ -78,5 +116,6 @@ int main()
 		std::fputs("Hidden labels consumed frame arena bytes or visible text has stale offsets\n", stderr);
 		return 1;
 	}
+	if (!CheckOptionalHooks(dev)) return 1;
 	std::puts("world_text_label_capture: PASS");
 }

@@ -567,7 +567,8 @@ void __fastcall hkLabelEnd(void *self, void *edx)
 
 void __fastcall hkTagBegin(void *self, void *edx)
 {
-	if (IsL5Active()) {
+	// L5 labels can be active even if an optional pass failed to install its remaining hooks.
+	if (g_hasNameTags && IsL5Active()) {
 		g_tagCount  = 0;
 		g_inTagPass = true;
 		return;
@@ -601,7 +602,7 @@ void __fastcall hkTagEnd(void *self, void *edx)
 
 void __fastcall hkHealthBarDraw(void *self, void *edx, const float *pos, float health, float armor, float dist)
 {
-	if (IsL5Active()) {
+	if (g_hasHealthBars && IsL5Active()) {
 		StageHealthBarSeh(pos, health, armor, dist);
 		return;
 	}
@@ -741,6 +742,7 @@ void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev)
 void ShutdownWorldTextL5()
 {
 	g_installed = false;
+	g_hasNameTags = g_hasHealthBars = false;
 	DetachWorldTextDevice();
 }
 
