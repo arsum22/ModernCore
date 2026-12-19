@@ -148,6 +148,16 @@ function Parse-BenchMetrics([string]$Text) {
 
 function Gate-Bench([bool]$SaveBaseline) {
     Step-Banner "[GATE 4] HARDWARE GPU/CPU FPS BENCHMARK (tools\mc_bench.cpp)"
+    if (-not $SaveBaseline) {
+        if (-not (Test-Path -LiteralPath $BaselinePath -PathType Leaf)) {
+            throw "No benchmark baseline at build\bench_baseline.json. Run 'check.bat save-baseline' on a known-good build first."
+        }
+        try {
+            $base = Get-Content -LiteralPath $BaselinePath -Raw | ConvertFrom-Json
+        } catch {
+            throw "Benchmark baseline build\bench_baseline.json is unreadable ($($_.Exception.Message)). Re-run 'check.bat save-baseline' on a known-good build."
+        }
+    }
     $outFile = Join-Path $RepoRoot "build\tests\mc_bench_last.txt"
     $bat = @"
 if not exist build\tests mkdir build\tests
@@ -176,13 +186,11 @@ exit /b %ERRORLEVEL%
             throw "Missing or invalid benchmark metric '$k'. Baseline left unchanged."
         }
     }
-    if ($SaveBaseline -or -not (Test-Path $BaselinePath)) {
+    if ($SaveBaseline) {
         $cur | ConvertTo-Json -Depth 4 | Set-Content -Path $BaselinePath -Encoding UTF8
         Write-Host "  [BASELINE] Saved local FPS baseline -> build\bench_baseline.json" -ForegroundColor Yellow
         return
     }
-
-    $base = Get-Content -Path $BaselinePath -Raw | ConvertFrom-Json
     foreach ($k in ($fpsKeys + $msKeys)) {
         $value = [double]$base.$k
         if ($value -le 0 -or [double]::IsNaN($value) -or [double]::IsInfinity($value)) {

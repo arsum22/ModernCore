@@ -39,6 +39,9 @@ $Sample = $Fixture
 $WriteAnalysis = $true
 $null = New-Item -Path (Split-Path $Result) -ItemType Directory
 try {
+    Assert-Gate "missing baseline" $false { Gate-Bench $false }
+    if (Test-Path -LiteralPath $BaselinePath) { $Failures += "compare created a baseline" }
+    if (Test-Path -LiteralPath $Result) { $Failures += "missing baseline launched the benchmark" }
     Assert-Gate "baseline" $true { Gate-Bench $true }
     $original = Get-Content -LiteralPath $BaselinePath -Raw
     Assert-Gate "stable" $true { Gate-Bench $false }
@@ -62,6 +65,8 @@ try {
     Assert-Gate "incomplete baseline update" $false { Gate-Bench $true }
     if ((Get-Content -LiteralPath $BaselinePath -Raw) -ne $original) { $Failures += "baseline overwritten" }
     $Sample = $Fixture
+    Set-Content -LiteralPath $BaselinePath -Value '{"immediate_fps":'
+    Assert-Gate "malformed baseline" $false { Gate-Bench $false }
     Set-Content -LiteralPath $BaselinePath -Value '{"immediate_fps": 100}'
     Assert-Gate "incomplete baseline" $false { Gate-Bench $false }
     Assert-Gate "valid analysis" $true { Gate-Analyze }
