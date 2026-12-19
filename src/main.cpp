@@ -160,6 +160,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				cs.sceneMs = static_cast<float>(static_cast<double>(qEnd - qBeg) * inv);
 			if (validScene)
 				cs.endToPreMs = static_cast<float>(static_cast<double>(presentStartQpc - qEnd) * inv);
+			cs.readbacks = g_activeDev->DebugReadbacks(frameId, inv);
 			if (recording) {
 				if (tick.active)
 					mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, tick.texCrCnt,
@@ -167,7 +168,6 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				const auto &motion = mc::retained::MotionTracker::Instance();
 				if (manual) cs.activity = mc::g_tickTimers.Take(s_qpcFreq.QuadPart);
 				cs.frameSeq = g_activeDev->CurrentFrameSeq();
-				cs.readbacks = g_activeDev->DebugReadbacks(frameId, inv);
 				if (has3DView) {
 					cs.cameraMode = cam.LastMode();
 					cs.vehicleStepCm = motion.LocalVehicleStepCm(frameId);
@@ -202,13 +202,27 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				const auto progress = mc::g_stallProgress.Sample(now);
 				const int mode = has3DView ? cam.LastMode() : -1;
 				// Present spans the previous submission. The scene can stall while the GPU replays it.
-				mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms gta=%.1fms] dRB=%u dFnt=%u "
+				mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms] dRB=%u dFnt=%u "
 				            "frame=%llu mode=%d game=%.2f scene=%.2f end2pre=%.2f pace=%.2f waitSlot=%.2f "
 				            "acceptedAgeMs=%d frameLo31=%u replay=%d",
-				            simGapMs, fCr, tick.texCrCnt, fUp, fPr, simGapMs - (fCr + fUp + fPr), tick.readbacks, tick.fonts,
+				            simGapMs, fCr, tick.texCrCnt, fUp, fPr, tick.readbacks, tick.fonts,
 				            static_cast<unsigned long long>(frameId), mode, validScene ? cs.gameMs : -1.0f,
 				            validScene ? cs.sceneMs : -1.0f, validScene ? cs.endToPreMs : -1.0f,
 				            cs.paceMs, cs.waitSlotMs, progress.acceptedAge, progress.acceptedFrame, progress.replay);
+			}
+			// These timings overlap game/scene. The remainder of a tick also includes pacing, driver and mod work.
+			const auto &rb = cs.readbacks;
+			if ((logSpike || tick.longGap) && (tick.readbacks || rb.count || tick.texCrCnt)) {
+				const auto &s = rb.surfaces;
+				const auto &peak = tick.peakCreation;
+				mc::LogInfo("SIM_GPU_IO: frame=%llu texCrMs=%.2f creates=%u peakCrMs=%.2f size=%ux%u fmt=0x%X mips=%u "
+				            "rbAll=%u rbSim=%u rbMs=%.2f beforeCopyMs=%.2f mapMs=%.2f worstMs=%.2f failed=%u untimedMap=%u "
+				            "front=%u isolated=%u submit=%u direct=%u vb=%u ib=%u peakSurface=%ux%u peakSurfaceMs=%.2f",
+				            static_cast<unsigned long long>(frameId), fCr, tick.texCrCnt, peak.qpc * inv,
+				            peak.width, peak.height, peak.format, peak.mips, tick.readbacks, rb.count, rb.totalMs,
+				            rb.beforeCopyMs, rb.mapMs, rb.worstMs, rb.failed, rb.untimedMap,
+				            s.front, s.isolated, s.submit, s.direct, rb.vertex, rb.index,
+				            s.peakWidth, s.peakHeight, rb.peakSurfaceMs);
 			}
 		}
 	}

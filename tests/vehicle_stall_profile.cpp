@@ -18,6 +18,7 @@
 #include "core/sim_tick_diagnostics.h"
 #include "core/debug_session_extra.cpp"
 #include "gfx/d3d11_presenter.h"
+#include "gfx/d3d11_device9.h"
 #include <memory>
 #include <wrl/client.h>
 
@@ -43,6 +44,34 @@ static bool CheckSurfaceTiming()
 		if (!presenter->ExecuteReadbackNow(dev.Get(), ctx.Get(), tex.Get(), 0, side, side,
 		                                   reinterpret_cast<uint8_t *>(result.data()), side * 4u, i ? &t : nullptr) ||
 		    result != pixels) return false;
+	}
+	// Before a manual recording, a rejected sync on a device with no presenter thread must
+	// still be counted, without inventing any time inside Map.
+	using namespace mc::gfx;
+	if (mc::IsDebugSessionActive()) return false;
+	auto proxy = std::make_unique<ProxyD3D11Device9>(nullptr, nullptr, D3DPRESENT_PARAMETERS{}, 0, D3DDEVTYPE_HAL, 0);
+	D3DSURFACE_DESC sd{};
+	sd.Width = sd.Height = side;
+	sd.Format = D3DFMT_A8R8G8B8;
+	sd.Pool = D3DPOOL_SYSTEMMEM;
+	auto *surface = new D11Surface9(proxy.get(), nullptr, tex.Get(), nullptr, nullptr, nullptr, 0, sd, false);
+	const bool copied = proxy->ReadbackSurfaceToCpu(surface, "LockRect(RO)");
+	surface->Release();
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth = 128;
+	bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	ComPtr<ID3D11Buffer> vb;
+	if (FAILED(dev->CreateBuffer(&bd, nullptr, &vb))) return false;
+	std::vector<uint8_t> cpu;
+	if (copied || proxy->ReadbackBufferToCpu(vb.Get(), bd.ByteWidth, nullptr, cpu, mc::ReadbackKind::Vertex))
+		return false;
+	const uint64_t frame = proxy->CurrentFrameId();
+	const auto rb = proxy->DebugReadbacks(frame, 1.0);
+	if (rb.count != 2u || rb.failed != 2u || rb.untimedMap != 2u || rb.mapMs != 0 ||
+	    rb.surfaces.direct != 1u || rb.surfaces.peakWidth != side || rb.vertex != 1u ||
+	    proxy->DebugReadbacks(frame + 1u, 1.0).count != 0u) {
+		std::printf("FAIL startup readback coverage outside debug: %u/2\n", rb.count);
+		return false;
 	}
 	return t.beforeCopy > 0 && t.beforeCopy <= t.mapBegin && t.mapBegin <= t.mapEnd;
 }

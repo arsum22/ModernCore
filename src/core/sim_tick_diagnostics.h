@@ -11,6 +11,7 @@ struct SimTickSample {
 	float gapMs;
 	uint64_t texCrQpc, texUpQpc, presQpc;
 	uint32_t texCrCnt, readbacks, fonts;
+	TextureCreationPeak peakCreation{};
 
 	bool ShouldProfile(bool focused) const { return active || (longGap && wasFocused && focused); }
 };
@@ -31,7 +32,7 @@ struct SimTickWindow {
 			: 0.0f;
 		const SimTickSample sample{
 			valid && wasFocused && focused && gapMs < 500.0f, valid && gapMs >= 500.0f, wasFocused, gapMs,
-			dg.simTexCrQpc, dg.simTexUpQpc, dg.simPresQpc, dg.simTexCrCnt, rb - prevRb, fnt - prevFnt
+			dg.simTexCrQpc, dg.simTexUpQpc, dg.simPresQpc, dg.simTexCrCnt, rb - prevRb, fnt - prevFnt, dg.simPeakCreation
 		};
 		// Filtering the sample must never move its costs into the next tick.
 		lastQpc = startQpc;
@@ -40,6 +41,7 @@ struct SimTickWindow {
 		prevFnt = fnt;
 		dg.simTexCrQpc = dg.simTexUpQpc = dg.simPresQpc = 0;
 		dg.simTexCrCnt = 0;
+		dg.simPeakCreation = {};
 		return sample;
 	}
 };

@@ -136,7 +136,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		});
 		if (trackSim) {
 			QueryPerformanceCounter(&tc1); const uint64_t dq = static_cast<uint64_t>(tc1.QuadPart - tc0.QuadPart);
-			Diag().simTexCrQpc += dq; ++Diag().simTexCrCnt;
+			Diag().RecordTextureCreation(dq, w, h, static_cast<uint32_t>(fmt), mips);
 			if (IsDebugSessionActive()) { static LARGE_INTEGER fq{}; if (!fq.QuadPart) QueryPerformanceFrequency(&fq); DebugSessionRecordTexCreate(w, h, static_cast<uint32_t>(fmt), mips, fq.QuadPart ? static_cast<float>(static_cast<double>(dq) * 1000.0 / static_cast<double>(fq.QuadPart)) : 0.0f); }
 		}
 		if (FAILED(hr) || !tex) {
@@ -1040,7 +1040,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	const bool canPreserve = !isMain && !m_mainColorDirtyThisFrame && !m_emittedRetainedThisFrame;
 	LARGE_INTEGER start{};
 	ReadbackTimes stamps{};
-	auto *times = dbgAct && GetCurrentThreadId() == m_simThreadId && QueryPerformanceCounter(&start) ? &stamps : nullptr;
+	auto *times = GetCurrentThreadId() == m_simThreadId && QueryPerformanceCounter(&start) ? &stamps : nullptr;
 	bool ok = false;
 	SurfaceReadPath path = SurfaceReadPath::Direct;
 	if (UsePresentedColor(frontBuffer, isMain, curFrameWritten || m_mainColorDirtyThisFrame || m_emittedRetainedThisFrame,

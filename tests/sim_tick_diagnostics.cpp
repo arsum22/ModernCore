@@ -41,6 +41,21 @@ bool CheckBoundary(bool background, int64_t gap)
 	       d.readbackCnt.load() == 172 && d.fontReal.load() == 43;
 }
 
+bool CheckStreamingBurst()
+{
+	mc::DiagCounters d{};
+	mc::SimTickWindow window{};
+	window.Advance(d, 1000, 1000000, true);
+	d.RecordTextureCreation(47000, 512, 512, 21, 10);
+	d.RecordTextureCreation(14000, 256, 256, 22, 9);
+	const auto burst = window.Advance(d, 349300, 1000000, true);
+	const auto next = window.Advance(d, 399300, 1000000, true);
+	return burst.texCrQpc == 61000 && burst.texCrCnt == 2 && burst.peakCreation.qpc == 47000 &&
+	       burst.peakCreation.width == 512 && burst.peakCreation.height == 512 &&
+	       burst.peakCreation.format == 21 && burst.peakCreation.mips == 10 &&
+	       next.peakCreation.qpc == 0 && next.peakCreation.width == 0 && next.texCrCnt == 0;
+}
+
 bool CheckCounters()
 {
 	mc::DiagCounters d{};
@@ -68,5 +83,5 @@ int main()
 	const bool stall = CheckBoundary(false, 8500000);
 	const bool counters = CheckCounters();
 	std::printf("sim_tick_diagnostics: focus=%d gap500=%d stall=%d counters=%d\n", focus, boundary, stall, counters);
-	return focus && boundary && stall && counters ? 0 : 1;
+	return CheckStreamingBurst() && focus && boundary && stall && counters ? 0 : 1;
 }

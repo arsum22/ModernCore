@@ -573,7 +573,7 @@ bool ProxyD3D11Device9::ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, co
 	const bool capture = IsDebugSessionActive();
 	if (capture)
 		DebugSessionRecordReadback(kind == ReadbackKind::Vertex ? "VertexBuffer" : "IndexBuffer", size, 1, 0, 0);
-	const bool timed = capture && isSim && QueryPerformanceCounter(&start);
+	const bool timed = isSim && QueryPerformanceCounter(&start);
 	struct BufRbCtx {
 		ID3D11Buffer *src;
 		uint32_t      size;

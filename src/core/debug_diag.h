@@ -6,6 +6,11 @@
 
 namespace mc {
 
+struct TextureCreationPeak {
+	uint64_t qpc = 0;
+	uint32_t width = 0, height = 0, format = 0, mips = 0;
+};
+
 // Lock-free zero-overhead diagnostic counters across SimThread and RenderThread.
 struct DiagCounters {
 	std::atomic<uint32_t> ilFail{ 0 };
@@ -34,6 +39,15 @@ struct DiagCounters {
 	uint64_t              simTexUpQpc = 0;
 	uint64_t              simPresQpc  = 0;
 	uint32_t              simTexCrCnt = 0;
+	TextureCreationPeak   simPeakCreation{};
+
+	void RecordTextureCreation(uint64_t qpc, uint32_t w, uint32_t h, uint32_t fmt, uint32_t mips)
+	{
+		simTexCrQpc += qpc;
+		++simTexCrCnt;
+		if (qpc > simPeakCreation.qpc)
+			simPeakCreation = {qpc, w, h, fmt, mips};
+	}
 };
 
 DiagCounters &Diag();

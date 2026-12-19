@@ -649,7 +649,7 @@ private:
 	UINT                      m_blitTmpW   = 0;
 	UINT                      m_blitTmpH   = 0;
 	DXGI_FORMAT               m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
-	FrameReadbacks            m_dbgReads{}; // [SimThread] Surface and buffer readbacks during a debug session.
+	FrameReadbacks            m_dbgReads{}; // [SimThread] Synchronous readbacks, including startup before manual recording.
 	int64_t                   m_dbgBeginSceneQpc  = 0;
 	int64_t                   m_dbgEndSceneQpc    = 0;
 	int64_t                   m_dbgPrevPresEndQpc = 0;
