@@ -16,7 +16,8 @@ std::string_view response;
 std::string logText, chat;
 DWORD g_testStatus = 200, chunk = 5;
 bool readError = false;
-char g_pendingPath[MAX_PATH]{};
+char g_pendingPath[MAX_PATH]{}, currentIni[MAX_PATH]{}, currentLog[MAX_PATH]{};
+std::string multipart;
 int errors = 0;
 
 void Check(bool ok, const char *what)
@@ -44,6 +45,12 @@ BOOL FakeRead(void *, void *out, DWORD size, DWORD *got)
 	return TRUE;
 }
 
+BOOL FakeSend(void *, const wchar_t *, DWORD, void *data, DWORD size, DWORD, DWORD_PTR)
+{
+	multipart.assign(static_cast<const char *>(data), size);
+	return TRUE;
+}
+
 template<typename... T> BOOL Success(T...) { return TRUE; }
 template<typename... T> HINTERNET Open(T...) { return FakeHandle(); }
 }
@@ -52,7 +59,7 @@ template<typename... T> HINTERNET Open(T...) { return FakeHandle(); }
 #define WinHttpConnect Open
 #define WinHttpOpenRequest Open
 #define WinHttpSetTimeouts Success
-#define WinHttpSendRequest Success
+#define WinHttpSendRequest FakeSend
 #define WinHttpReceiveResponse Success
 #define WinHttpCloseHandle Success
 #define WinHttpQueryHeaders FakeStatus
@@ -63,8 +70,8 @@ template<typename... T> HINTERNET Open(T...) { return FakeHandle(); }
 namespace mc {
 Config g_cfg{};
 uint32_t GetMaxFps() { return 0; }
-const char *LogPath() { return ""; }
-const char *IniPath() { return ""; }
+const char *LogPath() { return currentLog; }
+const char *IniPath() { return currentIni; }
 const char *PrevLogPath() { return ""; }
 const char *PendingCrashPath() { return g_pendingPath; }
 void TelemetryRead(TelemetrySnapshot &) {}
@@ -140,6 +147,21 @@ int main()
 	Run(std::string(R"({"ok":true,"id":1})") + std::string(5000, ' '), 0);
 	char dir[MAX_PATH]{};
 	const DWORD n = GetTempPathA(MAX_PATH, dir);
+	if (!n || n >= MAX_PATH || !GetTempFileNameA(dir, "mci", 0, currentIni) ||
+	    !GetTempFileNameA(dir, "mcl", 0, currentLog)) return 2;
+	FILE *stream = nullptr;
+	if (fopen_s(&stream, currentIni, "wb") || !stream) return 2;
+	fputs("INI_IN_PLUGIN_DIRECTORY", stream);
+	fclose(stream);
+	if (fopen_s(&stream, currentLog, "wb") || !stream) return 2;
+	fputs("LOG_IN_PLUGIN_DIRECTORY", stream);
+	fclose(stream);
+	Run(R"({"ok":true,"id":8})", 8, false);
+	Check(multipart.find("INI_IN_PLUGIN_DIRECTORY") != std::string::npos, "report omitted the active plugin INI");
+	Check(multipart.find("LOG_IN_PLUGIN_DIRECTORY") != std::string::npos, "report omitted the active plugin log");
+	DeleteFileA(currentIni);
+	DeleteFileA(currentLog);
+	currentIni[0] = currentLog[0] = 0;
 	if (!n || n >= MAX_PATH || !GetTempFileNameA(dir, "mcr", 0, g_pendingPath)) return 2;
 	FILE *f = nullptr;
 	if (fopen_s(&f, g_pendingPath, "wb") || !f) { DeleteFileA(g_pendingPath); return 2; }

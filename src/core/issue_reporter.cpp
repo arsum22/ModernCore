@@ -128,15 +128,6 @@ std::string ReadCpuBrand()
 	return "Unknown CPU";
 }
 
-std::string GetGameDir()
-{
-	char exe[MAX_PATH] = {};
-	GetModuleFileNameA(nullptr, exe, MAX_PATH);
-	char *sl = strrchr(exe, '\\');
-	if (sl) sl[1] = '\0';
-	return std::string(exe);
-}
-
 std::vector<uint8_t> ReadFileTail(const std::string &path, size_t maxBytes)
 {
 	std::vector<uint8_t> out;
@@ -416,13 +407,12 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 		Sleep(60); // brief settle for dump file flush
 	}
 
-	const std::string dir     = GetGameDir();
 	const std::string sysJson = BuildSystemJson(descUtf8);
 	const std::string mods    = CollectModulesText();
-	const auto iniData        = ReadFileTail(dir + "ModernCore.ini", 32u * 1024u);
-	const auto logData        = ReadFileTail(dir + "ModernCore.log", 128u * 1024u);
-	const std::string dumpSrc = customDumpPath.empty() ? (dir + "ModernCore_dump.log") : customDumpPath;
-	const auto dumpData       = ReadFileTail(dumpSrc, 2u * 1024u * 1024u);
+	const auto iniData        = ReadFileTail(IniPath(), 32u * 1024u);
+	const auto logData        = ReadFileTail(LogPath(), 128u * 1024u);
+	const auto dumpData       = customDumpPath.empty() ? std::vector<uint8_t>{}
+	                                                 : ReadFileTail(customDumpPath, 2u * 1024u * 1024u);
 	const char *dumpName      = customDumpPath.empty() ? "ModernCore_dump.log" : "ModernCore.log";
 
 	const std::string boundary = "----ModernCoreReportBoundary7F3A9C";
