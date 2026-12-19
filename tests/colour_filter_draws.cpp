@@ -69,30 +69,39 @@ bool TestFilter(D3D11Executor &exec, ID3D11Device *dev, ID3D11DeviceContext *ctx
 		return true;
 	};
 
-	const float strength[3] = { 2.42f, 0.48f, 0.19f };
-	const float single[3] = { sqrtf(1.0f + strength[0]) - 1.0f, sqrtf(1.0f + strength[1]) - 1.0f,
-	                          sqrtf(1.0f + strength[2]) - 1.0f };
+	// The folded path uploads min(1, sqrt(1+k)-1) and blends it twice, so the two-draw reference
+	// must use exactly the same clamped coefficient. Case 2 (k = 3.5) pins the clamp: a is
+	// saturated at 1.0, i.e. the filter multiplies by 4, not by 1+k.
+	const float filters[2][3] = { { 2.42f, 0.48f, 0.19f }, { 3.50f, 0.20f, 0.20f } };
 	bool ok = true;
-	for (const float red : { 0.0f, 0.09f, 0.24f, 0.72f }) {
-		const float seed[4] = { red, 0.27f, 0.56f, 0.31f };
-		ctx->ClearRenderTargetView(rtv.Get(), seed);
-		const uint32_t draws = Draw(Fixture{}, exec, rtv.Get(), strength);
-		uint32_t actual[kH][kW];
-		if (!read(actual)) return false;
+	for (const auto &strength : filters) {
+		float single[3]{};
+		for (int c = 0; c < 3; ++c) {
+			const float a = sqrtf(1.0f + strength[c]) - 1.0f;
+			single[c] = (a > 1.0f) ? 1.0f : a;
+		}
+		for (const float red : { 0.0f, 0.09f, 0.24f, 0.72f }) {
+			const float seed[4] = { red, 0.27f, 0.56f, 0.31f };
+			ctx->ClearRenderTargetView(rtv.Get(), seed);
+			const uint32_t draws = Draw(Fixture{}, exec, rtv.Get(), strength);
+			uint32_t actual[kH][kW];
+			if (!read(actual)) return false;
 
-		ctx->ClearRenderTargetView(rtv.Get(), seed);
-		const uint32_t first = Draw(Fixture{}, exec, rtv.Get(), single);
-		uint32_t intermediate[kH][kW];
-		if (!read(intermediate)) return false;
-		const uint32_t second = Draw(Fixture{}, exec, rtv.Get(), single);
-		uint32_t expected[kH][kW];
-		if (!read(expected)) return false;
-		const bool equal = memcmp(actual, expected, sizeof(actual)) == 0;
-		const bool bothBlended = memcmp(expected, intermediate, sizeof(expected)) != 0;
-		if (!equal || !bothBlended || draws != 1u || first != 1u || second != 1u) {
-			printf("FAIL format=%u MSAA=%u seed=%.2f pixels=%d bothBlended=%d calls=%u/%u/%u\n",
-			       static_cast<unsigned>(fmt), samples, red, equal, bothBlended, draws, first, second);
-			ok = false;
+			ctx->ClearRenderTargetView(rtv.Get(), seed);
+			const uint32_t first = Draw(Fixture{}, exec, rtv.Get(), single);
+			uint32_t intermediate[kH][kW];
+			if (!read(intermediate)) return false;
+			const uint32_t second = Draw(Fixture{}, exec, rtv.Get(), single);
+			uint32_t expected[kH][kW];
+			if (!read(expected)) return false;
+			const bool equal = memcmp(actual, expected, sizeof(actual)) == 0;
+			const bool bothBlended = memcmp(expected, intermediate, sizeof(expected)) != 0;
+			if (!equal || !bothBlended || draws != 1u || first != 1u || second != 1u) {
+				printf("FAIL format=%u MSAA=%u k=%.2f seed=%.2f pixels=%d bothBlended=%d calls=%u/%u/%u\n",
+				       static_cast<unsigned>(fmt), samples, strength[0], red, equal, bothBlended,
+				       draws, first, second);
+				ok = false;
+			}
 		}
 	}
 	return ok;
