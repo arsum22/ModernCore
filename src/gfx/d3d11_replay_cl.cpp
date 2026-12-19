@@ -675,11 +675,11 @@ ID3D11Buffer *D3D11Executor::ResolveReplayClPassMotionSlot(uint32_t motionId, co
 	return m_cbPassMotionSlots[idx];
 }
 
-void D3D11Executor::UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float projScale, float radarDYaw,
+bool D3D11Executor::UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float projScale, float radarDYaw,
                                       float subTickBackAlpha, bool firstUpload, uint32_t frameSeq, uint32_t &outMaps)
 {
-	if (m_retainedReady)
-		m_retained.UpdateReplayClFrameCbs(m_ctx, liveViewOverride, projScale, subTickBackAlpha, firstUpload, frameSeq, &outMaps);
+	if (m_retainedReady && !m_retained.UpdateReplayClFrameCbs(m_ctx, liveViewOverride, projScale, subTickBackAlpha, firstUpload, frameSeq, &outMaps))
+		return false;
 	if (m_clUsesWorldText) {
 		const D3DMATRIX &wtView = (m_clWtLiveView && liveViewOverride) ? *liveViewOverride : m_clWtFallbackView;
 		D3DMATRIX wtProj = m_clWtProj;
@@ -757,6 +757,7 @@ void D3D11Executor::UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float p
 	}
 	m_repVsFrameSlotCount = 0u;
 	m_repVsFrameSeq       = 0u;
+	return true;
 }
 
 bool D3D11Executor::EnsureMsaa2dTarget(ID3D11Resource *mainColorRes)
@@ -826,13 +827,17 @@ bool D3D11Executor::TryExecuteReplayCl(const FrameCmdBuffer &buf, bool isReplay,
 	}
 
 	const float backAlpha = (subTickAlpha < 0.0f) ? 1.0f : ((subTickAlpha > 1.0f) ? 0.0f : (1.0f - subTickAlpha));
+	uint32_t mapCnt = 0u;
+	if (!UploadReplayClCbs(liveViewOverride, projScale, radarDYaw, backAlpha, false, buf.FrameSeq(), mapCnt)) {
+		InvalidateReplayCl();
+		m_replayClFailedSeq = buf.FrameSeq();
+		return false;
+	}
 	if (!m_replayClDirectBb && !m_replayClOverwritesMain && m_hasSimSnaps && m_simStartColor && mainRtv) {
 		ID3D11Resource *mr = nullptr;
 		mainRtv->GetResource(&mr);
 		if (mr) { m_ctx->CopyResource(mr, m_simStartColor); mr->Release(); }
 	}
-	uint32_t mapCnt = 0u;
-	UploadReplayClCbs(liveViewOverride, projScale, radarDYaw, backAlpha, false, buf.FrameSeq(), mapCnt);
 	m_ctx->ExecuteCommandList(m_replayCl, FALSE);
 	m_lastResolvedMainSrv = m_replayClUsedMsaa2d ? m_msaa2dSrv : nullptr;
 	if (IsDebugSessionActive())
@@ -907,7 +912,12 @@ bool D3D11Executor::FinishReplayClRecordCtx(const FrameCmdBuffer &buf, const Mai
 		m_replayClCfFolded  = mtInfo.cfFold.valid ? (mtInfo.cfFold.inShaderOk ? 2u : 1u) : 0u;
 		m_replayClCfK[0] = mtInfo.cfFold.kRgb[0]; m_replayClCfK[1] = mtInfo.cfFold.kRgb[1]; m_replayClCfK[2] = mtInfo.cfFold.kRgb[2];
 		uint32_t mapCnt = 0u;
-		UploadReplayClCbs(liveViewOverride, projScale, radarDYaw, m_subTickBackAlpha, true, buf.FrameSeq(), mapCnt);
+		if (!UploadReplayClCbs(liveViewOverride, projScale, radarDYaw, m_subTickBackAlpha, true, buf.FrameSeq(), mapCnt)) {
+			InvalidateReplayCl();
+			m_replayClFailedSeq = buf.FrameSeq();
+			InvalidateBindCache();
+			return false;
+		}
 		m_ctx->ExecuteCommandList(m_replayCl, FALSE);
 		m_lastResolvedMainSrv = m_replayClUsedMsaa2d ? m_msaa2dSrv : nullptr;
 		m_needBindReset = true; m_replayedSinceSim = true;

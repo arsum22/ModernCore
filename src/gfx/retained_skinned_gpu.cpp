@@ -301,7 +301,7 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 		if (r.indexCount != 0 && r.instanceCount != 0 && r.isLocalPed != 0u) { anyLocalPedRun = true; break; }
 	}
 	bool hasLiveLocalPed = false;
-	if (anyLocalPedRun && (m_curHasLiveView || m_recordingReplayCl) &&
+	if (anyLocalPedRun && m_curHasLiveView &&
 	    m_localPedBoneBuf && m_localPedBoneSrv && m_localPedDrawBuf && m_localPedDrawSrv &&
 	    mc::retained::HasLocalLivePose()) {
 		if (m_recordingReplayCl) {

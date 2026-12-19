@@ -668,7 +668,7 @@ private:
 	                             ID3D11DeviceContext1 *immCtx1, ID3D11RenderTargetView *effectiveMainRtv, bool directToBb,
 	                             bool usedMsaa2d, const D3DMATRIX *liveViewOverride, float projScale, float radarDYaw,
 	                             uint32_t passDrawCnt, uint32_t hudSavedDraws, bool anyRepHudCache);
-	void            UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float projScale, float radarDYaw,
+	bool            UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float projScale, float radarDYaw,
 	                                  float subTickBackAlpha, bool firstUpload, uint32_t frameSeq, uint32_t &outMaps);
 	void            FillVsFrameCb(FfpVsFrameCB &fcb, const D3DMATRIX &activeView, const D3DMATRIX &proj,
 	                              const D3DVIEWPORT9 &vp, bool useLiveView, float projScale,

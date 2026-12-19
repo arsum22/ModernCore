@@ -229,7 +229,7 @@ public:
 	void BeginReplayClRecord();
 	bool EndReplayClRecord(bool &outHasTrans, float outTransCamPos[3]);
 	const char *LastClAbortReason() const { return m_clAbortReason; }
-	void UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx, const D3DMATRIX *liveViewOverride,
+	bool UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx, const D3DMATRIX *liveViewOverride,
 	                            float projScale, float subTickBackAlpha, bool firstUpload,
 	                            uint32_t frameSeq = 0u, uint32_t *outMaps = nullptr);
 	void SetAnisoTier(uint8_t tier) { m_anisoTier = tier; }

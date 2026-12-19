@@ -115,7 +115,7 @@ void RetainedGpuRenderer::Shutdown() { ShutdownMotionResources(); }
 void RetainedGpuRenderer::SetNextBatchRawEnv(const RetainedFrameEnv &, bool) {}
 void RetainedGpuRenderer::BeginReplayClRecord() {}
 bool RetainedGpuRenderer::EndReplayClRecord(bool &, float[3]) { return true; }
-void RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *, const D3DMATRIX *, float, float, bool, uint32_t, uint32_t *) {}
+bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *, const D3DMATRIX *, float, float, bool, uint32_t, uint32_t *) { return true; }
 void RetainedGpuRenderer::FlushPrepSkipUploads() {}
 bool RetainedGpuRenderer::IsReplayViewInWideGuard(const D3DMATRIX &, float) const { return true; }
 void RetainedGpuRenderer::UploadMeshVerts(uint32_t, const CanonicalRigidVertex *, uint32_t) {}

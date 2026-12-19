@@ -154,46 +154,44 @@ bool RetainedGpuRenderer::EndReplayClRecord(bool &outHasTrans, float outTransCam
 	return !m_clAborted;
 }
 
-void RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx,
+bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx,
                                                  const D3DMATRIX *liveViewOverride,
                                                  float projScale, float subTickBackAlpha,
                                                  bool firstUpload, uint32_t frameSeq,
                                                  uint32_t *outMaps)
 {
 	if (!immCtx)
-		return;
+		return false;
 	mc::retained::BeginRtLocalLivePoseFrame(mc::input::Camera1000Hz::Instance().LastRtEvalQpc());
-	if (liveViewOverride && mc::retained::HasLocalLivePose()) {
+	const bool livePose = liveViewOverride && mc::retained::HasLocalLivePose();
+	if (livePose)
 		ApplyLiveLocalMotionOverrides(immCtx, (frameSeq != 0u) ? frameSeq : m_curFrameSeq);
-		if (m_clLocalPedDrawCount > 0u && m_localPedDrawBuf && m_localPedBoneBuf) {
-			if (firstUpload && m_clLocalPedDraws.size() >= m_clLocalPedDrawCount) {
-				D3D11_MAPPED_SUBRESOURCE dms{};
-				if (SUCCEEDED(immCtx->Map(m_localPedDrawBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &dms))) {
-					if (dms.pData) memcpy(dms.pData, m_clLocalPedDraws.data(), m_clLocalPedDrawCount * sizeof(GpuDrawItem));
-					immCtx->Unmap(m_localPedDrawBuf, 0);
-					if (outMaps) ++(*outMaps);
-				}
-			}
-			float liveBones[mc::retained::kMaxLocalLiveBones * 12u];
-			uint32_t liveCnt = 0u;
-			int64_t evalQpc = mc::input::Camera1000Hz::Instance().LastRtEvalQpc();
-			if (evalQpc <= 0) {
-				LARGE_INTEGER nowLi{};
-				QueryPerformanceCounter(&nowLi);
-				evalQpc = nowLi.QuadPart;
-			}
-			if (mc::retained::ReadLocalPedLivePose(liveBones, liveCnt, evalQpc) && liveCnt > 0u) {
-				D3D11_MAPPED_SUBRESOURCE lms{};
-				if (SUCCEEDED(immCtx->Map(m_localPedBoneBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &lms))) {
-					if (lms.pData) memcpy(lms.pData, liveBones, liveCnt * 12u * sizeof(float));
-					immCtx->Unmap(m_localPedBoneBuf, 0);
-					if (outMaps) ++(*outMaps);
-				}
-			}
+	if (m_clLocalPedDrawCount > 0u) {
+		// Recorded draws bind the live palette, so ordinary replay must handle missing poses.
+		if (!livePose || !m_localPedBoneBuf || !m_localPedDrawBuf) return false;
+		int64_t evalQpc = mc::input::Camera1000Hz::Instance().LastRtEvalQpc();
+		if (evalQpc <= 0) {
+			LARGE_INTEGER now{};
+			QueryPerformanceCounter(&now);
+			evalQpc = now.QuadPart;
 		}
+		float liveBones[mc::retained::kMaxLocalLiveBones * 12u];
+		uint32_t liveCnt = 0u;
+		if (!mc::retained::ReadLocalPedLivePose(liveBones, liveCnt, evalQpc) || liveCnt == 0u) return false;
+		auto upload = [&](ID3D11Buffer *buffer, const void *data, size_t bytes) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(immCtx->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+			if (mapped.pData) memcpy(mapped.pData, data, bytes);
+			immCtx->Unmap(buffer, 0);
+			if (mapped.pData && outMaps) ++(*outMaps);
+			return mapped.pData != nullptr;
+		};
+		if (!upload(m_localPedBoneBuf, liveBones, liveCnt * 12u * sizeof(float))) return false;
+		if (firstUpload && (m_clLocalPedDraws.size() < m_clLocalPedDrawCount ||
+		    !upload(m_localPedDrawBuf, m_clLocalPedDraws.data(), m_clLocalPedDrawCount * sizeof(GpuDrawItem)))) return false;
 	}
 	if (m_clSlotCount == 0u)
-		return;
+		return true;
 	const bool subTickSame = !firstUpload && (fabsf(subTickBackAlpha - m_clLastSubTick) < 1e-6f);
 	for (uint32_t s = 0; s < m_clSlotCount; ++s) {
 		const ClFrameSlot &slot = m_clSlots[s];
@@ -227,6 +225,7 @@ void RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx,
 	}
 	m_clLastSubTick = subTickBackAlpha;
 	m_frameCbUsed   = 0u;
+	return true;
 }
 
 bool RetainedGpuRenderer::IsReplayViewInWideGuard(const D3DMATRIX &liveView, float projScale) const
