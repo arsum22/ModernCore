@@ -3,6 +3,7 @@
 
 #include "readback_profile.h"
 #include "debug_skin.h"
+#include "debug_drive.h"
 
 #include <atomic>
 #include <stdint.h>
@@ -55,7 +56,8 @@ struct DebugSimBudget {
 
 // Hot-path hooks (call only when IsDebugSessionActive() is true; < 1 us overhead).
 void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, float presMs,
-                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt, uint32_t targetHz, float paceMs);
+                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt, uint32_t targetHz, float paceMs,
+                               uint64_t frameId = 0);
 
 struct DebugDisplayFrame {
 	uint64_t frameId = 0;
@@ -127,6 +129,7 @@ struct TickActivity {
 };
 
 struct DebugSimCpuSample {
+	DebugDriveTick drive{};
 	TickActivity activity{};
 	ReadbackProfile readbacks{};
 	int64_t  gameBeginQpc = 0, sceneBeginQpc = 0, sceneEndQpc = 0, presentBeginQpc = 0;

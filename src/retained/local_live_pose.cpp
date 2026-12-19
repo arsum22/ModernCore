@@ -165,7 +165,10 @@ inline void TrackPoseRt(RtPoseTracker &t, const float curPos[3], const float cur
                         std::atomic<uint32_t> *angRev, std::atomic<uint32_t> *maxAngTenth, uint32_t frameSeq = 0)
 {
 	const uint32_t curGen = g_rtTrackGen.load(std::memory_order_acquire);
-	if (t.seenGen != curGen || (t.prevQpc > 0 && (nowQpc - t.prevQpc) > (g_qpcFreq / 20LL))) {
+	const bool gap = t.prevQpc > 0 && (nowQpc - t.prevQpc) > (g_qpcFreq / 20LL);
+	if (gap && kind == 3u && g_driveExec && g_driveExec->seq == frameSeq)
+		g_driveExec->reasons |= DebugDriveExec::TrackerGap;
+	if (t.seenGen != curGen || gap) {
 		t.seenGen = curGen; t.hasPrev = false; t.hasStep = false; t.hasDq = false;
 	}
 	if (t.hasPrev) {
@@ -198,6 +201,12 @@ inline void TrackPoseRt(RtPoseTracker &t, const float curPos[3], const float cur
 				}
 				if (dDeg > 0.25f) { t.prevDq[0] = dq[0]; t.prevDq[1] = dq[1]; t.prevDq[2] = dq[2]; t.hasDq = true; }
 			}
+			if (kind == 3u && g_driveExec && g_driveExec->seq == frameSeq) {
+				g_driveExec->stepM = dM;
+				g_driveExec->dtMs = dtMs;
+				g_driveExec->turnDeg = dDeg;
+				g_driveExec->reversed = rev;
+			}
 			if (kind == 0u && dCm >= 3.0f) g_stPedJumpGe3.fetch_add(1u, std::memory_order_relaxed);
 			if (rev || dCm >= 3.0f || dDeg >= 6.0f || extraCm >= 2.0f)
 				mc::DebugSessionRecordPoseGlitch(kind, dtMs, alpha, ageMs, dCm, dDeg, 0u, rev, false, extraCm, frameSeq, nowQpc);
@@ -219,9 +228,11 @@ inline float MapSmoothAlphaPose(float rawA)
 	if (rawA <= 0.0f) return 0.0f;
 	return (rawA <= 1.0f) ? rawA : 1.0f;
 }
-inline void InterpRigidPose(const RigidPose &a, const RigidPose &b, float t, RigidPose &out, float maxD2 = 16.0f)
+inline bool InterpRigidPose(const RigidPose &a, const RigidPose &b, float t, RigidPose &out, float maxD2 = 16.0f)
 {
-	if (!InterpRigidPoseFieldsInternal(a.pos, a.quat, a.scale, a.flipped, b.pos, b.quat, b.scale, b.flipped, t, out.pos, out.quat, out.scale, out.flipped, maxD2)) out = b;
+	const bool ok = InterpRigidPoseFieldsInternal(a.pos, a.quat, a.scale, a.flipped, b.pos, b.quat, b.scale, b.flipped, t, out.pos, out.quat, out.scale, out.flipped, maxD2);
+	if (!ok) out = b;
+	return ok;
 }
 
 inline void QuatMulConjB(const float a[4], const float b[4], float out[4]) { QuatMulConjBInternal(a, b, out); }
@@ -944,17 +955,42 @@ bool ReadLocalAttachLiveDeltas(uint32_t frameSeq, LiveAttachBatch &outBatch, int
 
 bool EvalRtVehDelta(uint32_t frameSeq, LiveRigidDelta &outDelta, int64_t nowQpc, uint32_t *outIds, uint32_t *outCount)
 {
-	if (frameSeq == 0u || !HasLocalLivePose()) return false;
+	using D = DebugDriveExec;
+	auto *diag = outIds && g_driveExec && g_driveExec->seq == frameSeq ? g_driveExec : nullptr;
+	auto reject = [diag](uint32_t reason) { if (diag) diag->reasons |= reason; return false; };
+	if (frameSeq == 0u || !HasLocalLivePose()) return reject(D::NoLive);
 	EnsureQpcFreq();
-	if (!LatchRtSnap(nowQpc)) return false;
+	if (!LatchRtSnap(nowQpc)) return reject(D::NoSnapshot);
 	const FrameAnchor &anc = g_rtSnap.anchors[frameSeq & (kAnchorSlots - 1u)];
-	if (anc.frameSeq != frameSeq) { if (outIds && g_rtSnap.hasVeh) g_stVehSeqMiss.fetch_add(1u, std::memory_order_relaxed); return false; }
+	if (anc.frameSeq != frameSeq) {
+		if (outIds && g_rtSnap.hasVeh) g_stVehSeqMiss.fetch_add(1u, std::memory_order_relaxed);
+		return reject(D::WrongSeq);
+	}
 	const int64_t pubQpc = g_rtSnap.vehPublishQpc, perQpc = (g_rtSnap.vehPeriodQpc > 0) ? g_rtSnap.vehPeriodQpc : g_rtSnap.periodQpc;
-	if (!g_rtSnap.hasVeh || !anc.hasVeh || anc.vehCount == 0u || anc.vehCount > kMaxLocalMotionSlots || !RtPoseUsable(nowQpc, pubQpc) || mc::input::Camera1000Hz::Instance().LastRtSnapFallback()) return false;
-	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && g_rtSnap.hasPrevVeh && perQpc > 0) ? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc))) : 1.0f;
+	if (!g_rtSnap.hasVeh) return reject(D::NoVehicle);
+	if (!anc.hasVeh) return reject(D::NoAnchor);
+	if (anc.vehCount == 0u || anc.vehCount > kMaxLocalMotionSlots) return reject(D::BadSlots);
+	if (diag) {
+		diag->slots = anc.vehCount;
+		diag->periodMs = static_cast<float>(perQpc * 1000.0 / g_qpcFreq);
+		if (pubQpc > 0) diag->ageMs = static_cast<float>((nowQpc - pubQpc) * 1000.0 / g_qpcFreq);
+	}
+	if (!RtPoseUsable(nowQpc, pubQpc)) return reject(D::Stale);
+	if (mc::input::Camera1000Hz::Instance().LastRtSnapFallback()) return reject(D::CameraFallback);
+	const bool snapped = mc::input::Camera1000Hz::Instance().LastRtSnapped();
+	const float alpha = (!snapped && g_rtSnap.hasPrevVeh && perQpc > 0) ? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc))) : 1.0f;
 	RigidPose live{};
-	if (g_rtSnap.hasPrevVeh && fabsf(alpha - 1.0f) > 1e-4f) InterpRigidPose(g_rtSnap.prevVeh, g_rtSnap.currVeh, alpha, live, g_rtSnap.vehMaxD2);
-	else live = g_rtSnap.currVeh;
+	if (g_rtSnap.hasPrevVeh && fabsf(alpha - 1.0f) > 1e-4f) {
+		const bool ok = InterpRigidPose(g_rtSnap.prevVeh, g_rtSnap.currVeh, alpha, live, g_rtSnap.vehMaxD2);
+		if (diag && !ok) diag->reasons |= D::Rejected;
+	} else live = g_rtSnap.currVeh;
+	if (diag) {
+		diag->pose = true;
+		diag->poseAlpha = alpha;
+		if (snapped) diag->reasons |= D::CameraSnap;
+		if (!g_rtSnap.hasPrevVeh) diag->reasons |= D::NoPrev;
+		if (perQpc <= 0) diag->reasons |= D::NoPeriod;
+	}
 	if (outIds && outCount) {
 		const float ageMs = static_cast<float>(static_cast<double>(nowQpc - pubQpc) * 1000.0 / static_cast<double>(g_qpcFreq));
 		TrackPoseRt(g_rtTrkVeh, live.pos, live.quat, nowQpc, 3u, alpha, ageMs, 0.0f, g_stVehMaxJumpMm, &g_stVehPosRev, &g_stVehAngRev, &g_stVehMaxAngTenthDeg, frameSeq);

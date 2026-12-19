@@ -2,6 +2,7 @@
 #include "debug_session.h"
 #include "debug_cpu_profiler.h"
 #include "debug_latency.h"
+#include "debug_jitter.h"
 #include "build_identity.h"
 #include "debug_session_cam_deep.h"
 #include "config.h"
@@ -145,6 +146,9 @@ void HistAdd(Hist8 &h, float v, const float edges[8])
 }
 
 struct SessionState {
+	DebugJitter simCadence{}, renderCadence{};
+	LARGE_INTEGER cadenceOrigin{};
+	double cadenceScale{};
 	DebugLatency simLatency{}, renderLatency{};
 	DebugGpuSpans gpuSpans{};
 	double gpuPaceMs = 0;
@@ -370,6 +374,8 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	out += line;
 	snap.renderLatency.Append(out, "render");
 	snap.simLatency.Append(out, "sim");
+	snap.renderCadence.Append(out, "render");
+	snap.simCadence.Append(out, "sim");
 	sprintf_s(line, "[MC_PRESENT focused=%u gpuPaceMs=%.3f peakGpuPaceMs=%.3f peakFrame=%llu]\n",
 	          snap.focusedFrames, snap.gpuPaceMs, snap.peakGpuPaceMs, static_cast<unsigned long long>(snap.peakGpuPaceFrame));
 	out += line;
@@ -752,6 +758,10 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 	std::destroy_at(&g_sess);
 	std::construct_at(&g_sess);
 	DebugSessionExtraReset(!silent);
+	LARGE_INTEGER frequency{};
+	QueryPerformanceFrequency(&frequency);
+	QueryPerformanceCounter(&g_sess.cadenceOrigin);
+	g_sess.cadenceScale = 1e6 / frequency.QuadPart;
 	DebugSessionCamReset();
 	DebugDeepReset();
 	g_sess.startMs   = now;
@@ -892,14 +902,25 @@ void DebugSessionPollTick()
 		FinalizeAndUploadSession();
 }
 
+static void StampJitter(DebugJitter::Event *event)
+{
+	if (!event) return;
+	LARGE_INTEGER now{};
+	QueryPerformanceCounter(&now);
+	const double us = (now.QuadPart - g_sess.cadenceOrigin.QuadPart) * g_sess.cadenceScale;
+	if (us > 0 && us < UINT32_MAX) event->elapsed = static_cast<uint32_t>(us);
+}
+
 void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, float presMs,
-                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt, uint32_t targetHz, float paceMs)
+                               uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt, uint32_t targetHz, float paceMs,
+                               uint64_t frameId)
 {
 	if (!g_debugSessionActive.load(std::memory_order_relaxed))
 		return;
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
 		g_sess.simLatency.Record(simDtMs);
+		StampJitter(g_sess.simCadence.Record(true, frameId, simDtMs, targetHz, false, 0, presMs, paceMs));
 		HistAdd(g_sess.hSimDtMs, simDtMs, kSimDtEdges);
 		g_sess.simBudget.Add(targetHz, simDtMs, paceMs, presMs);
 		if (IsFrameSpike(simDtMs, 15.0f, targetHz)) {
@@ -945,13 +966,18 @@ void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs,
 		}
 		if (display.focused) {
 			g_sess.renderLatency.Record(frameDtMs);
+			StampJitter(g_sess.renderCadence.Record(false, display.frameId, frameDtMs, GetMaxFps(),
+			                                        isReplay, execMs, presMs, display.gpuPaceMs));
 			++g_sess.focusedFrames;
 			g_sess.gpuPaceMs += display.gpuPaceMs;
 			if (display.gpuPaceMs > g_sess.peakGpuPaceMs) {
 				g_sess.peakGpuPaceMs = display.gpuPaceMs;
 				g_sess.peakGpuPaceFrame = display.frameId;
 			}
-		} else ++g_sess.renderLatency.dropped;
+		} else {
+			g_sess.renderCadence.Break();
+			++g_sess.renderLatency.dropped;
+		}
 		if (isReplay) ++g_sess.repFrames;
 		else          ++g_sess.simFrames;
 		if (frameDtMs > 0.0f) HistAdd(g_sess.hRenderDt, frameDtMs, kRenderDtEdges);

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
 #include "../core/log.h"
+#include "../core/debug_drive.h"
 #include "../input/camera_1000hz.h"
 #include "../retained/local_live_pose.h"
 
@@ -134,6 +135,7 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 	uint32_t vehCnt = 0u;
 	mc::retained::LiveRigidDelta vehD{};
 	const bool hasV = mc::retained::ReadLocalVehicleLiveDelta(fSeq, vehIds, vehCnt, vehD, evalQpc);
+	auto *diag = hasV && g_driveExec && g_driveExec->seq == fSeq ? g_driveExec : nullptr;
 
 	// Replay reuses the motion buffer, so expiry must overwrite the last live pose.
 	if (!hasA && !hasV && !m_motionHasLiveOverrides) return;
@@ -165,6 +167,12 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 	}
 	if (hasV) {
 		for (uint32_t i = 0; i < vehCnt; ++i) patchOne(vehIds[i], vehD, false);
+		if (diag) {
+			for (uint32_t i = 0; i < vehCnt; ++i) {
+				if (!vehIds[i] || vehIds[i] >= m_motionCpuCache.size()) diag->reasons |= DebugDriveExec::InvalidSlot;
+				else ++diag->applied;
+			}
+		}
 	}
 	if (!patched && !m_motionHasLiveOverrides) return;
 
@@ -182,6 +190,11 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 			m_motionHasLiveOverrides = patched;
 		}
 		ctx->Unmap(buf, 0);
+		if (ms.pData) return;
+	}
+	if (diag) {
+		diag->applied = 0;
+		diag->reasons |= DebugDriveExec::UploadFailed;
 	}
 }
 

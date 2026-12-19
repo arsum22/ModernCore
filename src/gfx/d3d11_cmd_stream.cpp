@@ -53,11 +53,14 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
                             float subTickAlpha, bool preserveReplay, float projScale, float radarDYaw, bool prepareOnly, bool willPinReplay)
 {
 	const bool dumping = DebugDumpBeginRenderExec(buf.FrameSeq(), isReplay);
+	const bool manual = g_manualTrace.load(std::memory_order_relaxed);
+	DebugDriveScope drive(manual && !preserveReplay ? g_debugCaptureId.load(std::memory_order_acquire) : 0u,
+	                      buf.FrameSeq(), liveViewOverride != nullptr, subTickAlpha, radarDYaw);
 	bool clDirectBb = false;
 	if (TryExecuteReplayCl(buf, isReplay, dumping, liveViewOverride, mainRtv, overrideMainRtv, subTickAlpha, projScale, radarDYaw, clDirectBb))
 		return clDirectBb;
 	const bool keepReplay = (!isReplay && preserveReplay);
-	m_retained.BeginSkinTrace(!keepReplay && g_manualTrace.load(std::memory_order_relaxed));
+	m_retained.BeginSkinTrace(!keepReplay && manual);
 	m_preserveReplayActive = keepReplay; m_inReplayExec = isReplay;
 	m_curRepMapCnt = 0u; m_curRepExtraDraws = 0u;
 	m_replayLiveView = liveViewOverride; m_replayProjScale = projScale; m_replayRadarDYaw = radarDYaw;

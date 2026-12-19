@@ -280,6 +280,7 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 		m_radarRx   = (c.rx > 1.0f) ? c.rx : 1.0f;
 		m_radarRy   = (c.ry > 1.0f) ? c.ry : 1.0f;
 		m_radarMode = c.mode;
+		if (g_driveExec && c.mode) ++g_driveExec->radar;
 		if (m_recordingReplayCl && c.mode != 0u) {
 			m_clHasRadar     = true;
 			m_clRadarRotated = (m_replayLiveView != nullptr) && (fabsf(m_replayRadarDYaw) > 1e-4f);
@@ -307,6 +308,10 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 				if (b > m_scissor.bottom) b = m_scissor.bottom;
 			}
 			D3D11_RECT rr{ l, t, (r > l) ? r : l, (b > t) ? b : t };
+			if (g_driveExec) {
+				++g_driveExec->clipped;
+				if (r <= l || b <= t) ++g_driveExec->emptyClip;
+			}
 			m_ctx->RSSetScissorRects(1, &rr);
 			m_radarScissorActive = true;
 			m_boundScissorValid  = false;

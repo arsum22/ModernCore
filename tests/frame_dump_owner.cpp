@@ -87,9 +87,9 @@ void RecordIntervals()
 	previous = id;
 	DebugSessionRecordRenderFrame(false, 900, 1, 2, 3, false, 0, {3, 100, false});
 	for (uint32_t i = 0; i < 1000; ++i) {
-		const float dt = i < 990 ? 4.0f : i < 999 ? 20.0f : 100.0f;
+		const float dt = i == 99 ? 8.0f : i < 991 ? 4.0f : i < 999 ? 20.0f : 100.0f;
 		DebugSessionRecordRenderFrame(i % 2 != 0, dt, 1, 2, 3, false, 0, {i, i == 99 ? 2.25f : 0.0f, true});
-		DebugSessionRecordSimTick(10, 0, 0, 1, 0, 0, 0, 100, 2);
+		DebugSessionRecordSimTick(i == 403 ? 13.f : 10.f, 0, 0, 1, 0, 0, 0, 100, 2);
 	}
 	DebugSessionRecordRenderFrame(true, 401, 0, 0, 0, true, 0);
 }
@@ -104,6 +104,10 @@ void CheckIntervals(bool silent)
 	Check(attached.find("p99Us=4000 p999Us=20000") != attached.npos, "Bad percentile rank or WSD counted");
 	Check(attached.find("low1=250.00 low01=50.00") != attached.npos, "Missing session lows");
 	Check(attached.find("[MC_LATENCY stream=sim n=1000") != attached.npos, "Missing SIM distribution");
+	Check(attached.find("[MC_JITTER stream=render frame=99 dtUs=8000 baseUs=4000 prevUs=4000 nextUs=4000") != attached.npos,
+	      "Sub-12ms render stutter is absent from the report");
+	Check(attached.find("[MC_JITTER stream=sim frame=0 dtUs=13000 baseUs=10000 prevUs=10000 nextUs=10000") != attached.npos,
+	      "Sub-15ms simulation stutter is absent from the report");
 	Check((attached.find("[MC_ACTIVITY_V1") == attached.npos) == silent, "Wrong attachment mode");
 	Check(attached.find(silent ? "mode=auto" : "mode=manual") != attached.npos, "Missing session mode");
 }

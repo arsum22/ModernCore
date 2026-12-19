@@ -163,7 +163,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			if (recording) {
 				if (tick.active)
 					mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, tick.texCrCnt,
-					                              tick.readbacks, tick.fonts, loop.FullTickTargetHz(), paceMs);
+					                              tick.readbacks, tick.fonts, loop.FullTickTargetHz(), paceMs, frameId);
 				const auto &motion = mc::retained::MotionTracker::Instance();
 				if (manual) cs.activity = mc::g_tickTimers.Take(s_qpcFreq.QuadPart);
 				cs.frameSeq = g_activeDev->CurrentFrameSeq();
@@ -171,9 +171,11 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				if (has3DView) {
 					cs.cameraMode = cam.LastMode();
 					cs.vehicleStepCm = motion.LocalVehicleStepCm(frameId);
+					if (manual) cs.drive = motion.DriveSample(frameId);
 					cs.vehicleCut = motion.SnappedLocalVehicle(frameId) != nullptr;
 					cs.cameraCut = cam.LastSimSnapped();
 				}
+				if (manual) cs.drive.progress = mc::g_stallProgress.Sample(now);
 				if (validScene && qBeg < qEnd) {
 					cs.gameBeginQpc = qPrevEnd;
 					cs.presentBeginQpc = presentStartQpc;

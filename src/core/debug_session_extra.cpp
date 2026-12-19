@@ -561,6 +561,12 @@ void DebugSessionRecordSbExec(uint8_t hiZPath, bool isReplay, bool fastCam, bool
 {
 	if (!IsDebugSessionActive()) return;
 	if (hiZPath < 5u) g_sbPath[hiZPath].fetch_add(1u, std::memory_order_relaxed);
+	if (g_driveExec) {
+		if (hiZPath < 5u) g_driveExec->hiZ |= 1u << hiZPath;
+		g_driveExec->fastCam += fastCam;
+		g_driveExec->visReset += visPrevCleared;
+		g_driveExec->cpuCut += cpuHiZCutCulled;
+	}
 	if (isReplay) g_sbReplay.fetch_add(1u, std::memory_order_relaxed);
 	if (fastCam) g_sbFastCam.fetch_add(1u, std::memory_order_relaxed);
 	if (visPrevCleared) g_sbVisPrevClr.fetch_add(1u, std::memory_order_relaxed);
@@ -590,6 +596,11 @@ void DebugSessionRecordTexPoolEvent(uint8_t kind)
 {
 	if (!IsDebugSessionActive() || kind >= 8u) return;
 	g_texPoolEvt[kind].fetch_add(1, std::memory_order_relaxed);
+	if (g_driveExec) {
+		g_driveExec->evicted += kind == 4u;
+		g_driveExec->budget += kind == 5u;
+		g_driveExec->allocFail += kind == 7u;
+	}
 }
 
 void DebugSessionRecordTexUploadPath(uint8_t kind)

@@ -47,6 +47,31 @@ inline void QuatRotVecPm(const float q[4], const float v[3], float out[3])
 // MotionTracker VehicleAttachLock & proximity helpers (kept here to stay <= 1000 LOC)
 // -----------------------------------------------------------------------------
 
+DebugDriveTick MotionTracker::DriveSample(uint64_t frameId) const
+{
+	DebugDriveTick d{};
+	if (frameId != m_curFrameId) return d;
+	d.flags = DebugDriveTick::Observed;
+	if (m_localVehRoot) d.flags |= DebugDriveTick::Local;
+	if (m_vehSnapCnt == kMaxVehSnaps) d.flags |= DebugDriveTick::Full;
+	d.snaps = m_frameSnaps;
+	d.wheels = m_frameWheelFb;
+	for (uint32_t i = 0; i < m_vehSnapCnt; ++i) {
+		const auto &v = m_vehSnaps[i];
+		const bool local = v.isLocal && v.root == m_localVehRoot;
+		const float *older = nullptr;
+		for (uint32_t j = 0; v.hasPrev && j < m_prevVehSnapCnt; ++j) {
+			const auto &p = m_prevVehSnaps[j];
+			if (p.root == v.root && p.isLocal == local && p.hasPrev) {
+				older = p.prevPos;
+				break;
+			}
+		}
+		d.Vehicle(local, v.pos, v.hasPrev ? v.prevPos : nullptr, v.quat, v.prevQuat, older);
+	}
+	return d;
+}
+
 float MotionTracker::LocalVehicleStepCm(uint64_t frameId) const
 {
 	if (frameId != m_curFrameId || !m_localVehRoot) return -1.0f;

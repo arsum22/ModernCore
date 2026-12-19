@@ -35,6 +35,8 @@ public:
 		r.us = elapsedUs;
 		r.id = s.frameId;
 		r.seq = s.frameSeq;
+		r.drive.sim = s.drive;
+		m_drive |= s.targetHz == 20 || s.drive.flags != 0 || s.vehicleStepCm >= 0;
 		r.work = Us(s.workMs);
 		r.game = Us(s.gameMs);
 		r.scene = Us(s.sceneMs);
@@ -82,6 +84,11 @@ public:
 			if (r.seq != s.frameSeq) continue;
 			if (s.clAbort) { ++r.aborts; return; }
 			if (!s.prepSkip) {
+				if (g_driveExec && g_driveExec->seq == s.frameSeq &&
+				    g_driveExec->capture == g_debugCaptureId.load(std::memory_order_acquire)) {
+					r.drive.Observe(*g_driveExec);
+					m_drive = true;
+				}
 				r.cfMode = s.cfValid ? s.cfMode : 0;
 				for (int c = 0; c < 3; ++c) {
 					const float value = s.cfKRgb[c];
@@ -191,6 +198,24 @@ public:
 		       "move_x,move_y,input_mask,shader_key,shader_max,cf_mode,cf_r,cf_g,cf_b\n";
 		out.append(activity, end);
 		out += "[/MC_ACTIVITY_V1]\n";
+		if (!m_drive) return;
+		// Reuse scratch on the worker. At 20 Hz even a 60 s drive usually fits this suffix.
+		char *drive = end;
+		uint32_t n = 0;
+		while (n < kept) {
+			const auto &r = m_rows[(m_count - 1 - n) % kCapacity];
+			char line[640];
+			const size_t size = r.drive.Write(line, r.id, r.seq);
+			if (static_cast<size_t>(end - drive) + size > 192u * 1024u) break;
+			drive -= size;
+			memcpy(drive, line, size);
+			++n;
+		}
+		sprintf_s(header, "[MC_DRIVE_V1 kept=%u omitted=%u]\n", n, m_count - n);
+		out += header;
+		out += DebugDriveRow::kColumns;
+		out.append(drive, end);
+		out += "[/MC_DRIVE_V1]\n";
 	}
 
 private:
@@ -201,6 +226,7 @@ private:
 	}
 
 	struct Row {
+		DebugDriveRow drive;
 		uint64_t id;
 		uint32_t us, seq, work, game, scene, post, pace, wait, present, create, upload;
 		uint32_t rb, rbUs, mapUs, target, gap, valid, rigid, skin, im3d, pass, text;
@@ -219,6 +245,7 @@ private:
 	std::unique_ptr<Row[]> m_rows;
 	uint32_t m_count = 0, m_unmatched = 0;
 	bool m_manual = false;
+	bool m_drive = false;
 };
 
 } // namespace mc

@@ -839,6 +839,7 @@ bool D3D11Executor::TryExecuteReplayCl(const FrameCmdBuffer &buf, bool isReplay,
 		if (mr) { m_ctx->CopyResource(mr, m_simStartColor); mr->Release(); }
 	}
 	m_ctx->ExecuteCommandList(m_replayCl, FALSE);
+	if (g_driveExec && m_clHasRadar) ++g_driveExec->cachedRadar;
 	m_lastResolvedMainSrv = m_replayClUsedMsaa2d ? m_msaa2dSrv : nullptr;
 	if (IsDebugSessionActive())
 		DebugSessionRecordExecInfo({ buf.FrameSeq(), m_replayClHudCached ? 1u : 0u, m_replayClDrawCalls, m_curRtW, m_curRtH, { m_replayClCfK[0], m_replayClCfK[1], m_replayClCfK[2] }, m_replayClCfFolded, true, m_replayClCfFolded != 0u, m_replayClCfFolded == 2u, m_replayClCfFolded == 2u, m_replayClDirectBb, m_replayClReusesOffRt, m_replayClBindsMain, m_replayClOverwritesMain, false, true, false });
