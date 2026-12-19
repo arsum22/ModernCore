@@ -673,6 +673,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexDeclaration(IDirect3DVerte
 	if (m_vdecl) m_vdecl->ReleasePrivate();
 	m_vdecl = d;
 	m_fvf   = nextFvf;
+	// Mods and state blocks can change the layout behind RenderWare's cache.
+	InvalidateRwVertexCache(true, reinterpret_cast<uintptr_t>(d));
 	auto &cmd = Cmd();
 	if (d) cmd.Retain(d);
 	cmd.Emit(CmdOp::SetVDecl, CmdSetVDecl{ d });

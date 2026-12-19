@@ -755,10 +755,13 @@ void ShutdownSupersededPluginGuard()
 	g_supersededGuardOn.store(false, std::memory_order_release);
 }
 
-void InvalidateRwVertexCache(bool includeFvf)
+void InvalidateRwVertexCache(bool includeFvf, uintptr_t boundDecl)
 {
 	if (!IsGta10US()) return;
-	*reinterpret_cast<uint32_t *>(gta::kRwD3D9LastVertexDecl) = 0xFFFFFFFFu;
+	auto &lastDecl = *reinterpret_cast<uint32_t *>(gta::kRwD3D9LastVertexDecl);
+	// Some native draw paths publish their declaration before calling the device.
+	if (lastDecl != boundDecl)
+		lastDecl = 0xFFFFFFFFu;
 	if (includeFvf)
 		*reinterpret_cast<uint32_t *>(gta::kRwD3D9LastFvf) = 0xFFFFFFFFu;
 }

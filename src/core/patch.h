@@ -44,6 +44,6 @@ void InstallSupersededPluginGuard();
 void ShutdownSupersededPluginGuard();
 
 // Invalidates RenderWare's CPU-side LastVertexDeclaration (and optionally LastFVF) cache on GTA:SA 1.0 US.
-void InvalidateRwVertexCache(bool includeFvf);
+void InvalidateRwVertexCache(bool includeFvf, uintptr_t boundDecl = UINTPTR_MAX);
 
 } // namespace mc
