@@ -372,10 +372,32 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateTexture(IDirect3DBaseTexture9
 		return D3DERR_INVALIDCALL;
 	auto *st = static_cast<D11Texture9 *>(src);
 	auto *dt = static_cast<D11Texture9 *>(dst);
-	const UINT lvls = (std::min)(st->Levels(), dt->Levels());
-	for (UINT l = 0; l < lvls; ++l) {
-		if (st->Surface(l) && dt->Surface(l))
-			StretchRect(st->Surface(l), nullptr, dt->Surface(l), nullptr, D3DTEXF_NONE);
+	if (st == dt || st->Format() != dt->Format() || st->Pool() != D3DPOOL_SYSTEMMEM ||
+	    dt->Pool() != D3DPOOL_DEFAULT || (st->HasAutoGenMips() && !dt->HasAutoGenMips()))
+		return D3DERR_INVALIDCALL;
+	const UINT srcLevels = st->Levels();
+	const UINT count = dt->HasAutoGenMips() ? 1u : dt->Levels();
+	if (!count || count > srcLevels) return D3DERR_INVALIDCALL;
+
+	// Ordinary chains align at the smallest mip. Autogen copies only the source level matching destination level zero.
+	UINT first = srcLevels - count;
+	if (dt->HasAutoGenMips()) {
+		for (first = 0; first < srcLevels; ++first) {
+			const auto *surface = st->Surface(first);
+			if (surface && surface->Desc().Width == dt->Width() && surface->Desc().Height == dt->Height()) break;
+		}
+		if (first == srcLevels) return D3DERR_INVALIDCALL;
+	}
+	for (UINT level = 0; level < count; ++level) {
+		const auto *s = st->Surface(first + level);
+		const auto *d = dt->Surface(level);
+		if (!s || !d || !s->D3DTex() || !d->D3DTex() ||
+		    s->Desc().Width != d->Desc().Width || s->Desc().Height != d->Desc().Height)
+			return D3DERR_INVALIDCALL;
+	}
+	for (UINT level = 0; level < count; ++level) {
+		const HRESULT hr = StretchRect(st->Surface(first + level), nullptr, dt->Surface(level), nullptr, D3DTEXF_NONE);
+		if (FAILED(hr)) return hr;
 	}
 	return D3D_OK;
 }

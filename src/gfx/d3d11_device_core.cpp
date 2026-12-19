@@ -864,6 +864,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 	FrameCmdBuffer *pCmd = nullptr;
 	const bool inOffSr = CheckOffscreenStretchRect(s, d, pCmd);
 	auto &cmd = *pCmd;
+	if (!cmd.CanReplay()) return D3DERR_OUTOFVIDEOMEMORY;
 	cmd.Retain(s); cmd.Retain(d);
 	if (!inOffSr) MarkRtWritten(d);
 	CmdStretchRect c{};
@@ -896,6 +897,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 	if (dstR) c.dstRect = *dstR;
 	c.linearFilter = (filter >= D3DTEXF_LINEAR) ? 1u : 0u;
 	cmd.Emit(CmdOp::StretchRect, c);
+	if (!cmd.CanReplay()) return D3DERR_OUTOFVIDEOMEMORY;
 	if (d->Subresource() == 0 && d->OwnerTex() && d->OwnerTex()->HasAutoGenMips() && d->OwnerTex()->FullSrv()) { RecordGenerateMips(d->OwnerTex(), d->OwnerTex()->FullSrv()); d->OwnerTex()->MarkAllMipsUploaded(); }
 	return D3D_OK;
 }
