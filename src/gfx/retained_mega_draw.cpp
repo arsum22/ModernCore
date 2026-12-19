@@ -723,6 +723,7 @@ void RetainedGpuRenderer::RunSuperBucketCullAndDraw(uint32_t phase, uint32_t dra
 	csCb.csParams[0] = (useHiZ && m_hiZValid) ? 1.0f : 0.0f;
 	csCb.csParams[1] = BitCastU32ToFloat(p0ArgBase);
 	csCb.csParams[2] = BitCastU32ToFloat(MaxMergedRefs());
+	csCb.csParams[3] = (snapStats && phase == 1u && csCb.csParams[0] > 0.0f) ? 1.0f : 0.0f;
 	csCb.csDims[0]   = static_cast<float>(m_hiZW ? m_hiZW : 1u);
 	csCb.csDims[1]   = static_cast<float>(m_hiZH ? m_hiZH : 1u);
 	csCb.csDims[2]   = BitCastU32ToFloat(sbArgBase);
@@ -748,7 +749,7 @@ void RetainedGpuRenderer::RunSuperBucketCullAndDraw(uint32_t phase, uint32_t dra
 	ID3D11ShaderResourceView *nullSrvs7[7] = {}; ID3D11UnorderedAccessView *nullUavs7[7] = {};
 	m_ctx->CSSetShaderResources(0, 2, nullSrvs7); m_ctx->CSSetUnorderedAccessViews(0, 6, nullUavs7, nullptr);
 	if (snapStats && snapSlot < 2u && m_cullStage[snapSlot]) {
-		D3D11_BOX bx{ 0, 0, 0, 4u, 1, 1 };
+		D3D11_BOX bx{ 0, 0, 0, snapSlot == 1u ? 16u : 4u, 1, 1 };
 		m_ctx->CopySubresourceRegion(m_cullStage[snapSlot], 0, 0, 0, 0, m_packDispatchBuf, 0, &bx);
 	}
 	ID3D11ShaderResourceView *packSrvs[2] = { m_megaIbSrv, m_visDrawSrv };
@@ -904,8 +905,9 @@ bool RetainedGpuRenderer::ExecuteSuperBucketBatch(const FrameCB &baseCb, const R
 				                          m_bsOpaque, m_dsWrite, true, true, snapNow, 1u);
 				MergeSuperBucketP1IntoP0(b.sbArgBaseP0, b.sbArgBaseP1, static_cast<uint32_t>(b.superBuckets[0].size()));
 				b.sbSimValid = true;
-				b.sbHiZBaked = true;
-				if (snapNow) {
+				b.sbHiZBaked = m_hiZValid;
+				if (snapNow && m_hiZValid) {
+					m_hiZProbePending = false;
 					m_cullUsedSbStats = true;
 					m_cullGroups[0]   = 1u;
 					m_cullGroups[1]   = 1u;

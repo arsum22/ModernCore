@@ -244,6 +244,7 @@ void RunSuite1_Shaders(ID3D11Device *dev, std::string &outFfpVsSrc, std::string 
 		{ "PsRetainedIm3D", retAll, "PsRetainedIm3D", "ps_5_0" },
 		{ "PsRetainedIm3DOpaque", retAll, "PsRetainedIm3DOpaque", "ps_5_0" },
 		{ "CsHiZInit4Mips", retAll, "CsHiZInit4Mips", "cs_5_0" },
+		{ "CsHiZInit4MipsMsaa", retAll, "CsHiZInit4MipsMsaa", "cs_5_0" },
 		{ "CsHiZDown3Mips", retAll, "CsHiZDown3Mips", "cs_5_0" },
 		{ "CsCullDraws", retAll, "CsCullDraws", "cs_5_0" },
 		{ "CsCullSuperBuckets", retAll, "CsCullSuperBuckets", "cs_5_0" },

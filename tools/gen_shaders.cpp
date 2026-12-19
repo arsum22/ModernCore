@@ -123,6 +123,7 @@ int main(int argc, char **argv)
 		{ "PsRetainedIm3D",              "ps_5_0", &retAll },
 		{ "PsRetainedIm3DOpaque",        "ps_5_0", &retAll },
 		{ "CsHiZInit4Mips",              "cs_5_0", &retAll },
+		{ "CsHiZInit4MipsMsaa",          "cs_5_0", &retAll },
 		{ "CsHiZDown3Mips",              "cs_5_0", &retAll },
 		{ "CsCullDraws",                 "cs_5_0", &retAll },
 		{ "CsCullSuperBuckets",          "cs_5_0", &retAll },

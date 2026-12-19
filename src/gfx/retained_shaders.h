@@ -28,6 +28,7 @@ struct RetainedShaders {
 	ID3D11PixelShader   *psIm3D              = nullptr;
 	ID3D11PixelShader   *psIm3DOpaque        = nullptr;
 	ID3D11ComputeShader *csHiZInit4          = nullptr;
+	ID3D11ComputeShader *csHiZInit4Msaa      = nullptr;
 	ID3D11ComputeShader *csHiZDown3          = nullptr;
 	ID3D11ComputeShader *csCull              = nullptr;
 	ID3D11ComputeShader *csCullSB            = nullptr;

@@ -269,11 +269,8 @@ void RetainedGpuRenderer::Shutdown()
 	ShutdownMotionResources();
 	ShutdownSkinnedAndIm3DResources();
 	ShutdownCpuHiZ();
-	for (uint32_t m = 0; m < kHiZMips; ++m) {
-		rel(m_hiZMipSrv[m]);
-		rel(m_hiZMipUav[m]);
-	}
-	rel(m_hiZMip3CopySrv); rel(m_hiZMip3Copy); rel(m_hiZFullSrv); rel(m_hiZTex);
+	for (auto &uav : m_hiZMipUav) rel(uav);
+	rel(m_hiZFullSrv); rel(m_hiZTex);
 	rel(m_smpTrilinear); rel(m_smpAniso4); rel(m_smpLinear); rel(m_bsOpaque); rel(m_bsAlpha);
 	rel(m_dsWrite); rel(m_dsReadOnly); rel(m_rsCullCcw); rel(m_rsCullCw); rel(m_rsCullNone);
 	for (uint32_t r = 0; r < kRingCount; ++r) {
@@ -873,9 +870,13 @@ void RetainedGpuRenderer::ExecuteBatch(const RetainedFrameEnv &env, const Retain
 	if (m_recordingReplayCl && m_clAborted)
 		return;
 
-	bool depthSingleSample = false;
-	if (depthSrv) { D3D11_SHADER_RESOURCE_VIEW_DESC dsd{}; depthSrv->GetDesc(&dsd); depthSingleSample = (dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D); }
-	const bool doHiZBase = !m_useDefaultSrvRing && g_cfg.hiZCulling && depthSingleSample && curDsv && env.rtWidth >= 128u && env.rtHeight >= 128u;
+	bool depthSampleable = false;
+	if (depthSrv) {
+		D3D11_SHADER_RESOURCE_VIEW_DESC dsd{};
+		depthSrv->GetDesc(&dsd);
+		depthSampleable = dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D || dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS;
+	}
+	const bool doHiZBase = !m_useDefaultSrvRing && g_cfg.hiZCulling && depthSampleable && curDsv && env.rtWidth >= 128u && env.rtHeight >= 128u;
 	if (!isReplay && !m_hiZCamCheckedThisFrame) {
 		const float dx = env.camPos[0] - m_lastHiZCamPos[0], dy = env.camPos[1] - m_lastHiZCamPos[1], dz = env.camPos[2] - m_lastHiZCamPos[2];
 		const float stepSq = dx * dx + dy * dy + dz * dz;

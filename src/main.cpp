@@ -234,7 +234,8 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		mc::LogInfo("STAT L=L%u Sim=%.1fHz(max=%.1fms) Render=%.1fFPS(avg=%.1f,1%%=%.0f,0.1%%=%.0f,max=%.1fms,cap=%u) Replay/s=%.0f RTms=%.2f/%.2f/%.2f Gpu=%.2fms(R:%.2f S:%.2f C:%.2f F:%.2f O:%.2f) Focus=%d VA=%uMB | "
 		            "Draws/f: Rigid=%u Skin=%u Im3D=%u Pass=%u WT=%u | Cam: ok=%d mode=%d rawPkt/s=%.0f | "
 		            "Diag: il=%u shd=%u tex=%u haz=%u rb=%u oom=%u peak=%uKB dxgi=%u fnt=%u/%u/%u cam=%u/%u/%u | "
-		            "Rep: gpu=%.2fms dc=%u(map=%u) dBb=%u cf=%u hud=%u(%u) cl=%u wsd=%u wait=%.2fms",
+		            "Rep: gpu=%.2fms dc=%u(map=%u) dBb=%u cf=%u hud=%u(%u) cl=%u wsd=%u wait=%.2fms | "
+		            "HiZ: single=%u msaa=%u occPct=%.1f",
 		            static_cast<unsigned>(mc::SentinelLevel()),
 		            loop.MeasuredSimHz(),
 		            maxSimDt,
@@ -275,7 +276,9 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		            rd.hudSavedDraws,
 		            static_cast<unsigned>(rd.clActive),
 		            rd.wsdCount,
-		            static_cast<double>(rd.avgWaitMs));
+		            static_cast<double>(rd.avgWaitMs),
+		            mc::TelemetryTakeHiZBuilds(false), mc::TelemetryTakeHiZBuilds(true),
+		            static_cast<double>(mc::TelemetryTakeHiZOcclusionPct()));
 	}
 }
 

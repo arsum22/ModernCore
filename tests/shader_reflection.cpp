@@ -223,6 +223,10 @@ void TestAllBuiltinShaders()
 	const std::vector<BindingExpect> kRetExpect = {
 		{ "RetainedFrameCB", 0u, 368u },
 		{ "RetainedCsCB",    1u, 48u },
+		{ "g_hiZDst0",       0u, 0u },
+		{ "g_hiZDst1",       1u, 0u },
+		{ "g_hiZDst2",       2u, 0u },
+		{ "g_hiZDst3",       3u, 0u },
 		{ "g_draws",         0u, 0u },
 		{ "g_bonePalette",   1u, 0u },
 		{ "g_texArray",      2u, 0u },
@@ -267,7 +271,7 @@ void TestAllBuiltinShaders()
 		VerifyShaderReflection(e, "ps_5_0", retAll, kRetExpect);
 
 	const char *kRetCs[] = {
-		"CsHiZInit4Mips", "CsHiZDown3Mips", "CsCullDraws",
+		"CsHiZInit4Mips", "CsHiZInit4MipsMsaa", "CsHiZDown3Mips", "CsCullDraws",
 		"CsCullSuperBuckets", "CsPackMergedRefs", "CsPackStaticRefs"
 	};
 	for (const char *e : kRetCs)
@@ -579,6 +583,6 @@ int main()
 		fprintf(stderr, "shader_reflection: FAILED (%d errors)\n", g_fails);
 		return 1;
 	}
-	printf("shader_reflection: PASS (62 built-in shaders reflected + 5 D3D9 SM2/SM3 transpiler WARP cases)\n");
+	printf("shader_reflection: PASS (63 built-in shaders reflected + 5 D3D9 SM2/SM3 transpiler WARP cases)\n");
 	return 0;
 }
