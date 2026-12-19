@@ -502,6 +502,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			const auto &c = *static_cast<const CmdStretchRect *>(pay);
 			flushSimDynPrimBatch();
 			m_canCoalesceDynPrim = false;
+			// The following partial upload only runs on the sim pass. Repeating its base copy erases new glyphs.
+			if (isReplay && c.preserveForUpload) break;
 			if (!effReusesOff && isReplay && mtInfo.liveStretchCount <= 16u) {
 				bool isLive = false;
 				for (uint32_t si = 0; si < mtInfo.liveStretchCount; ++si) {
@@ -517,7 +519,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			}
 			if (!isReplay && !keepReplay) {
 				if (c.srcTex) NoteDeadStretchSrvRead(c.srcTex);
-				if (ShouldSkipDeadSimStretch(mtInfo, cmdOff, c.dstTex)) { if (dumping) DebugDumpLine("  StretchRect [DEAD_SKIP] src=%ux%u -> dst=%ux%u", c.srcW, c.srcH, c.dstW, c.dstH); break; }
+				if (!c.preserveForUpload && ShouldSkipDeadSimStretch(mtInfo, cmdOff, c.dstTex)) { if (dumping) DebugDumpLine("  StretchRect [DEAD_SKIP] src=%ux%u -> dst=%ux%u", c.srcW, c.srcH, c.dstW, c.dstH); break; }
 			}
 			SwitchGpuProfBucket(GpuProfBucket::Off);
 			// An offscreen-only F8 flush reads the last composition. The multisampled surface ends before the HUD.

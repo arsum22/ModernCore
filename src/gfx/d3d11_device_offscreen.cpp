@@ -681,6 +681,7 @@ bool ProxyD3D11Device9::TryRenameTexForMidFrameOverwrite(D11Surface9 *owner, ID3
 		CmdStretchRect sr{};
 		sr.srcTex = oldTex; sr.srcSrv = oldSrv; sr.srcSubres = 0u; sr.srcW = pk.w; sr.srcH = pk.h;
 		sr.dstTex = newTex; sr.dstSubres = 0u; sr.dstW = pk.w; sr.dstH = pk.h;
+		sr.preserveForUpload = 1u;
 		cmd.Emit(CmdOp::StretchRect, sr);
 	}
 	RecyclePooledTex(pk, oldTex, oldSrv, oldSrvMip0);

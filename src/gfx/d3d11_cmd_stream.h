@@ -295,6 +295,7 @@ struct CmdStretchRect {
 	uint8_t                   hasDstRect;
 	uint8_t                   linearFilter;
 	uint8_t                   forceBlit;
+	uint8_t                   preserveForUpload;
 };
 
 struct CmdSetU32 {
