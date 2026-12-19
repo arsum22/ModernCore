@@ -705,6 +705,26 @@ void TestSamplerChannels(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Text
 	if (tex) tex->Release();
 }
 
+bool HasConditionalFogExponential(const std::vector<uint8_t> &dxbc)
+{
+	ID3DBlob *listing = nullptr;
+	if (dxbc.empty() || FAILED(D3DDisassemble(dxbc.data(), dxbc.size(), 0u, nullptr, &listing))) return false;
+	std::istringstream lines(std::string(static_cast<const char *>(listing->GetBufferPointer()), listing->GetBufferSize()));
+	listing->Release();
+	unsigned depth = 0u, exponentials = 0u;
+	for (std::string line; std::getline(lines, line);) {
+		const auto at = line.find_first_not_of(" \t");
+		if (at == std::string::npos) continue;
+		if (line.compare(at, 3u, "if_") == 0) ++depth;
+		else if (line.compare(at, 5u, "endif") == 0 && depth > 0u) --depth;
+		else if (line.compare(at, 4u, "exp ") == 0) {
+			if (depth == 0u) return false;
+			++exponentials;
+		}
+	}
+	return exponentials == 1u;
+}
+
 // Suite F: Regression proof for perspective pixel/table W-fog (D3D11 SV_POSITION.w == clip.w, NOT 1/clip.w!)
 // Covers both FFP (PsFfp::EvalFfpFog) and D3D9 SM 2.0 custom PS (Amazing Online #55245/#57314).
 void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx,
@@ -835,12 +855,14 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 	}
 
 	if (ts.ps) {
-		auto runCustomPsFogAt = [&](float depthZ) -> Rgba8 {
+		Check(HasConditionalFogExponential(ts.dxbc), "Custom PS2.0 must branch around exponential fog work and evaluate exp once");
+		Check(HasConditionalFogExponential(ts.dxbcAlphaTest), "Custom PS2.0 alpha-test variant must also branch around exponential fog work");
+		auto runCustomPsFogAt = [&](float depthZ, float mode = 1.0f) -> Rgba8 {
 			const DepthCb dc{ { depthZ, 0, 0, 0 } };
 			ctx->UpdateSubresource(cbDepth, 0, nullptr, &dc, 0, 0);
 			TranspFogCb tf{};
 			tf.fogColor[0] = 0.4f; tf.fogColor[1] = 0.6f; tf.fogColor[2] = 0.9f; tf.fogColor[3] = 1.0f;
-			tf.fogParams[0] = 150.0f; tf.fogParams[1] = 1.0f / 100.0f; tf.fogParams[2] = 1.0f; tf.fogParams[3] = 1.0f; // linear W-fog
+			tf.fogParams[0] = 150.0f; tf.fogParams[1] = 1.0f / 100.0f; tf.fogParams[2] = 0.01f; tf.fogParams[3] = mode;
 			ctx->UpdateSubresource(cbTrFog, 0, nullptr, &tf, 0, 0);
 			ctx->ClearRenderTargetView(rtv, kBlack);
 			ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -862,6 +884,10 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 		      "Custom PS2.0 W-fog z=100m expected ~50%% fog (51,186,115), got (%u,%u,%u)", custMid.r, custMid.g, custMid.b);
 		Check(NearCol(custFar, 102, 153, 230),
 		      "Custom PS2.0 W-fog z=160m expected 100%% fog (102,153,230), got (%u,%u,%u)", custFar.r, custFar.g, custFar.b);
+		Check(NearCol(runCustomPsFogAt(100.0f, 0.0f), 0, 220, 0), "Custom PS2.0 fog disabled preserves source RGB");
+		Check(NearCol(runCustomPsFogAt(50.0f, 2.0f), 40, 194, 91), "Custom PS2.0 exponential fog keeps its falloff");
+		Check(NearCol(runCustomPsFogAt(50.0f, 3.0f), 23, 205, 51), "Custom PS2.0 squared-exponential fog keeps its falloff");
+		Check(NearCol(runCustomPsFogAt(100.0f, 4.0f), 0, 220, 0), "Custom PS2.0 vertex fog uses the vertex factor of one");
 	}
 
 	TestSamplerChannels(dev, ctx, rtTex, rtv);

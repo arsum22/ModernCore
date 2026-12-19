@@ -472,6 +472,9 @@ uint64_t HashBytecode(const DWORD *p, size_t n)
 		h = (h ^ b[i]) * 1099511628211ull;
 	// Only invalidate old translations that aliased upper PS slots or dropped VS texture reads.
 	if (NeedsSamplerCacheRefresh(p, n)) h = (h ^ kPixelSamplerCount) * 1099511628211ull;
+	// Only legacy pixel shaders emit the fog epilogue.
+	if (n != 0u && (p[0] >> 16) == 0xffffu && ((p[0] >> 8) & 0xffu) < 3u)
+		h = (h ^ 0x464F4702ull) * 1099511628211ull;
 	return h;
 }
 
@@ -1056,10 +1059,24 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		psBody += (out.majorVer < 2) ? "\tfloat4 _mcOut = r0;\n" : "\tfloat4 _mcOut = oColor;\n";
 		std::string fogEpi;
 		if (out.majorVer < 3u)
-			fogEpi = "\tif (psFogParams.w > 0.5f) { float _f; if (psFogParams.w > 3.5f) { _f = saturate(inp.fog); } "
-			         "else { float _d = abs(inp.pos.w); float _e = _d * psFogParams.z; "
-			         "_f = (psFogParams.w < 1.5f) ? saturate((psFogParams.x - _d) * psFogParams.y) : ((psFogParams.w < 2.5f) ? exp(-_e) : exp(-_e * _e)); } "
-			         "_mcOut.rgb = lerp(psFogColor.rgb, _mcOut.rgb, _f); }\n";
+			// The mode is uniform across a draw. Keep exponentials out of the linear and disabled paths.
+			fogEpi = R"(
+	[branch] if (psFogParams.w > 0.5f) {
+		float _f;
+		[branch] if (psFogParams.w > 3.5f) {
+			_f = saturate(inp.fog);
+		} else {
+			float _d = abs(inp.pos.w);
+			[branch] if (psFogParams.w < 1.5f) {
+				_f = saturate((psFogParams.x - _d) * psFogParams.y);
+			} else {
+				float _e = _d * psFogParams.z;
+				_f = exp(-((psFogParams.w < 2.5f) ? _e : (_e * _e)));
+			}
+		}
+		_mcOut.rgb = lerp(psFogColor.rgb, _mcOut.rgb, _f);
+	}
+)";
 		const std::string depthEpi = psWroteDepth ? "\t_mcDepth = saturate(1.0f - oDepth);\n" : std::string();
 		std::string hlslNoAt = hlsl;
 		if (!psUsesTexkill && !psWroteDepth) hlslNoAt += "[earlydepthstencil]\n";
