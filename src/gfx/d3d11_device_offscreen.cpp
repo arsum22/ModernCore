@@ -329,7 +329,7 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 	                       (!hasBorderlessFlag || g_cfg.exclusiveFullscreen) && !radmirBorderless;
 
 	const bool winFocused = !IsIconic(m_hwnd) && m_presenter.IsAppActive() && (GetForegroundWindow() == m_hwnd || m_frameId == 0u);
-	if (m_fullscreenEmulated && !g_cfg.exclusiveFullscreen && (baseW != monW || baseH != monH)) {
+	if (m_fullscreenEmulated && !m_presenter.FseOwnsDisplayMode() && (baseW != monW || baseH != monH)) {
 		memcpy(m_dispDevice, devName, sizeof(m_dispDevice));
 		m_dispW = baseW;
 		m_dispH = baseH;

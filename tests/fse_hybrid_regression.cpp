@@ -177,6 +177,27 @@ void TestExclusiveFullscreenPolicy()
 	}
 }
 
+void TestDisplayModeOwnership()
+{
+	using namespace mc::gfx;
+
+	// Hybrid laptop, FSE=1, 1280x720 on a 1920x1200 panel: FSE is never entered, so DXGI switches nothing
+	// and the 720p window stayed in the top-left corner unless the emulated path changes the mode.
+	Check(!ExclusiveFullscreenOwnsDisplayMode(true, true, true, true),
+	      "Hybrid Borderless Flip must leave the display mode to the emulated fullscreen path");
+	Check(ExclusiveFullscreenOwnsDisplayMode(true, false, true, true),
+	      "Direct-wired FSE must keep the display mode under DXGI control");
+
+	// Exactly one path owns the mode: ownership must match whether a focused game enters real FSE.
+	for (unsigned m = 0u; m < 16u; ++m) {
+		const bool cfg = (m & 1u) != 0u, cross = (m & 2u) != 0u, tear = (m & 4u) != 0u, allow = (m & 8u) != 0u;
+		const bool enters = EvaluateExclusiveFullscreenPolicy({ cfg, true, false, cross, tear, allow }) ==
+		                    FseModeAction::kEnterExclusiveFullscreen;
+		Check(ExclusiveFullscreenOwnsDisplayMode(cfg, cross, tear, allow) == enters,
+		      "Display mode ownership differs from FSE entry (mask=%u)", m);
+	}
+}
+
 void TestHybridPresentPaceDecayForCaso()
 {
 	using mc::gfx::UpdateHybridPresentPaceDelayMs;
@@ -238,6 +259,7 @@ int main()
 {
 	TestCrossAdapterTopologyClassification();
 	TestExclusiveFullscreenPolicy();
+	TestDisplayModeOwnership();
 	TestHybridPresentPaceDecayForCaso();
 	TestLiveWin32CcdSmoke();
 	if (g_fails != 0) {
