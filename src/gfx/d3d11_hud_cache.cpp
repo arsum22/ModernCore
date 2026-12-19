@@ -428,7 +428,6 @@ void D3D11Executor::ExecuteFoldedColourFilter(const ColourFilterFold &cf, ID3D11
 	const float maxK = (std::max)(cf.kRgb[0], (std::max)(cf.kRgb[1], cf.kRgb[2]));
 	if (maxK <= 1e-6f)
 		return;
-	const int passes = (maxK <= 1.0f) ? 1 : 2;
 	if (m_cfFoldCbSeq != m_curFrameSeq) {
 		if (m_recordingReplayCl) { AbortReplayCl("cfFoldCb"); return; }
 		PreUploadCfFoldCb(m_ctx, cf, m_curFrameSeq, m_inReplayExec);
@@ -457,9 +456,10 @@ void D3D11Executor::ExecuteFoldedColourFilter(const ColourFilterFold &cf, ID3D11
 	m_ctx->OMSetBlendState(m_cfFoldBlend, bf, 0xFFFFFFFFu);
 	m_ctx->OMSetDepthStencilState(m_blitDs, 0);
 	m_ctx->RSSetState(m_blitRast);
-	for (int i = 0; i < passes; ++i)
-		m_ctx->Draw(3, 0);
-	if (m_inReplayExec) m_curRepExtraDraws += static_cast<uint32_t>(passes);
+	// Both blends must round to the render target format independently.
+	if (maxK <= 1.0f) m_ctx->Draw(3, 0);
+	else m_ctx->DrawInstanced(3, 2, 0, 0);
+	if (m_inReplayExec) ++m_curRepExtraDraws;
 
 	RestoreAfterBlit(changedRt || m_curRtv != targetRtv);
 }
