@@ -327,43 +327,49 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateSurface(IDirect3DSurface9 *sr
 {
 	auto *s = static_cast<D11Surface9 *>(src);
 	auto *d = static_cast<D11Surface9 *>(dst);
-	if (!s || !d) return D3DERR_INVALIDCALL;
-	const LONG sw = srcR ? (srcR->right - srcR->left) : static_cast<LONG>(s->Desc().Width);
-	const LONG sh = srcR ? (srcR->bottom - srcR->top) : static_cast<LONG>(s->Desc().Height);
-	if (sw <= 0 || sh <= 0) return D3D_OK;
-	RECT dr = dstP ? RECT{ dstP->x, dstP->y, dstP->x + sw, dstP->y + sh }
-	               : RECT{ 0, 0, sw, sh };
-	if (s->D3DTex() && d->D3DTex() && s->Desc().Format == d->Desc().Format) {
+	if (!s || !d || s == d || s->Desc().Format != d->Desc().Format) return D3DERR_INVALIDCALL;
+	const RECT sr = srcR ? *srcR : RECT{ 0, 0, static_cast<LONG>(s->Desc().Width), static_cast<LONG>(s->Desc().Height) };
+	const POINT at = dstP ? *dstP : POINT{};
+	if (sr.left < 0 || sr.top < 0 || sr.right <= sr.left || sr.bottom <= sr.top || at.x < 0 || at.y < 0 ||
+	    static_cast<UINT>(sr.right) > s->Desc().Width || static_cast<UINT>(sr.bottom) > s->Desc().Height)
+		return D3DERR_INVALIDCALL;
+	const UINT w = sr.right - sr.left, h = sr.bottom - sr.top;
+	if (w > d->Desc().Width || h > d->Desc().Height || static_cast<UINT>(at.x) > d->Desc().Width - w ||
+	    static_cast<UINT>(at.y) > d->Desc().Height - h) return D3DERR_INVALIDCALL;
+	const RECT dr{ at.x, at.y, at.x + static_cast<LONG>(w), at.y + static_cast<LONG>(h) };
+	if (IsBlockCompressedD3D9Format(s->Desc().Format) &&
+	    (((sr.left | sr.top | dr.left | dr.top) & 3) ||
+	     ((w & 3u) && (static_cast<UINT>(sr.right) != s->Desc().Width || static_cast<UINT>(dr.right) != d->Desc().Width)) ||
+	     ((h & 3u) && (static_cast<UINT>(sr.bottom) != s->Desc().Height || static_cast<UINT>(dr.bottom) != d->Desc().Height))))
+		return D3DERR_INVALIDCALL;
+	if (s->D3DTex() && d->D3DTex()) {
 		D3D11_TEXTURE2D_DESC sTd{}, dTd{};
 		s->D3DTex()->GetDesc(&sTd); d->D3DTex()->GetDesc(&dTd);
 		if (sTd.Format == dTd.Format) return StretchRect(src, srcR, dst, &dr, D3DTEXF_NONE);
 		if (TryGpuLoadSurfaceFromSurface(dst, &dr, src, srcR, D3DTEXF_NONE, 0)) return D3D_OK;
 	}
-	const uint32_t baseW = d->OwnerTex() ? d->OwnerTex()->Width()  : d->Desc().Width;
-	const uint32_t baseH = d->OwnerTex() ? d->OwnerTex()->Height() : d->Desc().Height;
-	const FormatInfo fi = GetFormatInfo(d->Desc().Format, false, baseW, baseH);
-	if (dr.left < 0 || dr.top < 0 ||
-	    static_cast<uint32_t>(dr.left) >= d->Desc().Width ||
-	    static_cast<uint32_t>(dr.top)  >= d->Desc().Height) {
-		return D3DERR_INVALIDCALL;
-	}
 	D3DLOCKED_RECT slr{}, dlr{};
-	if (FAILED(s->LockRect(&slr, srcR, D3DLOCK_READONLY))) return D3DERR_INVALIDCALL;
-	if (SUCCEEDED(d->LockRect(&dlr, &dr, 0))) {
-		const uint32_t copyW = (std::min)(static_cast<uint32_t>(sw), d->Desc().Width - static_cast<uint32_t>(dr.left));
-		const uint32_t copyH = (std::min)(static_cast<uint32_t>(sh), d->Desc().Height - static_cast<uint32_t>(dr.top));
-		const uint32_t rows  = fi.isBlockCompressed ? ((copyH + 3u) / 4u) : copyH;
-		const uint32_t rowBytes = fi.isBlockCompressed ? (((copyW + 3u) / 4u) * fi.bytesPerPixel) : (copyW * fi.bytesPerPixel);
-		if (slr.pBits && dlr.pBits) {
-			for (uint32_t y = 0; y < rows; ++y) {
+	HRESULT hr = s->LockRect(&slr, srcR, D3DLOCK_READONLY);
+	if (FAILED(hr)) return hr;
+	hr = d->LockRect(&dlr, &dr, 0);
+	if (SUCCEEDED(hr)) {
+		const UINT rows = IsBlockCompressedD3D9Format(s->Desc().Format) ? (h + 3u) / 4u : h;
+		// Pitch includes DWORD padding. A subrect must never overwrite the adjacent pixels.
+		const UINT rowBytes = IsBlockCompressedD3D9Format(s->Desc().Format)
+			? CalcMipRowPitch(s->Desc().Format, w) : w * GetFormatInfo(s->Desc().Format, false).bytesPerPixel;
+		if (!slr.pBits || !dlr.pBits || !rowBytes || slr.Pitch < static_cast<INT>(rowBytes) || dlr.Pitch < static_cast<INT>(rowBytes)) {
+			hr = D3DERR_INVALIDCALL;
+		} else {
+			for (UINT y = 0; y < rows; ++y) {
 				memcpy(static_cast<uint8_t *>(dlr.pBits) + static_cast<size_t>(y) * dlr.Pitch,
 				       static_cast<const uint8_t *>(slr.pBits) + static_cast<size_t>(y) * slr.Pitch, rowBytes);
 			}
 		}
-		d->UnlockRect();
+		const HRESULT unlock = d->UnlockRect();
+		if (SUCCEEDED(hr)) hr = unlock;
 	}
-	s->UnlockRect();
-	return D3D_OK;
+	const HRESULT unlock = s->UnlockRect();
+	return FAILED(hr) ? hr : unlock;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateTexture(IDirect3DBaseTexture9 *src, IDirect3DBaseTexture9 *dst)
