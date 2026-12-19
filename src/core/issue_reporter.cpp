@@ -1,6 +1,19 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "issue_reporter.h"
 #include "frame_spikes.h"
+#ifdef MC_OFFLINE
+namespace mc {
+void IssueReportRecordGpuInfo(ID3D11Device *) {}
+void IssueReportRecordFrameTiming(const HitchFrameSample &, bool) {}
+void IssueReportNotifyDeviceReset() {}
+void IssueReportSubmitAsync(const char *) {}
+void IssueReportSubmitWithDumpAsync(const char *, const char *, bool) {}
+void IssueReportPollChatStatus() {}
+void IssueReportNotifyCrashImmediate(const char *) {}
+void IssueReportUploadPendingCrashAsync() {}
+void IssueReportNotifyBootOrDegradeAsync(const char *, const char *) {}
+} // namespace mc
+#else
 #include "config.h"
 #include "crash_record.h"
 #include "debug_diag.h"
@@ -853,3 +866,5 @@ void IssueReportNotifyBootOrDegradeAsync(const char *tag, const char *reason)
 }
 
 } // namespace mc
+
+#endif
