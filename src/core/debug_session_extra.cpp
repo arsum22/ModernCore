@@ -207,7 +207,7 @@ void AddBucketLocked(BucketEntry *arr, uint32_t &cnt, const char *key, float ms)
 
 std::atomic<bool> g_simInPaceSleep{ false };
 
-void DebugSessionExtraReset(bool enableSampler)
+void DebugSessionExtraReset(bool manual, bool sampleStacks)
 {
 	AcquireSRWLockExclusive(&g_extraLock);
 	g_fontBucketCnt = 0;
@@ -220,7 +220,7 @@ void DebugSessionExtraReset(bool enableSampler)
 	g_simCpu        = {};
 	g_tickTimers = {};
 	g_breakdown = {};
-	g_trace.Reset(enableSampler);
+	g_trace.Reset(manual);
 	g_manualTrace.store(g_trace.Enabled(), std::memory_order_relaxed);
 	LARGE_INTEGER freq{};
 	QueryPerformanceFrequency(&freq);
@@ -239,7 +239,7 @@ void DebugSessionExtraReset(bool enableSampler)
 	g_sbFastCam.store(0, std::memory_order_relaxed);
 	g_sbVisPrevClr.store(0, std::memory_order_relaxed);
 	g_sbCpuCutCulled.store(0, std::memory_order_relaxed);
-	if (enableSampler) StartCpuProfiler(GetCurrentThreadId());
+	if (manual && sampleStacks) StartCpuProfiler(GetCurrentThreadId());
 	else               StopCpuProfiler();
 	g_passTot.store(0, std::memory_order_relaxed);
 	g_passRhw.store(0, std::memory_order_relaxed);

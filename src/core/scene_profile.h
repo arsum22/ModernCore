@@ -14,14 +14,14 @@ struct ProfSample {
 	uintptr_t frames[kMaxStackDepth]{};
 	uint8_t   depth = 0;
 	uint8_t   phase = 0;
-	int64_t   readQpc = 0;
+	int64_t   readQpc = 0, sampleTicks = 0;
 	uint64_t  readOps = 0, readBytes = 0;
 };
 
 struct SceneProfile {
 	const ProfSample *stack = nullptr;
 	uint32_t total = 0, matching = 0;
-	int64_t readSpan = 0;
+	int64_t readSpan = 0, sampleTicks = 0;
 	uint64_t readOps = 0, readBytes = 0;
 };
 
@@ -37,6 +37,7 @@ inline SceneProfile ProfileScene(const std::vector<ProfSample> &samples, int64_t
 	for (; it != samples.end() && it->qpc < end; ++it) {
 		if (!it->depth) continue;
 		rows.push_back(&*it);
+		result.sampleTicks += it->sampleTicks;
 		// Process I/O is sampled after the stack. Never charge reads beyond this phase.
 		if (it->readQpc < it->qpc || it->readQpc >= end) continue;
 		if (!first) first = &*it;

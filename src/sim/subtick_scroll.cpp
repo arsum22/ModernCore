@@ -392,7 +392,7 @@ void SubtickGpEventInvoke(void(__cdecl *origFn)(), bool inSimOnlyTick)
 	if (trackSup) SnapshotGpPedFlagsSeh(preCol, preGrav, preCount);
 	else g_gpSupCount = 0u;
 	if (!(accTs > 0.0f) && !(accNc > 0.0f)) {
-		origFn();
+		InvokeTimedGameEvent(origFn);
 	} else {
 		const float oTs = *pTs;
 		const float oNc = *pNc;
@@ -401,7 +401,7 @@ void SubtickGpEventInvoke(void(__cdecl *origFn)(), bool inSimOnlyTick)
 		if (accTs > 0.0f) *pTs = nTs;
 		if (accNc > 0.0f) *pNc = nNc;
 		__try {
-			origFn();
+			InvokeTimedGameEvent(origFn);
 		} __finally {
 			if (accTs > 0.0f && *pTs == nTs) *pTs = oTs;
 			if (accNc > 0.0f && *pNc == nNc) *pNc = oNc;

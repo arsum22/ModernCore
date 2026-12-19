@@ -2,6 +2,12 @@
 
 Use `/mc debug 20` to record gameplay and `/mc debug stop` to finish early. The existing upload settings still apply. In online builds the automatic session runs for 10 seconds at three-minute intervals when telemetry is enabled and the game is in the foreground. A manual capture takes priority. A background report omits the stack sampler, per-tick trace and one-frame dump.
 
+For a comparison without CPU stack sampling, use `/mc debug nostack 20` or `/mc debug rage nostack 20`. Match the scene, camera, tick rate and duration of the normal capture. Check for `MC_CPU sampler=off`. Manual frame timing and the requested replay trace remain active. Sampled stack and process read coverage are unavailable in this mode.
+
+For a slow tick, join `MC_GAME_EVENT` to `MC_INCIDENT` by frame and sequence. `entries` counts outer game events. `simOnly` counts suppressed simulation steps, `forwarded` counts completed calls from ModernCore to the client and `nested` counts reentries. `totalUs` covers the whole wrapper. `peakUs` measures its longest client call. `peakUserUs` and `peakKernelUs` are thread CPU deltas for that call. Windows CPU accounting is coarse for short intervals. A zero can reflect rounding. A value of -1 means unavailable.
+
+`stackSamples` counts stack snapshots taken during the longest client call. `samplerWallUs` sums the cost of those samples on the sampling thread, including scheduling and process counter queries. Only part of this time may overlap suspension of the game thread. Neither the sample count nor the wrapper time measures individual Windows API calls.
+
 Use the offline reader to extract numeric diagnostics for the last session. The optional time is in seconds from the start of the capture.
 
 ```sh

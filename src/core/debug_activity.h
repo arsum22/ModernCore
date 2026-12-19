@@ -9,6 +9,7 @@ namespace mc {
 // [SimThread] Only the presenting thread consumes its counters. Never combine time from other threads.
 struct TickTimers {
 	SectorActivity sectors{};
+	GameEventActivity event{};
 	int64_t ticks[TickActivity::Count]{};
 	uint32_t calls[TickActivity::Count]{};
 	int16_t moveX = 0, moveY = 0;
@@ -36,6 +37,7 @@ struct TickTimers {
 		if (frequency > 0) {
 			const double scale = 1e6 / frequency;
 			result.sectors = sectors;
+			result.event = event;
 			result.moveX = moveX;
 			result.moveY = moveY;
 			result.inputMask = inputMask;
@@ -53,6 +55,35 @@ struct TickTimers {
 	}
 };
 inline thread_local TickTimers g_tickTimers;
+
+// [SimThread] Measure the client dispatch separately from suppressed subticks and ped bookkeeping.
+inline void InvokeTimedGameEvent(void(__cdecl *callback)())
+{
+	if (!g_manualTrace.load(std::memory_order_relaxed)) {
+		callback();
+		return;
+	}
+	const DWORD savedError = GetLastError();
+	const auto capture = g_debugCaptureId.load(std::memory_order_acquire);
+	FILETIME creation{}, exit{}, k0{}, u0{}, k1{}, u1{};
+	const bool before = GetThreadTimes(GetCurrentThread(), &creation, &exit, &k0, &u0) != FALSE;
+	LARGE_INTEGER start{}, stop{};
+	QueryPerformanceCounter(&start);
+	SetLastError(savedError);
+	callback();
+	const DWORD clientError = GetLastError();
+	QueryPerformanceCounter(&stop);
+	const bool after = GetThreadTimes(GetCurrentThread(), &creation, &exit, &k1, &u1) != FALSE;
+	if (capture && g_debugCaptureId.load(std::memory_order_acquire) == capture) {
+		const auto delta = [before, after](FILETIME a, FILETIME b) -> int64_t {
+			const uint64_t x = (uint64_t(a.dwHighDateTime) << 32) | a.dwLowDateTime;
+			const uint64_t y = (uint64_t(b.dwHighDateTime) << 32) | b.dwLowDateTime;
+			return before && after && y >= x ? static_cast<int64_t>((y - x) / 10u) : -1;
+		};
+		g_tickTimers.event.Record(start.QuadPart, stop.QuadPart, delta(u0, u1), delta(k0, k1));
+	}
+	SetLastError(clientError);
+}
 
 inline int64_t StartDebugTimer()
 {

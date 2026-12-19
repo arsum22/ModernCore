@@ -21,7 +21,7 @@ inline bool IsDebugSessionActive() noexcept
 // Starts a timed comprehensive forensic debug session (3..120 seconds, default 15s).
 // Collects per-second telemetry, latency histograms, spikes, ColourFilter/flicker transitions,
 // ReplayCL invalidations, 1-frame dump, and auto-uploads the full report + screenshot to the server.
-void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent = false, bool rage = false);
+void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent = false, bool rage = false, bool sampleStacks = true);
 void DebugSessionCommand(const char *args);
 
 // Stops an active debug session early and immediately saves + uploads the report.
@@ -107,7 +107,7 @@ void DebugSessionRecordExecSlow(uint32_t frameSeq, bool isReplay, float totMs, f
                                 float upTexMs, uint32_t cUpTex, float retUpMs, uint32_t cRetUp,
                                 float retRMs, float retSMs, float retIMs, float retWMs,
                                 uint32_t passDraws, uint32_t arenaKB);
-void DebugSessionExtraReset(bool enableSampler = true);
+void DebugSessionExtraReset(bool manual = true, bool sampleStacks = true);
 void DebugSessionExtraAppendFlags(std::string &out, int &flags);
 void DebugSessionExtraAppendReport(std::string &out);
 // Pose/skin/weapon/vehicle glitch forensics (kind: 0=PED, 1=SKIN, 2=WEAP, 3=VEH) & World2D/HUD reproj forensics (evKind: 0=supHud, 1=xhairGuard, 2=clOverflow, 3=tagged).
@@ -133,8 +133,25 @@ struct SectorActivity {
 	}
 };
 
+struct GameEventActivity {
+	uint32_t forwarded = 0, nested = 0, simOnly = 0;
+	int64_t begin = 0, end = 0;
+	int64_t userUs = -1, kernelUs = -1;
+
+	void Record(int64_t start, int64_t stop, int64_t user, int64_t kernel)
+	{
+		++forwarded;
+		if (start <= 0 || stop <= start || stop - start <= end - begin) return;
+		begin = start;
+		end = stop;
+		userUs = user;
+		kernelUs = kernel;
+	}
+};
+
 struct TickActivity {
 	SectorActivity sectors{};
+	GameEventActivity event{};
 	enum Kind : uint8_t {
 		World, PreRender, Hud, Subtick, Sync, Submit, MainPause, GameEvent, Pads, ShaderHit, ShaderMiss, Count
 	};

@@ -167,6 +167,23 @@ int main()
 	Check(attached.find(",741,0,1920,1080,") < attached.find("[/MC_RAGE_V1]") &&
 	      attached.find("[/MC_RAGE_V1]") < attached.find("[MC_BUILD "), "tail upload would lose capture metadata");
 	DeleteFileA(g_logPath);
+	DebugSessionCommand("rage NoStack 3 test");
+	Check(g_sess.targetSec == 3 && !strcmp(g_sess.noteAnsi, "test"), "nostack was parsed as a note");
+	RecordIntervals();
+	DebugSimCpuSample slow{};
+	slow.frameId = 15329;
+	slow.frameSeq = 15332;
+	slow.workMs = 346.72f;
+	slow.activity.calls[TickActivity::GameEvent] = 1;
+	slow.activity.us[TickActivity::GameEvent] = 337680;
+	DebugSessionRecordSimCpu(slow);
+	if (!EndSession()) return 3;
+	Check(attached.find("[MC_CPU sampler=off ") != attached.npos, "nostack still sampling");
+	Check(attached.find("[MC_RAGE_V1 ") != attached.npos && attached.find("[MC_INCIDENT frame=15329 ") != attached.npos,
+	      "nostack lost manual details");
+	Check(attached.find("[MC_GAME_EVENT frame=15329 seq=15332 entries=1 ") != attached.npos,
+	      "manual report cannot separate client time from wrapper time");
+	DeleteFileA(g_logPath);
 	DebugSessionCommand("rage");
 	Check(g_sess.targetSec == 20 && g_sess.rage.Enabled(), "default rage duration");
 	for (unsigned i = 0; i < DebugRage::kCapacity + 2; ++i)

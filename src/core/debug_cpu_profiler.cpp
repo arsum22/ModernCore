@@ -322,6 +322,7 @@ DWORD WINAPI CpuSamplerProc(LPVOID)
 			s.readBytes = io.ReadTransferCount;
 		}
 		const int64_t cost = t1.QuadPart - t0.QuadPart;
+		s.sampleTicks = cost;
 		g_sampleTicks += cost;
 		g_maxSampleTicks = (std::max)(g_maxSampleTicks, cost);
 		// Back off after expensive stack walks. Include scheduling time in the conservative estimate.
@@ -447,6 +448,18 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 		            t.readbacks.beforeCopyMs, t.readbacks.mapMs, t.readbacks.worstMs, scene.total, scene.matching);
 		out += line;
 		appendStack(scene);
+		if (t.activity.calls[TickActivity::GameEvent]) {
+			const auto &ev = t.activity.event;
+			const auto peak = profiled ? ProfileScene(g_samples, ev.begin, ev.end) : SceneProfile{};
+			const double scale = freq.QuadPart > 0 ? 1e6 / freq.QuadPart : 0.0;
+			_snprintf_s(line, sizeof(line), _TRUNCATE,
+			            "[MC_GAME_EVENT frame=%llu seq=%u entries=%u forwarded=%u simOnly=%u nested=%u "
+			            "totalUs=%u peakUs=%.0f peakUserUs=%lld peakKernelUs=%lld stackSamples=%u samplerWallUs=%.0f]\n",
+			            t.frameId, t.frameSeq, t.activity.calls[TickActivity::GameEvent], ev.forwarded, ev.simOnly,
+			            ev.nested, t.activity.us[TickActivity::GameEvent], (ev.end - ev.begin) * scale,
+			            ev.userUs, ev.kernelUs, peak.total, profiled ? peak.sampleTicks * scale : -1.0);
+			out += line;
+		}
 		if (requested) {
 			const auto &st = t.activity.sectors;
 			_snprintf_s(line, sizeof(line), _TRUNCATE,

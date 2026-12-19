@@ -235,9 +235,15 @@ def diagnostics(report):
     details = {(int(f), int(seq)): numbers(line, "mode vehicleStepCm prevCm prevTickMs cutVeh cutCam rbCount rbMs "
                 "rbBeforeCopyMs rbMapMs rbWorstMs sceneSamples sameStack")
                for f, seq, line in re.findall(r"^  f=(\d{1,20}) seq=(\d{1,10}) (.*)$", report, re.M)[:10]}
+    event_fields = ("entries forwarded simOnly nested totalUs peakUs peakUserUs peakKernelUs "
+                    "stackSamples samplerWallUs")
+    game_events = {(int(f), int(seq)): numbers(line, event_fields)
+                   for f, seq, line in re.findall(r"^\[MC_GAME_EVENT frame=(\d{1,20}) seq=(\d{1,10}) (.*)\]$", report, re.M)[:10]}
     timings = re.findall(r"^    #\d\d f=(\d{1,20}) (work=.*)$", report, re.M)[:10]
     for i, event in enumerate(result["incidents"]):
         pair = (event.get("frame"), event.get("seq"))
+        if pair in game_events:
+            event["game_event"] = game_events[pair]
         if pair in details:
             event["detail"] = details[pair]
         if i < len(timings) and int(timings[i][0]) == pair[0]:

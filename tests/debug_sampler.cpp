@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include <windows.h>
+#include "core/debug_activity.h"
 
 UINT OversizedDirectory(char *buffer, UINT size)
 {
@@ -29,9 +30,36 @@ std::atomic<bool> g_simInPaceSleep{true};
 bool IsGta10US() { return false; }
 } // namespace mc
 
+namespace {
+int calls = 0;
+void __cdecl Client()
+{
+	if (GetLastError() == 17) ++calls;
+	SetLastError(42);
+}
+
+bool CheckDispatch()
+{
+	using namespace mc;
+	g_debugCaptureId.store(1);
+	for (bool manual : {false, true}) {
+		g_manualTrace.store(manual);
+		SetLastError(17);
+		InvokeTimedGameEvent(Client);
+		if (GetLastError() != 42 || g_tickTimers.event.forwarded != static_cast<uint32_t>(manual)) return false;
+		g_tickTimers.Take(10000000);
+		if (g_tickTimers.event.forwarded) return false;
+	}
+	g_manualTrace.store(false);
+	g_debugCaptureId.store(0);
+	return calls == 2;
+}
+}
+
 int main()
 {
 	using namespace mc;
+	if (!CheckDispatch()) return 10;
 	const auto modules = SnapshotModules();
 	const auto *self = FindMod(modules, reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)));
 	if (!self || self->isSystem) {
@@ -70,6 +98,15 @@ int main()
 	g_failure = nullptr;
 	DebugSimCpuSample tick{};
 	tick.frameId = 44;
+	tick.activity.calls[TickActivity::GameEvent] = 6;
+	tick.activity.us[TickActivity::GameEvent] = 337680;
+	tick.activity.event.simOnly = 4;
+	tick.activity.event.Record(101, 350, 10, 15);
+	tick.activity.event.Record(401, 420, 2, 3);
+	g_samples[0].sampleTicks = 500;
+	g_samples[1].sampleTicks = 20;
+	g_samples[2].sampleTicks = 500;
+	if (ProfileScene(g_samples, 101, 350).sampleTicks != 20) return 11;
 	tick.gameBeginQpc = 100;
 	tick.sceneBeginQpc = 350;
 	tick.sceneEndQpc = 380;
@@ -77,5 +114,7 @@ int main()
 	std::string phases;
 	AppendCpuProfilerReport(phases, 0, &tick, 1);
 	if (phases.find("f=44 phase=game samples=2") == phases.npos || phases.find("sceneSamples=1") == phases.npos) return 5;
+	if (phases.find("entries=6 forwarded=2 simOnly=4 nested=0 totalUs=337680") == phases.npos ||
+	    phases.find("peakUserUs=10 peakKernelUs=15 stackSamples=1 ") == phases.npos) return 12;
 	puts("debug_sampler: PASS early start, stop, repeated sessions, unavailable thread, silent isolation");
 }

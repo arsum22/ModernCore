@@ -327,12 +327,14 @@ void __cdecl GuardGameProcessEvent()
 {
 	const int depth = g_inGpEventGuard++;
 	if (depth > 0) {
+		if (g_manualTrace.load(std::memory_order_relaxed)) ++g_tickTimers.event.nested;
 		const int idx = (depth < g_gpEventChainLen) ? depth : (g_gpEventChainLen - 1);
 		if (idx >= 0 && g_gpEventChain[idx]) g_gpEventChain[idx]();
 		--g_inGpEventGuard;
 		return;
 	}
 	const DebugTimer timer{TickActivity::GameEvent};
+	if (timer.start && g_inSimOnlyTick) ++g_tickTimers.event.simOnly;
 	SubtickGpEventInvoke((g_gpEventChainLen > 0) ? g_gpEventChain[0] : nullptr, g_inSimOnlyTick != 0);
 	--g_inGpEventGuard;
 }

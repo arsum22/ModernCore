@@ -68,6 +68,16 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(report.trace_summary(data + "[/MC_TRACE_V1]", 1.078)["within_50ms"], [])
         self.assertEqual(report.trace_summary(header + columns + "[/MC_TRACE_V1]")["status"], "incomplete")
 
+    def test_game_event_cpu(self):
+        text = ("[MC_CAPTURE version=2 mode=manual elapsedMs=3000 targetMs=3000]\n"
+                "[MC_INCIDENT frame=15329 seq=15332 eventUs=337680]\n"
+                "[MC_GAME_EVENT frame=15329 seq=15332 entries=5 forwarded=1 simOnly=4 nested=0 "
+                "totalUs=337680 peakUs=336000 peakUserUs=0 peakKernelUs=15625 stackSamples=0 samplerWallUs=-1 private=42]\n"
+                "[MC_GAME_EVENT frame=15329 seq=15333 entries=27]\n")
+        row = report.summarize(text)["diagnostics"]["incidents"][0]["game_event"]
+        self.assertEqual((row["entries"], row["forwarded"], row["peakKernelUs"], row["samplerWallUs"]), (5, 1, 15625, -1))
+        self.assertNotIn("private", row)
+
     def test_cadence_and_freeze(self):
         text = ("[MC_CAPTURE version=2 mode=manual elapsedMs=20000 targetMs=20000]\n"
                 "[MC_CPU sampler=busy]\n"

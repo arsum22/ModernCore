@@ -731,6 +731,8 @@ void DebugSessionCommand(const char *args)
 	skip();
 	const bool rage = _strnicmp(sub, "rage", 4) == 0 && (!sub[4] || sub[4] == ' ' || sub[4] == '\t');
 	if (rage) { sub += 4; skip(); }
+	const bool noStack = _strnicmp(sub, "nostack", 7) == 0 && (!sub[7] || sub[7] == ' ' || sub[7] == '\t');
+	if (noStack) { sub += 7; skip(); }
 	if (_stricmp(sub, "stop") == 0) { DebugSessionStopNow(); return; }
 	uint32_t seconds = rage ? 20u : 15u;
 	char *end = nullptr;
@@ -740,10 +742,10 @@ void DebugSessionCommand(const char *args)
 		sub = end;
 		skip();
 	}
-	DebugSessionStart(seconds, sub, false, rage);
+	DebugSessionStart(seconds, sub, false, rage, !noStack);
 }
 
-void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent, bool rage)
+void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent, bool rage, bool sampleStacks)
 {
 	if (g_finalizing.load(std::memory_order_acquire)) {
 		if (silent) return;
@@ -771,7 +773,7 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent, bool
 	// Reset the capture in place to keep the 41 KiB history off the SimThread stack.
 	std::destroy_at(&g_sess);
 	std::construct_at(&g_sess);
-	DebugSessionExtraReset(!silent);
+	DebugSessionExtraReset(!silent, sampleStacks);
 	LARGE_INTEGER frequency{};
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&g_sess.cadenceOrigin);
