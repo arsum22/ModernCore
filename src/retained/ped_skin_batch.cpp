@@ -288,6 +288,11 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 		return nullptr;
 	}
 
+	// A cache hit also pins both spans for replay. Advance before lookup or eviction
+	// can recycle geometry still referenced by draws from this frame.
+	const uint64_t curFid = dev->CurrentFrameId();
+	if (curFid != m_lastFid) { m_lastFid = curFid; DrainDeferred(curFid); }
+
 	// O(1) direct-mapped fast path (hits ~99% of active ped skins without unordered_map bucket chasing).
 	auto &fs = m_geomFast[(reinterpret_cast<uintptr_t>(geom) >> 4u) & kGeomFastMask];
 	if (geom->lockedSinceLastInst == 0 && fs.geom == geom && fs.cg && fs.cg->meshSerial == geom->mesh->serialNum)
@@ -446,8 +451,6 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 	const uint32_t totalIdx = static_cast<uint32_t>(m_scratchIndices.size());
 	if (totalIdx == 0) return nullptr;
 
-	const uint64_t curFid = dev->CurrentFrameId();
-	if (curFid != m_lastFid) { m_lastFid = curFid; DrainDeferred(curFid); }
 	uint32_t baseV = 0, firstI = 0;
 	if (!AllocSpan(m_vbFree, nVerts, baseV)) return nullptr;
 	if (!AllocSpan(m_ibFree, totalIdx, firstI)) {

@@ -25,6 +25,18 @@ using namespace mc;
 using namespace mc::gfx;
 using Batch = retained::PedSkinBatcher;
 using Device = ProxyD3D11Device9;
+struct GeometryAccess {
+	friend const retained::CachedSkinnedGeometry *Extract(GeometryAccess, Batch &, Device &, rw::RpGeometry &, rw::RpSkin &);
+};
+template<auto Get>
+struct ExtractAccess {
+	friend const retained::CachedSkinnedGeometry *Extract(GeometryAccess, Batch &batch, Device &device,
+	                                                     rw::RpGeometry &geometry, rw::RpSkin &skin)
+	{
+		return (batch.*Get)(&device, &geometry, &skin);
+	}
+};
+template struct ExtractAccess<&Batch::GetOrExtract>;
 struct Fixture {
 	friend void Begin(Fixture, Device &, FrameCmdBuffer *, unsigned);
 	friend void Queue(Fixture, Batch &, const rw::RwMatrix &, float);
@@ -50,6 +62,54 @@ struct Access {
 };
 template struct Access<&Device::m_frameId, &Device::m_curCmd, &Batch::m_jobs, &Batch::m_draws,
                        &Batch::m_snapMats, &Batch::m_totalBones>;
+
+bool RestartMesh(bool destroy)
+{
+	auto cmd = std::make_unique<FrameCmdBuffer>();
+	auto device = std::make_unique<Device>(nullptr, nullptr, D3DPRESENT_PARAMETERS{}, 0u, D3DDEVTYPE_HAL, 0u);
+	auto batch = std::make_unique<Batch>();
+	uint16_t indices[] = {0, 1, 2};
+	struct { rw::RpMeshHeader header; rw::RpMesh mesh; } meshes = {{0, 1, 1, 3, 0}, {indices, 3, nullptr}};
+	rw::RwV3d verts[3] = {{0,0,0}, {1,0,0}, {0,1,0}};
+	rw::RpMorphTarget morph{};
+	morph.verts = verts;
+	rw::RpGeometry geom{};
+	geom.numVertices = 3;
+	geom.mesh = &meshes.header;
+	geom.morphTarget = &morph;
+	uint32_t bones[3]{};
+	float weights[12] = {1,0,0,0, 1,0,0,0, 1,0,0,0};
+	rw::RwMatrix bind{};
+	bind.right.x = bind.up.y = bind.at.z = 1;
+	rw::RpSkin skin{};
+	skin.boneData = {1, 1, nullptr, &bind};
+	skin.vertexMaps = {1, bones, weights};
+	auto get = [&]() { return Extract(GeometryAccess{}, *batch, *device, geom, skin); };
+	Begin(Fixture{}, *device, cmd.get(), 1);
+	const auto *first = get();
+	if (!first) return false;
+	const auto vb = first->baseVertex, ib = first->firstIndex;
+	// No cache misses between upload and reuse. Both models can occur in the same replay.
+	Begin(Fixture{}, *device, cmd.get(), 40);
+	if (get() != first) return false;
+	if (destroy) batch->EvictGeometry(&geom);
+	++meshes.header.serialNum;
+	verts[0].x = 7;
+	const auto *next = get();
+	if (!next) return false;
+	const bool isolated = next->baseVertex != vb && next->firstIndex != ib;
+	std::printf("skin replace destroy=%d old=%u/%u new=%u/%u\n", destroy, vb, ib, next->baseVertex, next->firstIndex);
+	Begin(Fixture{}, *device, cmd.get(), 55);
+	++meshes.header.serialNum;
+	const auto *before = get();
+	const bool held = before && before->baseVertex != vb && before->firstIndex != ib;
+	Begin(Fixture{}, *device, cmd.get(), 56);
+	++meshes.header.serialNum;
+	const auto *last = get();
+	const bool recycled = last && last->baseVertex == vb && last->firstIndex == ib;
+	Begin(Fixture{}, *device, nullptr, 0);
+	return isolated && held && recycled;
+}
 
 bool Run(bool split)
 {
@@ -108,6 +168,9 @@ int main()
 	mc::SetMaxFps(0u, false);
 	const bool same = Run(false);
 	const bool split = Run(true);
+	const bool replace = RestartMesh(false);
+	const bool destroy = RestartMesh(true);
+	if (!replace || !destroy) return 1;
 	if (same && split) std::puts("Skin history: repeated submissions share one previous pose and one carry");
 	return same && split ? 0 : 1;
 }
