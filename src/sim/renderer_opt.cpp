@@ -551,7 +551,9 @@ void __cdecl HkScanSectorList(int sx, int sy)
 			case 3: {
 				if (*reinterpret_cast<const uint8_t *>(kDisableStreaming) != 0u)
 					break;
-				if (!g_fnGetIsOnScreenScan(ent, nullptr))
+				if (!InStreamingView(g_wideFrustumActive, g_wideRenderPhase, [ent] {
+					    return g_fnGetIsOnScreenScan(ent, nullptr);
+				    }))
 					break;
 				if (*reinterpret_cast<const uint8_t *>(kInTheSky) != 0u)
 					break;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "sim/renderer_opt.h"
+#include "sim/replay_frustum.h"
 #include <cstdio>
 
 int main()
@@ -22,6 +23,30 @@ int main()
 			++failures;
 		}
 	}
-	printf("sector_streaming: 32 cases, failures=%d\n", failures);
+	// At 20 Hz the replay shell includes a model 20 m behind the camera.
+	mc::sim::ReplayFrustum frustum;
+	frustum.Update(20, true, true, 0.0f, 1.0f);
+	for (unsigned mode = 0; mode < 4; ++mode) {
+		bool wideScan = (mode & 1) != 0;
+		bool widePhase = (mode & 2) != 0;
+		float forward = -20.0f;
+		int calls = 0;
+		auto onScreen = [&] {
+			++calls;
+			return forward > 0.0f || ((wideScan || widePhase) && -forward < frustum.nearShellR);
+		};
+		const bool before = onScreen();
+		if (mc::sim::InStreamingView(wideScan, widePhase, onScreen)) {
+			printf("FAIL replay-only model entered the streaming queue (mode=%u)\n", mode);
+			++failures;
+		}
+		if (onScreen() != before || before != (mode != 0))
+			++failures;
+		forward = 20.0f;
+		if (!mc::sim::InStreamingView(wideScan, widePhase, onScreen) || calls != 4 ||
+		    wideScan != bool(mode & 1) || widePhase != bool(mode & 2))
+			++failures;
+	}
+	printf("sector_streaming: 32 queue cases + 4 view modes, failures=%d\n", failures);
 	return failures != 0;
 }

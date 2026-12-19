@@ -16,6 +16,18 @@ inline bool ShouldRequestSectorModel(bool nearOrFacing, bool loaded, bool occlud
 	return !loadingPriority || pending < 1;
 }
 
+// Replay needs a wider draw list, but a synchronous load can drain every speculative request.
+template <typename Check>
+inline bool InStreamingView(bool &wideScan, bool &widePhase, Check onScreen)
+{
+	const bool scan = wideScan, phase = widePhase;
+	wideScan = widePhase = false;
+	const bool visible = onScreen();
+	wideScan = scan;
+	widePhase = phase;
+	return visible;
+}
+
 // Installs SSE2 CCamera::IsSphereVisible, FLA-safe fused CEntity::GetIsOnScreen,
 // prefetched trig-free CRenderer::ScanSectorList / ScanBigBuildingList / SetupBigBuildingVisibility,
 // and finger-indexed CLinkList<AlphaObjectInfo>::InsertSorted (0x733910).
