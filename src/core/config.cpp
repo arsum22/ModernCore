@@ -655,7 +655,8 @@ void FormatVkName(uint32_t vk, char *out, size_t cap)
 		_snprintf_s(out, cap, _TRUNCATE, "F%u", static_cast<unsigned>(vk - VK_F1 + 1u));
 		return;
 	}
-	if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+	// Bare "0" disables the menu in old INIs. Use the hex fallback for the top-row key.
+	if ((vk >= 'A' && vk <= 'Z') || (vk >= '1' && vk <= '9')) {
 		_snprintf_s(out, cap, _TRUNCATE, "%c", static_cast<char>(vk));
 		return;
 	}
