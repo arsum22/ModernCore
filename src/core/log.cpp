@@ -359,8 +359,7 @@ bool CaptureThreadContextSafe(HANDLE hThread, CONTEXT &outCtx)
 
 DWORD WINAPI HangWatchdogProc(LPVOID)
 {
-	bool reportedCurrentHang = false;
-	uint64_t lastReportedBeat = 0;
+	HangWatchdogWindow window;
 
 	while (!g_wdStop.load(std::memory_order_acquire)) {
 		Sleep(2000);
@@ -368,19 +367,9 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 			break;
 
 		const uint64_t beat = g_simBeatMs.load(std::memory_order_acquire);
-		if (beat == 0) continue;
-		if (beat != lastReportedBeat)
-			reportedCurrentHang = false;
-		if (reportedCurrentHang) continue;
-
 		const uint64_t now = GetTickCount64();
-		if (now <= beat || (now - beat) < 8000ull)
-			continue;
-		if (g_wdHwnd && IsIconic(g_wdHwnd))
-			continue;
-
-		reportedCurrentHang = true;
-		lastReportedBeat = beat;
+		const uint64_t stallMs = window.Observe(now, beat, g_wdHwnd && IsIconic(g_wdHwnd));
+		if (!stallMs) continue;
 		const bool foreground = g_wdHwnd && GetForegroundWindow() == g_wdHwnd;
 		const auto progress = g_stallProgress.Sample(static_cast<uint32_t>(now));
 
@@ -397,7 +386,7 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 		char summary[320] = {};
 		_snprintf_s(summary, sizeof(summary), _TRUNCATE,
 		            "[AUTO-HANG] SimThread stalled %.1fs SimEIP=%s RenEIP=%s",
-		            static_cast<double>(now - beat) * 0.001, simLoc, renLoc);
+		            static_cast<double>(stallMs) * 0.001, simLoc, renLoc);
 		LogWarn("%s", summary);
 
 		HANDLE hf = CreateFileA(CrashLogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,

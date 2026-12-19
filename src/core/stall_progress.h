@@ -13,6 +13,32 @@ struct StallSnapshot {
 	bool replay;
 };
 
+class HangWatchdogWindow {
+public:
+	uint64_t Observe(uint64_t now, uint64_t beat, bool minimized)
+	{
+		if (minimized) {
+			m_wasMinimized = true;
+			return 0;
+		}
+		if (m_wasMinimized) {
+			// The last heartbeat may predate a normal pause in fullscreen rendering.
+			m_restoredAt = now;
+			m_wasMinimized = false;
+		}
+		const uint64_t activeSince = beat > m_restoredAt ? beat : m_restoredAt;
+		if (!beat || beat == m_lastReportedBeat || now <= activeSince || now - activeSince < 8000ull)
+			return 0;
+		m_lastReportedBeat = beat;
+		return now - activeSince;
+	}
+
+private:
+	uint64_t m_lastReportedBeat = 0;
+	uint64_t m_restoredAt = 0;
+	bool m_wasMinimized = false;
+};
+
 class StallProgress {
 public:
 	void Reset()

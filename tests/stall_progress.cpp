@@ -17,6 +17,28 @@ bool Gap(int64_t ms, bool before, bool after)
 	       resumed.active == after && !resumed.longGap;
 }
 
+bool WatchdogAfterMinimize()
+{
+	mc::HangWatchdogWindow window;
+	constexpr uint64_t kBeat = 10000;
+	constexpr uint64_t kRestored = kBeat + 128400;
+	const bool startup = window.Observe(kBeat + 2000, kBeat, false) == 0;
+	const bool suppressed = window.Observe(kBeat + 8000, kBeat, true) == 0 &&
+	                        window.Observe(kRestored - 1, kBeat, true) == 0;
+	const bool resumed = window.Observe(kRestored, kBeat, false) == 0;
+	const bool tooSoon = window.Observe(kRestored + 7999, kBeat, false) == 0;
+	const bool stalled = window.Observe(kRestored + 8000, kBeat, false) == 8000;
+	const bool once = window.Observe(kRestored + 10000, kBeat, false) == 0;
+	const uint64_t newBeat = kRestored + 10001;
+	const bool recovered = window.Observe(newBeat + 2000, newBeat, false) == 0 &&
+	                       window.Observe(newBeat + 8000, newBeat, false) == 8000;
+
+	mc::HangWatchdogWindow neverMinimized;
+	const bool normal = neverMinimized.Observe(kBeat + 7999, kBeat, false) == 0 &&
+	                    neverMinimized.Observe(kBeat + 8000, kBeat, false) == 8000;
+	return startup && suppressed && resumed && tooSoon && stalled && once && recovered && normal;
+}
+
 bool Progress()
 {
 	mc::StallProgress p;
@@ -46,6 +68,8 @@ int main()
 	const bool gaps = Gap(499, true, true) && Gap(500, true, true) && Gap(501, true, true) &&
 	                  Gap(8000, false, true) && Gap(12000, true, false) && Gap(10000, false, false);
 	const bool progress = Progress();
-	std::printf("Stall diagnostics: boundary and focus=%d render progress=%d\n", gaps, progress);
-	return gaps && progress ? 0 : 1;
+	const bool watchdog = WatchdogAfterMinimize();
+	std::printf("Stall diagnostics: boundary and focus=%d render progress=%d watchdog after minimize=%d\n",
+	            gaps, progress, watchdog);
+	return gaps && progress && watchdog ? 0 : 1;
 }
