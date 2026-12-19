@@ -62,12 +62,15 @@ inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc,
 	const int64_t subReserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);
 
 	SubtickStepDecision d{};
-	d.dueForRender = (nextSimAt + subReserve >= nextRenderQpc) || (simTicksSinceRender >= maxSubticks);
+	// With no faster player grid, a renderless step can only be the single overdue recovery step.
+	// Its reservation is consumed as soon as it finishes, even if it beat the estimated duration.
+	const bool recovered = gridInterval == renderInterval && simTicksSinceRender > 0;
+	d.dueForRender = recovered || (nextSimAt + subReserve >= nextRenderQpc) || (simTicksSinceRender >= maxSubticks);
 	if (d.dueForRender) {
 		int64_t minRenderAt = nowQpc;
 		if (lastTimerQpc > 0 && minRenderAt < lastTimerQpc + minSafeTicks)
 			minRenderAt = lastTimerQpc + minSafeTicks;
-		d.waitTargetQpc = (nextRenderQpc > minRenderAt) ? nextRenderQpc : minRenderAt;
+		d.waitTargetQpc = (!recovered && nextRenderQpc > minRenderAt) ? nextRenderQpc : minRenderAt;
 	} else {
 		d.waitTargetQpc = nextSimAt;
 	}
@@ -119,12 +122,15 @@ inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 		// The independent minimum interval from the last timer update still applies.
 		const int64_t reserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);
 		nextRenderQpc = minSafeTicks + reserve < wantWin ? tEnd + wantWin : tEnd;
-		nextSimQpc    = tEnd + minSafeTicks;
+		// The full step already consumed time since CTimer ran. DecideSubtickStep guards the actual timestamp.
+		nextSimQpc = (targetSimHz <= renderSubmitHz) ? tEnd : tEnd + minSafeTicks;
 	} else if (heavySubTick) {
 		nextRenderQpc = tEnd;
 		nextSimQpc    = tEnd + minSafeTicks;
 	} else {
-		nextRenderQpc = (tStart - nextRenderQpc > renderInterval) ? (tStart + renderInterval) : (nextRenderQpc + renderInterval);
+		// A recovered frame can start before the former reservation expires.
+		if (tStart < nextRenderQpc || tStart - nextRenderQpc > renderInterval) nextRenderQpc = tStart;
+		nextRenderQpc += renderInterval;
 		nextSimQpc    = (tStart - nextSimQpc > gridInterval / 2LL) ? (tStart + gridInterval) : (nextSimQpc + gridInterval);
 	}
 }
