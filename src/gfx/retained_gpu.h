@@ -649,6 +649,7 @@ private:
 	float ActiveWideScale() const { return m_useDefaultSrvRing ? m_virtWideScale : 0.50f; }
 	std::vector<GpuMotionDelta> m_motionCpuBase;
 	std::vector<GpuMotionDelta> m_motionCpuCache;
+	bool m_motionHasLiveOverrides = false; // [RenderThread] Current ring slot contains a live pose.
 	ID3D11Buffer               *m_im3dVb[kRingCount] = {};
 	ID3D11Buffer               *m_im3dIb[kRingCount] = {};
 	uint32_t MergedSlot() const { return m_useDefaultSrvRing ? m_ringIdx : 0u; }

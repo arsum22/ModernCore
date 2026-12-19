@@ -28,8 +28,7 @@ bool RetainedGpuRenderer::InitMotionResources()
 
 	GpuMotionDelta ident{};
 	ident.backQuat[3] = 1.0f;
-	m_motionCpuBase.assign(1u, ident);
-	m_motionCpuCache.assign(1u, ident);
+	ResetMotionDeltas();
 
 	for (uint32_t i = 0; i < m_ringCount; ++i) {
 		if (FAILED(m_dev->CreateBuffer(&bd, nullptr, &m_motionBuf[i])) || !m_motionBuf[i] ||
@@ -62,6 +61,7 @@ void RetainedGpuRenderer::ShutdownMotionResources()
 	}
 	m_motionCpuBase.clear();
 	m_motionCpuCache.clear();
+	m_motionHasLiveOverrides = false;
 }
 
 void RetainedGpuRenderer::ResetMotionDeltas()
@@ -70,6 +70,7 @@ void RetainedGpuRenderer::ResetMotionDeltas()
 	ident.backQuat[3] = 1.0f;
 	m_motionCpuBase.assign(1u, ident);
 	m_motionCpuCache.assign(1u, ident);
+	m_motionHasLiveOverrides = false;
 }
 
 void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *deltas, uint32_t count)
@@ -84,10 +85,14 @@ void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *deltas, uint3
 		const D3D11_BOX bx{ 0u, 0u, 0u, clamped * static_cast<UINT>(sizeof(GpuMotionDelta)), 1u, 1u };
 		m_ctx->UpdateSubresource(buf, 0, &bx, deltas, 0, 0);
 		m_motionBufDiscarded = true;
+		m_motionHasLiveOverrides = false;
 	} else {
 		D3D11_MAPPED_SUBRESOURCE ms{};
 		if (SUCCEEDED(m_ctx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-			if (ms.pData) memcpy(ms.pData, deltas, static_cast<size_t>(clamped) * sizeof(GpuMotionDelta));
+			if (ms.pData) {
+				memcpy(ms.pData, deltas, static_cast<size_t>(clamped) * sizeof(GpuMotionDelta));
+				m_motionHasLiveOverrides = false;
+			}
 			m_ctx->Unmap(buf, 0);
 			m_motionBufDiscarded = true;
 		}
@@ -130,7 +135,8 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 	mc::retained::LiveRigidDelta vehD{};
 	const bool hasV = mc::retained::ReadLocalVehicleLiveDelta(fSeq, vehIds, vehCnt, vehD, evalQpc);
 
-	if (!hasA && !hasV) return;
+	// Replay reuses the motion buffer, so expiry must overwrite the last live pose.
+	if (!hasA && !hasV && !m_motionHasLiveOverrides) return;
 
 	m_motionCpuCache = m_motionCpuBase;
 	bool patched = false;
@@ -160,17 +166,21 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 	if (hasV) {
 		for (uint32_t i = 0; i < vehCnt; ++i) patchOne(vehIds[i], vehD, false);
 	}
-	if (!patched) return;
+	if (!patched && !m_motionHasLiveOverrides) return;
 
 	const uint32_t count = static_cast<uint32_t>(m_motionCpuCache.size());
 	if (m_useDefaultSrvRing) {
 		const D3D11_BOX bx{ 0u, 0u, 0u, count * static_cast<UINT>(sizeof(GpuMotionDelta)), 1u, 1u };
 		ctx->UpdateSubresource(buf, 0, &bx, m_motionCpuCache.data(), 0, 0);
+		m_motionHasLiveOverrides = patched;
 		return;
 	}
 	D3D11_MAPPED_SUBRESOURCE ms{};
 	if (SUCCEEDED(ctx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-		if (ms.pData) memcpy(ms.pData, m_motionCpuCache.data(), static_cast<size_t>(count) * sizeof(GpuMotionDelta));
+		if (ms.pData) {
+			memcpy(ms.pData, m_motionCpuCache.data(), static_cast<size_t>(count) * sizeof(GpuMotionDelta));
+			m_motionHasLiveOverrides = patched;
+		}
 		ctx->Unmap(buf, 0);
 	}
 }
