@@ -10,6 +10,20 @@ namespace mc::gfx {
 
 inline constexpr size_t kMidFrameUploadBytes = 32u * 1024u * 1024u;
 
+// Upload payloads own heap storage, so buffering one can throw. Every lock in this queue is
+// therefore held by a scope guard: an exception (or an early return) must never leave the
+// producer lock behind, or the next Push/Take/Retry blocks forever.
+class SrwExclusiveScope {
+public:
+	explicit SrwExclusiveScope(SRWLOCK &lock) : m_lock(&lock) { AcquireSRWLockExclusive(m_lock); }
+	~SrwExclusiveScope() { ReleaseSRWLockExclusive(m_lock); }
+	SrwExclusiveScope(const SrwExclusiveScope &) = delete;
+	SrwExclusiveScope &operator=(const SrwExclusiveScope &) = delete;
+
+private:
+	SRWLOCK *m_lock;
+};
+
 template<class Op>
 class AsyncUploadQueue {
 public:
@@ -17,25 +31,24 @@ public:
 
 	bool Push(Op &&op, size_t textureBytes = 0)
 	{
-		AcquireSRWLockExclusive(&m_lock);
+		SrwExclusiveScope scope(m_lock);
 		// When recording stalls, do not buffer more than one additional mid-frame flush.
 		if (m_retryActive && textureBytes && (m_pendingBytes >= kMidFrameUploadBytes ||
 		    textureBytes > kMidFrameUploadBytes - m_pendingBytes ||
 		    sizeof(Op) > kMidFrameUploadBytes - m_pendingBytes - textureBytes)) {
-			ReleaseSRWLockExclusive(&m_lock);
 			return false;
 		}
-		m_pendingBytes += sizeof(Op) + textureBytes;
+		// Charge the budget only for an operation that actually landed in the queue.
 		m_pending.push_back(std::move(op));
+		m_pendingBytes += sizeof(Op) + textureBytes;
 		m_hasPending.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&m_lock);
 		return true;
 	}
 
 	std::vector<Op> Take(bool *retried = nullptr, bool allowRetry = true)
 	{
 		std::vector<Op> batch;
-		AcquireSRWLockExclusive(&m_lock);
+		SrwExclusiveScope scope(m_lock);
 		if (retried) *retried = !m_retry.empty();
 		if (!m_retry.empty()) {
 			if (allowRetry) {
@@ -48,28 +61,25 @@ public:
 			m_pendingBytes = 0;
 			m_hasPending.store(false, std::memory_order_release);
 		}
-		ReleaseSRWLockExclusive(&m_lock);
 		return batch;
 	}
 
 	// A failed consumer holds the entire suffix ahead of newer producer writes without allocating.
 	void Retry(std::vector<Op> &batch)
 	{
-		AcquireSRWLockExclusive(&m_lock);
+		SrwExclusiveScope scope(m_lock);
 		batch.swap(m_retry);
 		m_retryActive = true;
 		m_hasPending.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&m_lock);
 	}
 
 	void Recycle(std::vector<Op> &batch, bool recovered = false)
 	{
 		// Destroy payloads outside the producer lock, and keep storage for the next handoff.
 		batch.clear();
-		AcquireSRWLockExclusive(&m_lock);
+		SrwExclusiveScope scope(m_lock);
 		if (recovered) m_retryActive = false;
 		if (batch.capacity() > m_spare.capacity()) batch.swap(m_spare);
-		ReleaseSRWLockExclusive(&m_lock);
 	}
 
 private:
