@@ -578,6 +578,7 @@ private:
 	RetainedCallbackFn        m_retainedResetFn  = nullptr;
 	SimViewPublishFn          m_simViewPublishFn = nullptr;
 	MenuActiveFn              m_menuActiveFn     = nullptr;
+	bool                      m_postFxRasterPending = false; // [DeviceApi]
 	DWORD                     m_resolvingTid    = 0;
 	IDirect3DBaseTexture9    *m_resolvedTex     = nullptr;
 	IDirect3DDevice9         *m_dirtyProxyDev   = nullptr;

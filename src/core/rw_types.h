@@ -102,6 +102,12 @@ struct RwRaster {
 	int32_t   originalStride;
 };
 
+struct RwCameraRasterPrefix {
+	uint8_t reserved[0x60];
+	RwRaster *frameBuffer;
+};
+static_assert(offsetof(RwCameraRasterPrefix, frameBuffer) == 0x60, "RwCamera::frameBuffer offset mismatch");
+
 struct RwD3D9RasterExt {
 	void    *texture; // IDirect3DTexture9*
 	void    *palette;

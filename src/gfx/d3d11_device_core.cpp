@@ -11,6 +11,7 @@
 #include "../core/patch.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
+#include "../sim/postfx_raster.h"
 #include "../sim/renderer_opt.h"
 
 #include <algorithm>
@@ -559,6 +560,8 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 
 HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 {
+	const UINT oldW = m_mainColor ? m_mainColor->Desc().Width : 0u;
+	const UINT oldH = m_mainColor ? m_mainColor->Desc().Height : 0u;
 	DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
 	// Flush pending resource uploads (e.g. fonts.txd / hud.txd loaded before boot Reset)
 	// before resetting device state, because D3DPOOL_MANAGED textures survive IDirect3DDevice9::Reset!
@@ -623,6 +626,8 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	EmitTargets();
 	ReplayAllStateToCmd();
 	RecordLifecycle(LifecycleEvent::Reset, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
+	if ((m_pp.BackBufferWidth != oldW || m_pp.BackBufferHeight != oldH) && IsGta10US())
+		m_postFxRasterPending = true;
 	LogInfo("Device Reset completed (%ux%u)", m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	return D3D_OK;
 }
@@ -680,6 +685,12 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	LARGE_INTEGER tp1{};
 	DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
 	if (m_presenter.IsDeviceRemoved()) { if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u)); return D3DERR_DEVICELOST; }
+	if (m_postFxRasterPending && GetCurrentThreadId() == m_simThreadId) {
+		// Native raster creation can reenter the device and publish another reset.
+		m_postFxRasterPending = false;
+		if (!sim::SyncPostFxRaster(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
+			m_postFxRasterPending = true;
+	}
 	m_presenter.SyncExclusiveFullscreenMain(false);
 
 	const bool minimized = (m_hwnd && IsIconic(m_hwnd) != FALSE);
