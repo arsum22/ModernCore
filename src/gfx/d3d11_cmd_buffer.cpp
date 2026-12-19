@@ -188,6 +188,7 @@ void FrameCmdBuffer::Reset(uint32_t newSeq)
 
 void FrameCmdBuffer::ReleaseRetained()
 {
+	for (auto &vs : m_pendingVs) vs = nullptr;
 	for (auto &r : m_retained) r.Release();
 	m_retained.clear();
 	for (auto &p : m_pooled) p.Release();

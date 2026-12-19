@@ -158,7 +158,7 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 	}
 }
 
-bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
+bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShader)
 {
 	if (m_replaySlot < 0 || !m_replayColorSrv || !m_replayMainRtv) {
 		DebugSessionRecordReplaySkip(0u);
@@ -171,11 +171,12 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	replaySchedule.SetCap(cap);
 	if (cap > 0u) {
 		m_presPaceDelayMs = 0.0f;
-		if (!WaitForPresentSlot(replaySchedule, true)) {
+		// Later queued frames cannot overtake a shader dependency at the head of the queue.
+		if (!WaitForPresentSlot(replaySchedule, !awaitingShader)) {
 			DebugSessionRecordReplaySkip(1u);
 			return false;
 		}
-	} else if (sleepIfIdle && m_presPaceDelayMs >= 0.30f && m_lastPresentQpc > 0 && m_paceTimer) {
+	} else if (sleepIfIdle && !awaitingShader && m_presPaceDelayMs >= 0.30f && m_lastPresentQpc > 0 && m_paceTimer) {
 		// Pre-render Present-cadence sleep on Optimus/Present-bound GPUs: wakes immediately on NEW_SIM,
 		// keeps RawInput camera fresh (<0.5ms before Present), and avoids blocking inside Present().
 		LARGE_INTEGER nowP{};
@@ -198,7 +199,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 	// Adaptive GPU pipeline depth: 1-in-flight when GPU-bound (cuts queue lag 50% at 1440p/AO), 3-4 on >=1000-2000 FPS GPUs.
 	if (sleepIfIdle) {
 		const float fps = m_measuredRenderFps.load(std::memory_order_relaxed);
-		if (!ShouldBypassGpuPaceQuery(cap, fps) && !WaitForGpuPaceSlot(ComputeGpuPaceDepth(cap, fps), true)) {
+		if (!ShouldBypassGpuPaceQuery(cap, fps) && !WaitForGpuPaceSlot(ComputeGpuPaceDepth(cap, fps), !awaitingShader)) {
 			DebugSessionRecordReplaySkip(3u);
 			return false;
 		}

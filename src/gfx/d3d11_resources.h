@@ -643,9 +643,28 @@ private:
 	DWORD                         m_fvf        = 0;
 };
 
+// The worker owns no proxy or immediate context. Early D3D9 Release can drop its reference immediately.
+struct VertexCompileJob {
+	static constexpr unsigned kMaxActive = 2;
+	static VertexCompileJob *Start(ID3D11Device *device, const DWORD *code, size_t size);
+	void Release();
+
+	std::atomic<unsigned> refs{2}; // [Atomic: worker + shader]
+	std::atomic<bool> ready{false}; // [Atomic: worker -> renderer]
+	HANDLE done = nullptr;
+	TranspiledShader result; // [Worker] Immutable once ready.
+
+private:
+	static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance, void *context);
+	ID3D11Device *device = nullptr;
+	HMODULE module = nullptr;
+	std::vector<DWORD> code;
+};
+
 class D11VertexShader9 final : public IDirect3DVertexShader9 {
 public:
-	D11VertexShader9(ProxyD3D11Device9 *dev, const DWORD *func, size_t dwords, TranspiledShader &&compiled);
+	D11VertexShader9(ProxyD3D11Device9 *dev, const DWORD *func, size_t dwords, TranspiledShader &&compiled,
+	                 VertexCompileJob *job = nullptr);
 	~D11VertexShader9();
 
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override;
@@ -657,7 +676,12 @@ public:
 	HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9 **pp) override;
 	HRESULT STDMETHODCALLTYPE GetFunction(void *pData, UINT *pSizeOfData) override;
 
-	const TranspiledShader &Compiled() const { return m_compiled; }
+	bool Pending() const { return m_job && !m_job->ready.load(std::memory_order_acquire); }
+	const TranspiledShader &Compiled() const {
+		if (!m_job) return m_compiled;
+		while (Pending()) WaitForSingleObject(m_job->done, INFINITE);
+		return m_job->result;
+	}
 	uint32_t m_lastRetainFrame = 0;
 
 private:
@@ -665,6 +689,7 @@ private:
 	DualRefCount       m_refs;
 	std::vector<DWORD> m_bytecode;
 	TranspiledShader   m_compiled;
+	VertexCompileJob  *m_job;
 };
 
 class D11PixelShader9 final : public IDirect3DPixelShader9 {

@@ -989,6 +989,15 @@ void D3D11Presenter::ThreadLoop()
 
 		if (hasWork) {
 			RenderHeartbeat();
+			// Keep the complete previous world live until this submission can bind its real VS.
+			auto &cmd = m_cmdBufs[wi.slot];
+			while (cmd.HasPendingVs() && wi.allowReplay && wi.colorSrv && !wi.isMinimized && !syncWaiting &&
+			       m_replaySlot >= 0 && m_cachedFocused && g_cfg.decoupledTick &&
+			       SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
+			       !m_stop.load(std::memory_order_acquire) && !m_deviceRemoved.load(std::memory_order_acquire)) {
+				if (!ExecuteDecoupledReplay(true, true)) break;
+				RenderHeartbeat();
+			}
 			DrainStaticTexUploads(0, !syncWaiting);
 			ExecutePresent(wi);
 			m_slotEvents.Complete(wi.executed);

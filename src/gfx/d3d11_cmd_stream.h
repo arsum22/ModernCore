@@ -97,6 +97,21 @@ public:
 			m_retained.push_back({ obj, [](void *p) { static_cast<T *>(p)->ReleasePrivate(); } });
 		}
 	}
+	void Retain(D11VertexShader9 *vs)
+	{
+		if (!vs || vs->m_lastRetainFrame == m_frameSeq) return;
+		Retain<D11VertexShader9>(vs);
+		if (!vs->Pending()) return;
+		for (auto &slot : m_pendingVs) {
+			if (!slot || !slot->Pending()) { slot = vs; break; }
+		}
+	}
+	bool HasPendingVs() const
+	{
+		for (auto *vs : m_pendingVs)
+			if (vs && vs->Pending()) return true;
+		return false;
+	}
 	uint32_t RetainCustom(void *ptr, void (*fn)(void *))
 	{
 		if (!ptr || !fn) return UINT32_MAX;
@@ -199,6 +214,7 @@ private:
 	uint32_t                    m_frameSeq = 0, m_arenaSmallStreak = 0;
 	bool                     m_storageFailure = false; // [SimThread] Sticky until the slot starts a fresh frame.
 	mutable std::vector<RetainedRef> m_retained;
+	D11VertexShader9 *m_pendingVs[VertexCompileJob::kMaxActive]{}; // Borrowed from m_retained.
 	mutable std::vector<PooledUpload> m_pooled; // [SimThread -> RenderThread] Same lifetime as the frame slot.
 	std::vector<GpuMotionDelta>     m_motionDeltas;
 	RetainedDrawPool                m_retainedDraws;

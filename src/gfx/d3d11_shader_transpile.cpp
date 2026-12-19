@@ -481,6 +481,28 @@ uint64_t HashBytecode(const DWORD *p, size_t n)
 
 } // namespace
 
+bool IsColdIndexedVertexShader(const DWORD *bc, size_t n)
+{
+	if (!bc || n < 2 || (bc[0] >> 16) != 0xfffeu || ((bc[0] >> 8) & 0xffu) < 2u) return false;
+	for (size_t i = 1; i < n;) {
+		const DWORD token = bc[i++];
+		const DWORD op = token & D3DSI_OPCODE_MASK;
+		if (op == D3DSIO_END) break;
+		const size_t count = op == D3DSIO_COMMENT ? ((token >> 16) & 0x7fffu) : ((token >> 24) & 0xfu);
+		if (count > n - i) break;
+		if (op == D3DSIO_MOVA) {
+			const auto hash = HashBytecode(bc, n);
+			AcquireSRWLockExclusive(&g_shCacheLock);
+			EnsureShaderCacheLoaded();
+			const bool cold = g_shCache.find(hash) == g_shCache.end();
+			ReleaseSRWLockExclusive(&g_shCacheLock);
+			return cold;
+		}
+		i += count;
+	}
+	return false;
+}
+
 bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, TranspiledShader &out,
                          bool parallelPixelVariants)
 {

@@ -46,6 +46,7 @@ struct FfpShaders {
 
 bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
                  std::vector<uint8_t> &outDxbc, bool silent = false);
+bool IsColdIndexedVertexShader(const DWORD *bytecode, size_t dwords);
 // Without a device, translate and cache the shader without creating GPU objects.
 bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bytecode, size_t dwords, TranspiledShader &out,
                          bool parallelPixelVariants = false);

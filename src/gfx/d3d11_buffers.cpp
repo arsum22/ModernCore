@@ -3,6 +3,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d11_device9.h"
 #include "../core/debug_diag.h"
+#include "../core/log.h"
 
 #include <algorithm>
 #include <string.h>
@@ -581,8 +582,60 @@ HRESULT STDMETHODCALLTYPE D11VertexDecl9::GetDeclaration(D3DVERTEXELEMENT9 *pEle
 	return D3D_OK;
 }
 
-D11VertexShader9::D11VertexShader9(ProxyD3D11Device9 *dev, const DWORD *func, size_t dwords, TranspiledShader &&compiled)
-	: m_dev(dev), m_compiled(std::move(compiled))
+static std::atomic<unsigned> g_activeVertexJobs{0};
+
+VertexCompileJob *VertexCompileJob::Start(ID3D11Device *gpu, const DWORD *bc, size_t n)
+{
+	if (!gpu || (gpu->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return nullptr;
+	if (g_activeVertexJobs.fetch_add(1, std::memory_order_relaxed) >= kMaxActive) {
+		g_activeVertexJobs.fetch_sub(1, std::memory_order_relaxed);
+		return nullptr;
+	}
+	auto *job = new (std::nothrow) VertexCompileJob;
+	if (job) {
+		job->done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		if (job->done && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+		        reinterpret_cast<LPCWSTR>(&Run), &job->module)) {
+			job->code.assign(bc, bc + n);
+			job->device = gpu;
+			gpu->AddRef();
+			if (TrySubmitThreadpoolCallback(&Run, job, nullptr)) return job;
+			gpu->Release();
+			FreeLibrary(job->module);
+		}
+		if (job->done) CloseHandle(job->done);
+		delete job;
+	}
+	g_activeVertexJobs.fetch_sub(1, std::memory_order_relaxed);
+	return nullptr;
+}
+
+void CALLBACK VertexCompileJob::Run(PTP_CALLBACK_INSTANCE instance, void *context)
+{
+	auto *job = static_cast<VertexCompileJob *>(context);
+	FreeLibraryWhenCallbackReturns(instance, job->module);
+	const auto start = GetTickCount64();
+	const bool ok = TranspileD3D9Shader(job->device, job->code.data(), job->code.size(), job->result);
+	job->device->Release();
+	std::vector<DWORD>().swap(job->code);
+	job->ready.store(true, std::memory_order_release);
+	SetEvent(job->done);
+	g_activeVertexJobs.fetch_sub(1, std::memory_order_relaxed);
+	LogInfo("Async VS hash=%llu ready=%d elapsed=%llums", job->result.hash, ok, GetTickCount64() - start);
+	job->Release();
+}
+
+void VertexCompileJob::Release()
+{
+	if (refs.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+	if (result.vs) result.vs->Release();
+	CloseHandle(done);
+	delete this;
+}
+
+D11VertexShader9::D11VertexShader9(ProxyD3D11Device9 *dev, const DWORD *func, size_t dwords, TranspiledShader &&compiled,
+                                   VertexCompileJob *job)
+	: m_dev(dev), m_compiled(std::move(compiled)), m_job(job)
 {
 	if (m_dev) m_dev->AddRef();
 	if (func && dwords) m_bytecode.assign(func, func + dwords);
@@ -590,6 +643,7 @@ D11VertexShader9::D11VertexShader9(ProxyD3D11Device9 *dev, const DWORD *func, si
 
 D11VertexShader9::~D11VertexShader9()
 {
+	if (m_job) m_job->Release();
 	if (m_dev) {
 		m_dev->DeferRelease(m_compiled.vs);
 		m_dev->Release();

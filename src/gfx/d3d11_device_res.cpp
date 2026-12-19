@@ -477,6 +477,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexShader(CONST DWORD *fun
 	const size_t n = CountShaderDwords(func);
 	TranspiledShader ts{};
 	if (trace) LogInfo("DIAG: VS%u transpile begin dwords=%zu", trace, n);
+	// Don't start compiler workers in launcher bootstrap or on the hot cache-hit path.
+	if (m_presenter.MeasuredRenderFps() > 0.0f && !m_presenter.IsDeviceRemoved() &&
+	    IsColdIndexedVertexShader(func, n)) {
+		if (auto *job = VertexCompileJob::Start(m_presenter.Device(), func, n)) {
+			*pp = new D11VertexShader9(this, func, n, std::move(ts), job);
+			return D3D_OK;
+		}
+	}
 	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
 	if (trace) LogInfo("DIAG: VS%u transpile returned ok=%d", trace, transpiled);
 	*pp = new D11VertexShader9(this, func, n, std::move(ts));
