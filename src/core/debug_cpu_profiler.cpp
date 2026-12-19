@@ -501,10 +501,10 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 			const auto &st = t.activity.sectors;
 			_snprintf_s(line, sizeof(line), _TRUNCATE,
 			            "[MC_STREAM frame=%llu checked=%u occludedHeld=%u requests=%u queuedDelta=%u "
-			            "peakAfterRequest=%u firstModel=%d sceneReadSpanMs=%.3f procReadOps=%lld procReadBytes=%lld]\n",
+			            "peakAfterRequest=%u firstModel=%d sceneReadSpanMs=%.3f procReadOps=%lld procReadBytes=%lld replayMissing=%u]\n",
 			            t.frameId, st.checked, st.blocked, st.requests, st.added, st.peak, st.firstModel,
 			            scene.readSpan * costMs, scene.readSpan ? static_cast<int64_t>(scene.readOps) : -1LL,
-			            scene.readSpan ? static_cast<int64_t>(scene.readBytes) : -1LL);
+			            scene.readSpan ? static_cast<int64_t>(scene.readBytes) : -1LL, st.replayMissing);
 			out += line;
 		}
 	}

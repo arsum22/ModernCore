@@ -121,6 +121,7 @@ void DebugSessionRecordWeaponScroll(uint8_t evKind, int8_t prevSlot, int8_t newS
 struct SectorActivity {
 	uint32_t checked = 0, blocked = 0, requests = 0, added = 0, peak = 0;
 	int32_t firstModel = -1;
+	uint32_t replayMissing = 0;
 
 	void Request(int32_t model, int32_t before, int32_t after)
 	{

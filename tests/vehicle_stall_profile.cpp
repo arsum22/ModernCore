@@ -172,6 +172,7 @@ int main()
 	DebugSessionExtraReset(true);
 	g_debugSessionActive.store(true);
 	g_tickTimers.sectors.checked = 3;
+	g_tickTimers.sectors.replayMissing = 7;
 	g_tickTimers.sectors.blocked = 1;
 	g_tickTimers.sectors.Request(41, 1, 1);
 	g_tickTimers.sectors.Request(42, 1, 4);
@@ -182,7 +183,7 @@ int main()
 	out.clear();
 	DebugSessionExtraAppendReport(out);
 	if (out.find("[MC_STREAM frame=26584 checked=3 occludedHeld=1 requests=2 queuedDelta=3 "
-	             "peakAfterRequest=4 firstModel=42 sceneReadSpanMs=0.000 procReadOps=-1 procReadBytes=-1]") == std::string::npos) {
+	             "peakAfterRequest=4 firstModel=42 sceneReadSpanMs=0.000 procReadOps=-1 procReadBytes=-1 replayMissing=7]") == std::string::npos) {
 		puts("FAIL #173736 manual freeze report lacks sector requests and sampled process reads");
 		return 15;
 	}

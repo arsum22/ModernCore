@@ -2,6 +2,7 @@
 #include "sim/renderer_opt.h"
 #include "sim/replay_frustum.h"
 #include <cstdio>
+#include <initializer_list>
 
 int main()
 {
@@ -23,6 +24,29 @@ int main()
 			++failures;
 		}
 	}
+	// Extra sectors run before the native scan. An unloaded model must not consume its scan code.
+	alignas(void *) uint8_t entity[64]{}, model[64]{};
+	void *models[] = {nullptr, model};
+	int marked = 0, requests = 0, draws = 0;
+	auto scan = [&](int frame, bool extra) {
+		if (marked == frame || (extra && !mc::sim::ReplayEntityResident(entity, 1, models, 2))) return;
+		marked = frame;
+		if (model[0x1C]) ++draws;
+		else ++requests;
+	};
+	scan(1, true);
+	if (marked || requests) ++failures;
+	scan(1, false);
+	scan(1, false);
+	if (requests != 1 || marked != 1) ++failures;
+	*reinterpret_cast<void **>(model + 0x1C) = entity;
+	scan(2, true);
+	scan(2, false);
+	if (draws != 1 || requests != 1) ++failures;
+	for (int id : {-1, 0, 2, 65535})
+		if (mc::sim::ReplayEntityResident(entity, id, models, 2)) ++failures;
+	*reinterpret_cast<void **>(entity + 0x18) = model;
+	if (!mc::sim::ReplayEntityResident(entity, 0, models, 2)) ++failures;
 	// At 20 Hz the replay shell includes a model 20 m behind the camera.
 	mc::sim::ReplayFrustum frustum;
 	frustum.Update(20, true, true, 0.0f, 1.0f);

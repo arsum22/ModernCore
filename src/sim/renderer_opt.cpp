@@ -130,6 +130,7 @@ bool             g_alphaSortInstalled    = false;
 bool             g_retainedReady         = true;
 bool             g_wideFrustumActive     = false;
 bool             g_wideRenderPhase       = false;
+ModelInfoTable   g_replayModels{}; // [SimThread] Refresh when the limit adjuster relocates the array.
 bool             g_inExtraSectorScan     = false;
 bool             g_inExtraLodScan        = false;
 uint16_t         g_lastGuardScanCode     = 0xFFFFu;
@@ -446,6 +447,8 @@ void __cdecl HkScanSectorList(int sx, int sy)
 		}
 		g_wideRenderPhase = (g_wide.nearShellR > 0.0f || g_wide.guardSin > 0.0f);
 		if (g_wide.sectorRad > 0 && fabsf(cam[0]) < 1e6f && fabsf(cam[1]) < 1e6f) {
+			if (reinterpret_cast<uintptr_t>(g_replayModels.ptrs) != LiveModelInfoPtrs(g_modelInfoPtrsScan))
+				g_replayModels = ProbeModelInfoTable();
 			g_inExtraSectorScan = true;
 			const int camSx = FastFloorToInt((cam[0] + 3000.0f) * 0.02f);
 			const int camSy = FastFloorToInt((cam[1] + 3000.0f) * 0.02f);
@@ -502,6 +505,12 @@ void __cdecl HkScanSectorList(int sx, int sy)
 
 			if (*reinterpret_cast<const uint16_t *>(ent + 0x2C) == scanCode)
 				continue;
+			// Leave missing models untouched for the native sector order and loading priority.
+			if (g_inExtraSectorScan && !ReplayEntityResident(ent, ReadModelId(ent, g_replayModels.uint16Index),
+			                                                g_replayModels.ptrs, g_replayModels.count)) {
+				if (g_manualTrace.load(std::memory_order_relaxed)) ++g_tickTimers.sectors.replayMissing;
+				continue;
+			}
 			*reinterpret_cast<uint16_t *>(ent + 0x2C) = scanCode;
 
 			uint32_t flags = *reinterpret_cast<uint32_t *>(ent + 0x1C);

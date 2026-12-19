@@ -16,6 +16,16 @@ inline bool ShouldRequestSectorModel(bool nearOrFacing, bool loaded, bool occlud
 	return !loadingPriority || pending < 1;
 }
 
+// GTA SA 1.0 US CEntity::m_pRwObject and CBaseModelInfo::m_pRwObject. An uninstanced
+// model can still be rendered immediately if its shared geometry is already resident.
+inline bool ReplayEntityResident(const uint8_t *entity, int id, void *const *models, int32_t count)
+{
+	if (*reinterpret_cast<void *const *>(entity + 0x18)) return true;
+	if (!models || id < 0 || id == 0xFFFF || id >= count) return false;
+	const auto *mi = static_cast<const uint8_t *>(models[id]);
+	return reinterpret_cast<uintptr_t>(mi) >= 0x10000u && *reinterpret_cast<void *const *>(mi + 0x1C);
+}
+
 // Replay needs a wider draw list, but a synchronous load can drain every speculative request.
 template <typename Check>
 inline bool InStreamingView(bool &wideScan, bool &widePhase, Check onScreen)
