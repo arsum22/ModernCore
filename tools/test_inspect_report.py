@@ -21,6 +21,13 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(result["relation"], "unknown")
         self.assertNotIn("commit", result)
 
+    def test_reader_only_change(self):
+        sha = "a" * 40
+        with patch.object(report, "git", side_effect=[sha, "b" * 40, "", "1", "", ""]):
+            result = report.identity(f"[MC_BUILD commit={sha} state=clean channel=local]", None)
+        self.assertEqual(result["relation"], "older")
+        self.assertEqual(result["runtime_sources"], "same")
+
     def test_metrics(self):
         text = ("[MC_LATENCY stream=render n=1001 p99Us=12345 low1=81.00 private=4321]\n"
                 "[MC_TIMING_V1 units=ms]\n"
@@ -60,6 +67,61 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(report.trace_summary(data + "[/MC_TRACE_V1]", 0.078)["within_50ms"][0]["frame"], 44)
         self.assertEqual(report.trace_summary(data + "[/MC_TRACE_V1]", 1.078)["within_50ms"], [])
         self.assertEqual(report.trace_summary(header + columns + "[/MC_TRACE_V1]")["status"], "incomplete")
+
+    def test_cadence_and_freeze(self):
+        text = ("[MC_CAPTURE version=2 mode=manual elapsedMs=20000 targetMs=20000]\n"
+                "[MC_CPU sampler=busy]\n"
+                "[MC_CADENCE stream=render intervals=9900 short=4 long=1 kept=2 excessUs=42000]\n"
+                "[MC_JITTER stream=render frame=501 dtUs=8000 baseUs=2000 prevUs=2001 nextUs=1980 "
+                "replay=1 elapsedUs=9010234 private=123]\n"
+                "[MC_INCIDENT frame=500 seq=12 acceptedAgeMs=3 replay=1]\n"
+                "    #01 f=500 work=922.00ms (pace=0.0) | game=910.00 scene=11.00 end2pre=1.00 gap=1\n"
+                "  f=500 seq=12 mode=18 vehicleStepCm=500.0 rbMs=21.3 sceneSamples=1 sameStack=1 private=77\n"
+                "  f=500 seq=11 rbMs=81.3 private=123\n")
+        d = report.summarize(text)["diagnostics"]
+        self.assertEqual(d["capture"]["mode"], "manual")
+        self.assertEqual(d["cpu"]["sampler"], "busy")
+        self.assertEqual(d["cadence"]["render"]["short"], 4)
+        self.assertEqual(d["jitter"][0]["nextUs"], 1980)
+        self.assertEqual(d["incidents"][0]["acceptedAgeMs"], 3)
+        self.assertEqual(d["incidents"][0]["timing"]["work"], 922)
+        self.assertEqual(d["incidents"][0]["detail"]["rbMs"], 21.3)
+        self.assertNotIn("private", str(d))
+
+    def test_raw(self):
+        data = ("[MC_RAGE_V1 times=us]\nS,1,82250,11,50000,42000,250,20,40,30,2,0\n"
+                "P,2,87312,11,4000,2300,710,190,850,1300,1,1\n[/MC_RAGE_V1]\n"
+                "ModernCore x Forensic Debug Session (20s)\n"
+                "[MC_CAPTURE version=2 mode=rage elapsedMs=20000 targetMs=20000]\n"
+                "[MC_RAGE_INDEX total=2 kept=2 omitted=0]\n")
+        self.assertEqual(report.summarize(data, at=0.08)["rage"]["events"][1]["present_us"], 710)
+        self.assertEqual(report.summarize(data, at=0.08)["rage"]["status"], "ok")
+        tail = report.summarize(data[data.index("P,2"):], at=0.08)["rage"]
+        self.assertEqual((tail["status"], tail["available"]), ("partial", 1))
+        broken = data.replace(",710,", ",sensitive,")
+        self.assertNotIn("sensitive", str(report.summarize(broken, at=0.08)))
+        self.assertNotIn("rage", report.summarize(data + "ModernCore y Forensic Debug Session (3s)\n"))
+
+    def test_drive(self):
+        text = ("[MC_TRACE_V1 total=3 kept=3 omitted=0 unmatchedExec=0]\n"
+                "elapsed_us,frame,seq,work_us,game_us,scene_us,scene_valid,slot_us,readback_us,target_hz,"
+                "skin_items,skin_failed_items,skin_submitted,skin_culled,skin_rejected,direct,prep,replay,cl_reuse,pace_us\n")
+        for i in range(1, 4):
+            text += f"{50000*i},{i},{i+99},8000,6000,2000,1,0,0,20,0,0,0,0,0,1,0,1,10,42000\n"
+        text += ("[/MC_TRACE_V1]\n[MC_DRIVE_V1 kept=3 omitted=0]\n"
+                 "frame,seq,vehicle_flags,dx_mm,dy_mm,dz_mm,reason_mask,empty_clip,private\n"
+                 "1,100,31,2500,0,0,0,0,42\n2,101,31,0,0,0,64,1,42\n3,102,31,2500,0,0,0,0,42\n[/MC_DRIVE_V1]\n")
+        trace = report.trace_summary(text, 0.1)
+        self.assertEqual(trace["drive"]["ticks_at_20hz"], 3)
+        self.assertEqual(trace["drive"]["stops"], 1)
+        self.assertEqual(trace["drive"]["reasons"]["stale"], 1)
+        self.assertEqual(trace["drive"]["map_events"][0]["frame"], 2)
+        self.assertEqual(trace["within_50ms"][1]["drive"]["empty_clip"], 1)
+        self.assertNotIn("private", str(trace))
+        for bad in (text.replace("2,101,31", "2,102,31"), text.replace("3 omitted=0]", "3 omitted=1]"), text[:-4]):
+            self.assertNotIn("drive", report.trace_summary(bad, 0.1)["within_50ms"][1])
+        off = text.replace("2,101,31", "2,101,15")
+        self.assertEqual(report.trace_summary(off)["drive"]["stops"], 0)
 
 
 if __name__ == "__main__":

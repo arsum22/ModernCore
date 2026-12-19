@@ -76,30 +76,50 @@ def identity(report, archive):
             result.update(commit=sha, compared_to=head)
             if sha == head:
                 result["relation"] = "same"
+                result["runtime_sources"] = "same"
             elif git("merge-base", "--is-ancestor", sha, head) is not None:
                 result["relation"] = "older"
                 result["behind"] = int(git("rev-list", "--count", sha + ".." + head))
                 result["newer_src_commits"] = git("log", "-20", "--format=%h", sha + ".." + head, "--", "src").split()
+                changed = git("diff", "--name-only", sha, head, "--", "src", "build.bat",
+                              "tools/gen_shaders.cpp", "tools/write_msvc_sources.ps1")
+                if changed is not None:
+                    result["runtime_sources"] = "changed" if changed else "same"
     except (OSError, ValueError, TypeError):
         pass
     return result
 
 
-def activity(report, ticks):
+DRIVE_FIELDS = (
+    "vehicle_flags dx_mm dy_mm dz_mm turn_mrad snaps wheel_fallback remote remote_missing remote_reversed "
+    "remote_still remote_max_mm execs live alpha_first alpha_last alpha_back poses applied reason_mask slots "
+    "age_max_us period_us pose_first pose_last pose_back rt_step_mm rt_dt_us rt_turn_mdeg rt_reversed rt_still "
+    "yaw_min_mrad yaw_max_mrad radar clip empty_clip cached_radar hiz_mask fast_cam vis_reset cpu_cut evicted "
+    "tex_budget tex_fail rt_age_ms return_age_ms accepted_age_ms accepted_frame_lo31 accepted_replay").split()
+
+
+def join_suffix(report, ticks, total, name):
     """Join a complete suffix on both IDs. Preserve the older trace if any row is incomplete."""
-    match = re.search(r"^\[MC_ACTIVITY_V1 kept=(\d{1,10}) omitted=(\d{1,10}) times=us\]\n", report, re.M)
+    tag = "MC_" + name.upper() + "_V1"
+    units = " times=us" if name == "activity" else ""
+    match = re.search(r"^\[" + tag + r" kept=(\d{1,10}) omitted=(\d{1,10})" + units + r"\]\n", report, re.M)
     if not match:
         return {"status": "absent"}
-    body, end, _ = report[match.end():].partition("[/MC_ACTIVITY_V1]")
+    body, end, _ = report[match.end():].partition("[/" + tag + "]")
     n = int(match[1])
-    if not end or n > len(ticks):
+    if not end or n > len(ticks) or n + int(match[2]) != total:
         return {"status": "incomplete"}
     allowed = ("world", "pre_render", "hud", "subtick", "sync", "submit", "main_pause", "game_event", "pads",
                "shader_hit", "shader_miss", "vb", "ib", "failed", "before_copy", "vehicle_step_mm", "cut_mask",
                "move_x", "move_y", "input_mask", "shader_key", "shader_max", "cf_mode", "cf_r", "cf_g", "cf_b")
     try:
         parsed = []
-        for row in csv.DictReader(body.splitlines()):
+        if name == "drive":
+            allowed = DRIVE_FIELDS
+        reader = csv.DictReader(body.splitlines())
+        if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
+            return {"status": "invalid"}
+        for row in reader:
             if len(parsed) >= n or None in row or any(not re.fullmatch(r"-?\d{1,20}", v or "") for v in row.values()):
                 return {"status": "invalid"}
             tick = ticks[len(ticks) - n + len(parsed)]
@@ -109,10 +129,72 @@ def activity(report, ticks):
         if len(parsed) != n:
             return {"status": "incomplete"}
         for tick, row in zip(ticks[len(ticks)-n:], parsed):
-            tick["activity"] = row
+            tick[name] = row
         return {"status": "ok", "kept": n, "omitted": int(match[2])}
     except (KeyError, ValueError, csv.Error):
         return {"status": "invalid"}
+
+
+def drive_summary(rows, status):
+    if status["status"] != "ok":
+        return status
+    reason_names = ("no_live no_snapshot wrong_seq no_vehicle no_anchor bad_slots stale camera_fallback "
+                    "no_previous camera_snap interpolation_rejected upload_failed invalid_slot no_period tracker_gap").split()
+    reasons, stops, reversals, events, maps = {}, 0, 0, [], []
+    stats = dict(ticks_at_20hz=0, local_ticks=0, remote_reversals=0, missing_pose=0, no_exec=0)
+    previous = None
+    for tick in rows:
+        if "drive" not in tick:
+            continue
+        d = tick["drive"]
+        flags = d.get("vehicle_flags", 0)
+        stats["ticks_at_20hz"] += tick["target_hz"] == 20
+        stats["remote_reversals"] += d.get("remote_reversed", 0)
+        stats["no_exec"] += d.get("execs") == 0
+        marks = []
+        if flags & 2:
+            stats["local_ticks"] += 1
+            if d.get("live") and not d.get("poses"):
+                stats["missing_pose"] += 1
+            for bit, label in enumerate(reason_names):
+                if d.get("reason_mask", 0) & (1 << bit):
+                    reasons[label] = reasons.get(label, 0) + 1
+                    marks.append(label)
+        delta = tuple(d.get(axis) for axis in ("dx_mm", "dy_mm", "dz_mm"))
+        if flags & 8 and None not in delta and -2147483648 not in delta:
+            length = math.hypot(*delta)
+            dt = tick["work_us"] + tick.get("pace_us", 0)
+            if dt and "pace_us" in tick:
+                d["step_speed_m_s"] = round(1000 * length / dt, 2)
+            if previous and flags & 16 and previous[0] + 1 == tick["frame"] and not tick.get("gap"):
+                last = previous[2]
+                if last > 20 and length == 0:
+                    stops += 1
+                    marks.append("zero_after_motion")
+                if min(length, last) > 20 and sum(a*b for a, b in zip(delta, previous[1])) < -0.5 * length * last:
+                    reversals += 1
+                    marks.append("direction_reversal")
+            previous = (tick["frame"], delta, length) if not tick.get("gap") else None
+        else:
+            previous = None
+        for k in ("rt_reversed", "remote_reversed", "alpha_back", "pose_back", "snaps"):
+            if d.get(k):
+                marks.append(k)
+        context = {k: tick[k] for k in ("frame", "seq", "elapsed_us", "target_hz", "work_us", "pace_us",
+                   "camera", "gap", "rigid", "replay", "cl_reuse", "activity", "drive") if k in tick}
+        if marks:
+            events.append(dict(context, signals=marks))
+        if any(d.get(k) for k in ("empty_clip", "tex_fail", "tex_budget", "vis_reset", "cpu_cut", "evicted")):
+            maps.append(context)
+    def rank(row):
+        d = row["drive"]
+        return (bool(set(row["signals"]) & {"zero_after_motion", "direction_reversal", "rt_reversed",
+                                            "interpolation_rejected", "stale", "upload_failed"}),
+                d.get("rt_step_mm", 0), row["work_us"])
+    maps.sort(key=lambda row: (row["drive"].get("empty_clip", 0), row["drive"].get("tex_fail", 0),
+                               row["drive"].get("cpu_cut", 0)), reverse=True)
+    return dict(status, **stats, reasons=reasons, stops=stops, reversals=reversals, flagged_ticks=len(events),
+                events=sorted(events, key=rank, reverse=True)[:10], map_ticks=len(maps), map_events=maps[:5])
 
 
 def diagnostics(report):
@@ -121,9 +203,19 @@ def diagnostics(report):
         return {k: float(v) if "." in v else int(v) for k, v in pairs if k in names.split()}
 
     result = {}
+    capture = re.search(r"^\[MC_CAPTURE version=(\d+) mode=(auto|manual|rage) (.*)\]$", report, re.M)
+    if capture:
+        result["capture"] = dict(numbers(capture[3], "elapsedMs targetMs"), mode=capture[2], version=int(capture[1]))
+    for stream, line in re.findall(r"^\[MC_CADENCE stream=(render|sim) (.*)\]$", report, re.M):
+        result.setdefault("cadence", {})[stream] = numbers(
+            line, "intervals short long kept excessUs window minHistory minExtraUs minExtraPct")
+    result["jitter"] = sorted(
+        (dict(numbers(line, "frame dtUs baseUs prevUs nextUs execUs presentUs paceUs elapsedUs ordinal target replay"),
+              stream=stream) for stream, line in re.findall(r"^\[MC_JITTER stream=(render|sim) (.*)\]$", report, re.M)[:96]),
+        key=lambda r: r.get("elapsedUs", 0))
     for stream, line in re.findall(r"^\[MC_LATENCY stream=(render|sim) (.*)\]$", report, re.M):
         result[stream] = numbers(line, "n skipped p50Us p95Us p99Us p999Us maxUs low1 low01 stalls50 stallUs totalUs")
-    cpu = re.search(r"^\[MC_CPU sampler=(ok|off|idle|empty|busy|open_failed|create_failed) (.*)\]$", report, re.M)
+    cpu = re.search(r"^\[MC_CPU sampler=(ok|off|idle|empty|busy|open_failed|create_failed)(.*?)\]$", report, re.M)
     if cpu:
         result["cpu"] = dict(numbers(cpu[2], "samples idle failed capped sampleWallMs maxSampleMs"), sampler=cpu[1])
     for key, names in (("PRESENT", "focused gpuPaceMs peakGpuPaceMs peakFrame"),
@@ -136,9 +228,21 @@ def diagnostics(report):
         for name, line in re.findall(r"^  pass=(retained|skin|custom|ffp|offscreen) (.*)$", report, re.M):
             result["gpu"][name] = numbers(line, "meanMs peakMs peakSeq")
     incident_fields = ("frame seq syncUs submitUs pauseUs worldUs preUs hudUs subUs eventUs padsUs shaderKey "
-                       "shaderMaxUs hitUs missUs vb ib failed skin bones empty pass target")
+                       "shaderMaxUs hitUs missUs vb ib failed skin bones empty pass target rtAgeMs returnAgeMs "
+                       "acceptedAgeMs frameLo31 replay")
     result["incidents"] = [numbers(line, incident_fields)
                            for line in re.findall(r"^\[MC_INCIDENT (.*)\]$", report, re.M)[:10]]
+    details = {(int(f), int(seq)): numbers(line, "mode vehicleStepCm prevCm prevTickMs cutVeh cutCam rbCount rbMs "
+                "rbBeforeCopyMs rbMapMs rbWorstMs sceneSamples sameStack")
+               for f, seq, line in re.findall(r"^  f=(\d{1,20}) seq=(\d{1,10}) (.*)$", report, re.M)[:10]}
+    timings = re.findall(r"^    #\d\d f=(\d{1,20}) (work=.*)$", report, re.M)[:10]
+    for i, event in enumerate(result["incidents"]):
+        pair = (event.get("frame"), event.get("seq"))
+        if pair in details:
+            event["detail"] = details[pair]
+        if i < len(timings) and int(timings[i][0]) == pair[0]:
+            line = timings[i][1].replace("ms ", " ").replace(")", " ")
+            event["timing"] = numbers(line, "work pace game scene end2pre pres wait texCr texUp r p gap sceneStartMs")
     _, start, tail = report.partition("[MC_TIMING_V1 ")
     body, end, _ = tail.partition("[/MC_TIMING_V1]")
     if start and end:
@@ -188,12 +292,15 @@ def trace_summary(report, at=None):
                   "skin_submitted", "skin_culled", "skin_rejected", "direct", "prep", "replay", "cl_reuse")
         if any(not all(k in r for k in fields) for r in rows):
             return {"status": "invalid"}
-        activity_status = activity(report, rows)
+        activity_status = join_suffix(report, rows, meta["total"], "activity")
+        drive = drive_summary(rows, join_suffix(report, rows, meta["total"], "drive"))
         top = sorted(rows, key=lambda r: r["work_us"], reverse=True)[:5]
         skin_fields = ("skin_accepted", "skin_native", "skin_empty", "alpha_zero", "no_indices",
                        "geometry_fallback", "pose_fallback", "texture_fallback", "offscreen_native")
-        result = dict(meta, status="ok", activity=activity_status,
-                      slowest=[{k: r[k] for k in fields + ("activity",) if k in r} for r in top],
+        fields += ("post_us", "pace_us", "present_us", "create_us", "upload_us", "map_us", "gap", "camera",
+                   "rt_w", "rt_h", "cl_abort", "activity", "drive")
+        result = dict(meta, status="ok", activity=activity_status, drive=drive,
+                      slowest=[{k: r[k] for k in fields if k in r} for r in top],
                       no_render_observation=sum(not (r["direct"] or r["replay"] or r["cl_reuse"]) for r in rows),
                       failed_skin_items=sum(r["skin_failed_items"] for r in rows),
                       rejected_skin_instances=sum(r["skin_rejected"] for r in rows),
@@ -210,11 +317,69 @@ def trace_summary(report, at=None):
         return {"status": "invalid"}
 
 
+RAGE_COLUMNS = {
+    "S": "frame dt_us pace_us present_us target_hz create_us upload_us readbacks fonts".split(),
+    "P": "frame dt_us exec_us present_us gpu_pace_us gpu_estimate_us bytes replay focused".split(),
+    "E": ("seq flags width height draws hud_spans skin_submitted skin_culled skin_rejected cf_mode observed "
+          "live pose slots_applied reasons age_us step_dt_us step_mm reversed radar empty_clip hiz_mask cpu_cut "
+          "alpha_milli yaw_mrad pose_milli").split(),
+}
+
+
+def rage_summary(prefix, report, at):
+    index = re.search(r"^\[MC_RAGE_INDEX total=(\d{1,10}) kept=(\d{1,10}) omitted=(\d{1,10})\]$", report, re.M)
+    if not index:
+        return {"status": "missing_index"}
+    total, kept, omitted = map(int, index.groups())
+    if kept > 65536 or total != kept + omitted:
+        return {"status": "invalid_index"}
+    result = dict(total=total, kept=kept, omitted=omitted, available=0)
+    body, end, trailer = prefix.rpartition("[/MC_RAGE_V1]")
+    if not end or trailer.strip("=\n\r \t") or "[MC_RAGE_ERROR" in report:
+        return dict(result, status="missing_rows")
+    _, header, data = body.rpartition("[MC_RAGE_V1 times=us]\n")
+    # A server report can begin in the middle of a row. Recover only a verified contiguous suffix.
+    lines = (data if header else body).splitlines()
+    counts = dict(S=0, P=0, E=0)
+    target = at * 1e6 if at is not None else None
+    selected, peak, previous_time = [], None, None
+    for line in reversed(lines):
+        if result["available"] == kept:
+            break
+        if len(line) > 384:
+            continue
+        parts = line.split(",")
+        kind = parts[0]
+        if kind not in RAGE_COLUMNS:
+            continue
+        if len(parts) != len(RAGE_COLUMNS[kind]) + 3 or any(
+                not re.fullmatch(r"-?\d{1,20}", value) for value in parts[1:]):
+            break
+        ordinal, us, *values = map(int, parts[1:])
+        if ordinal != total - result["available"] or us < 0 or (previous_time is not None and us > previous_time):
+            break
+        previous_time = us
+        counts[kind] += 1
+        result["available"] += 1
+        if kind == "P" and values[-1] and (not peak or values[1] > peak["dt_us"]):
+            peak = dict(zip(RAGE_COLUMNS[kind], values), elapsed_us=us)
+        if target is not None and abs(us - target) <= 50000:
+            selected.append(dict(zip(RAGE_COLUMNS[kind], values), elapsed_us=us, ordinal=ordinal, kind=kind))
+    result.update(status="ok" if kept == result["available"] else "partial", counts=counts, worst_focused_present=peak)
+    if target is not None:
+        selected.sort(key=lambda row: abs(row["elapsed_us"] - target))
+        result["events"] = sorted(selected[:128], key=lambda row: row["ordinal"])
+        result["context_omitted"] = max(len(selected) - 128, 0)
+    return result
+
+
 def summarize(text, archive=None, at=None):
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
     result = {"build": identity(report, archive), "trace": trace_summary(report, at)}
     result["diagnostics"] = diagnostics(report)
+    if result["diagnostics"].get("capture", {}).get("mode") == "rage":
+        result["rage"] = rage_summary(text[:starts[-1].start()] if starts else "", report, at)
     totals = re.search(r"^  Totals: (.+)$", report, re.M)
     if totals:
         result["totals"] = {key: float(value) for key, value in re.findall(
