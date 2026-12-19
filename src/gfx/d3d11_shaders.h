@@ -46,8 +46,10 @@ struct FfpShaders {
 
 bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
                  std::vector<uint8_t> &outDxbc, bool silent = false);
+// Without a device, translate and cache the shader without creating GPU objects.
 bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bytecode, size_t dwords, TranspiledShader &out,
                          bool parallelPixelVariants = false);
+void StartD3D9ShaderPrewarm();
 ID3D11PixelShader *SelectFastFfpPs(const FfpShaders &sh, uint32_t ffpStageCnt, bool hasTex0,
                                    bool hasTex1, bool hasAT, bool hasSpec, bool useMsaaAt,
                                    const uint32_t (&tss0)[33], const uint32_t (&tss1)[33]);

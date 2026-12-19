@@ -59,6 +59,13 @@ void LogError(const char *fmt, ...)
 	va_end(ap);
 }
 
+bool SafeReadBytes(const void *src, void *dst, size_t size)
+{
+	if (!src) return false;
+	memcpy(dst, src, size);
+	return true;
+}
+
 namespace gfx {
 
 bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
@@ -96,6 +103,7 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
 
 // Include the REAL D3D9->D3D11 shader transpiler directly into the test binary.
 #include "../src/gfx/d3d11_shader_transpile.cpp"
+#include "../src/gfx/d3d11_shader_prewarm.cpp"
 
 namespace {
 
@@ -341,6 +349,35 @@ void ReleaseTranspiled(mc::gfx::TranspiledShader &ts)
 	if (ts.psAlphaTest) { ts.psAlphaTest->Release(); ts.psAlphaTest = nullptr; }
 }
 
+void TestEmbeddedShaderModule(const std::string &path, const std::vector<DWORD> &bytecode, LPCSTR type)
+{
+	char self[MAX_PATH]{};
+	if (!GetModuleFileNameA(nullptr, self, _countof(self)) || !CopyFileA(self, path.c_str(), TRUE)) {
+		Check(false, "Create embedded shader PE fixture");
+		return;
+	}
+	const HANDLE update = BeginUpdateResourceA(path.c_str(), TRUE);
+	const DWORD bytes = static_cast<DWORD>(bytecode.size() * sizeof(DWORD));
+	if (update) {
+		const BOOL valid = UpdateResourceA(update, type, MAKEINTRESOURCEA(7), 1033,
+		                                   const_cast<DWORD *>(bytecode.data()), bytes);
+		const BOOL truncated = UpdateResourceA(update, type, MAKEINTRESOURCEA(12), 1033,
+		                                       const_cast<DWORD *>(bytecode.data()), bytes - sizeof(DWORD));
+		Check(valid && truncated, "Embed complete and truncated D3D9 shaders");
+		Check(EndUpdateResourceA(update, !(valid && truncated)) != FALSE, "Save shader resources");
+	}
+	const HMODULE module = LoadLibraryExA(path.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+	Check(update && module, "Map embedded shader test module");
+	if (module) {
+		mc::gfx::PrewarmStats stats{};
+		mc::gfx::PrewarmModuleResources(module, stats);
+		Check(stats.prepared == 1u && stats.candidates == 1u,
+		      "Startup did not accept exactly the complete embedded shader (%u/%u)", stats.prepared, stats.candidates);
+		FreeLibrary(module);
+	}
+	DeleteFileA(path.c_str());
+}
+
 void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 {
 	using namespace mc::gfx;
@@ -426,6 +463,18 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 	load();
 	Check(mc::g_compiles == cold && GetFileAttributesA(cache.c_str()) != INVALID_FILE_ATTRIBUTES &&
 	      GetFileAttributesA(legacy.c_str()) != INVALID_FILE_ATTRIBUTES, "Reuse legacy DXBC without modifying the game folder");
+	DeleteFileA(cache.c_str());
+	DeleteFileA(legacy.c_str());
+	restart();
+	const uint32_t beforePrewarm = mc::g_compiles.load();
+	TestEmbeddedShaderModule(std::string(root) + "\\client-a.asi", bc, MAKEINTRESOURCEA(10));
+	const uint32_t afterPrewarm = mc::g_compiles.load();
+	Check(afterPrewarm == beforePrewarm + 2u, "Cold module did not compile both shader variants exactly once");
+	TestEmbeddedShaderModule(std::string(root) + "\\another-client.dll", bc, "LEGACYSHADER");
+	Check(mc::g_compiles == afterPrewarm, "Prewarm compiled the same shader from a second module");
+	restart();
+	load();
+	Check(mc::g_compiles == afterPrewarm, "First shader request recompiled after startup prewarm");
 	restart();
 	mc::g_fixtureDir.clear();
 	SetEnvironmentVariableA("LOCALAPPDATA", oldSize ? old : nullptr);

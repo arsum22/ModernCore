@@ -7,6 +7,7 @@
 #include <string.h>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace mc::gfx {
 
@@ -45,6 +46,49 @@ SRWLOCK                                    g_shCacheLock = SRWLOCK_INIT;
 bool                                       g_shCacheLoaded = false;
 wchar_t                                    g_shCachePath[MAX_PATH] = {};
 std::unordered_map<uint64_t, CachedShaderBlob> g_shCache;
+
+SRWLOCK g_shCompileLock = SRWLOCK_INIT;
+CONDITION_VARIABLE g_shCompileDone = CONDITION_VARIABLE_INIT;
+std::unordered_set<uint64_t> g_shCompiling;
+
+class ShaderCompileClaim {
+public:
+	ShaderCompileClaim(uint64_t hash, bool wait) : m_hash(hash)
+	{
+		AcquireSRWLockExclusive(&g_shCompileLock);
+		while (!(m_acquired = g_shCompiling.insert(hash).second) && wait)
+			SleepConditionVariableSRW(&g_shCompileDone, &g_shCompileLock, INFINITE, 0);
+		ReleaseSRWLockExclusive(&g_shCompileLock);
+	}
+
+	~ShaderCompileClaim()
+	{
+		if (!m_acquired) return;
+		AcquireSRWLockExclusive(&g_shCompileLock);
+		g_shCompiling.erase(m_hash);
+		ReleaseSRWLockExclusive(&g_shCompileLock);
+		WakeAllConditionVariable(&g_shCompileDone);
+	}
+
+	ShaderCompileClaim(const ShaderCompileClaim &) = delete;
+	ShaderCompileClaim &operator=(const ShaderCompileClaim &) = delete;
+	bool Acquired() const { return m_acquired; }
+
+private:
+	uint64_t m_hash;
+	bool m_acquired = false;
+};
+
+bool CreateTranspiledShader(ID3D11Device *dev, TranspiledShader &out)
+{
+	if (!dev) return true;
+	if (!out.isPixelShader)
+		return SUCCEEDED(dev->CreateVertexShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.vs));
+	const HRESULT hr = dev->CreatePixelShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.ps);
+	if (SUCCEEDED(hr) && !out.dxbcAlphaTest.empty())
+		dev->CreatePixelShader(out.dxbcAlphaTest.data(), out.dxbcAlphaTest.size(), nullptr, &out.psAlphaTest);
+	return SUCCEEDED(hr);
+}
 
 void TrimShaderCache(HANDLE file, size_t validBytes)
 {
@@ -436,7 +480,7 @@ uint64_t HashBytecode(const DWORD *p, size_t n)
 bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, TranspiledShader &out,
                          bool parallelPixelVariants)
 {
-	if (!dev || !bc || dwords < 2)
+	if (!bc || dwords < 2)
 		return false;
 
 	const DWORD ver = bc[0];
@@ -445,27 +489,20 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 	if (!isPs && !isVs)
 		return false;
 
+	const uint64_t hash = HashBytecode(bc, dwords);
+	out = {};
+	const bool cacheHit = TryLookupShaderCache(hash, isPs, out);
+	if (cacheHit && CreateTranspiledShader(dev, out)) return true;
+	ShaderCompileClaim claim(hash, dev != nullptr);
+	if (!claim.Acquired()) return false;
+	// A renderer request may have arrived while startup prewarm was producing this entry.
+	if (!cacheHit && TryLookupShaderCache(hash, isPs, out) && CreateTranspiledShader(dev, out)) return true;
+
 	out = {};
 	out.isPixelShader = isPs;
 	out.majorVer      = static_cast<uint8_t>((ver >> 8) & 0xFFu);
 	out.minorVer      = static_cast<uint8_t>(ver & 0xFFu);
-	out.hash          = HashBytecode(bc, dwords);
-
-	if (TryLookupShaderCache(out.hash, isPs, out)) {
-		const HRESULT hr = isPs
-			? dev->CreatePixelShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.ps)
-			: dev->CreateVertexShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.vs);
-		if (SUCCEEDED(hr)) {
-			if (isPs && !out.dxbcAlphaTest.empty())
-				dev->CreatePixelShader(out.dxbcAlphaTest.data(), out.dxbcAlphaTest.size(), nullptr, &out.psAlphaTest);
-			return true;
-		}
-		out = {};
-		out.isPixelShader = isPs;
-		out.majorVer      = static_cast<uint8_t>((ver >> 8) & 0xFFu);
-		out.minorVer      = static_cast<uint8_t>(ver & 0xFFu);
-		out.hash          = HashBytecode(bc, dwords);
-	}
+	out.hash          = hash;
 
 	std::string body;
 	body.reserve(12288);
@@ -1075,10 +1112,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		if (!alpha.ok) out.dxbcAlphaTest.clear();
 
 		StoreShaderCache(out);
-		const HRESULT hr = dev->CreatePixelShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.ps);
-		if (SUCCEEDED(hr) && !out.dxbcAlphaTest.empty())
-			dev->CreatePixelShader(out.dxbcAlphaTest.data(), out.dxbcAlphaTest.size(), nullptr, &out.psAlphaTest);
-		return SUCCEEDED(hr);
+		return CreateTranspiledShader(dev, out);
 	}
 
 	if (hasRepLoop) {
@@ -1093,7 +1127,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 	}
 
 	StoreShaderCache(out);
-	return SUCCEEDED(dev->CreateVertexShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.vs));
+	return CreateTranspiledShader(dev, out);
 }
 
 } // namespace mc::gfx

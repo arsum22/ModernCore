@@ -2,6 +2,7 @@
 #include "d3d9_bridge.h"
 #include "../core/amazing_camera_extent.h"
 #include "d3d11_device9.h"
+#include "d3d11_shaders.h"
 #include "font_atlas.h"
 #include "../core/config.h"
 #include "../core/log.h"
@@ -682,6 +683,7 @@ public:
 		if (g_onDeviceReady)
 			g_onDeviceReady(dev);
 		SentinelSetPhase("RUNNING_M4");
+		StartD3D9ShaderPrewarm();
 		LogInfo("Boot: D3D9 device and callbacks ready");
 		*ppDev = dev;
 		return D3D_OK;
