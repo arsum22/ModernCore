@@ -139,6 +139,7 @@ void HistAdd(Hist8 &h, float v, const float edges[8])
 }
 
 struct SessionState {
+	uint32_t dumpTicket = 0;
 	ULONGLONG startMs      = 0;
 	ULONGLONG lastSecMs    = 0;
 	uint32_t  targetSec    = 15u;
@@ -579,11 +580,9 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	DebugDeepAppendReport(out);
 
 	char dumpPath[MAX_PATH]{}, tmpDir[MAX_PATH]{};
-	if (GetTempPathA(sizeof(tmpDir), tmpDir) > 0)
-		_snprintf_s(dumpPath, sizeof(dumpPath), _TRUNCATE, "%sModernCore_dump.tmp", tmpDir);
-	else
-		_snprintf_s(dumpPath, sizeof(dumpPath), _TRUNCATE, "%s\\ModernCore_dump.tmp", PluginDir());
-	HANDLE hfIn = CreateFileA(dumpPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const bool owned = TakeReportFrameDump(snap.dumpTicket, dumpPath, sizeof(dumpPath));
+	HANDLE hfIn = owned ? CreateFileA(dumpPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+	                                FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
 	if (hfIn != INVALID_HANDLE_VALUE) {
 		LARGE_INTEGER sz{};
 		if (GetFileSizeEx(hfIn, &sz) && sz.QuadPart > 0) {
@@ -597,8 +596,8 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 			}
 		}
 		CloseHandle(hfIn);
-		DeleteFileA(dumpPath);
 	}
+	if (owned) DeleteFileA(dumpPath);
 
 	char autoTmp[MAX_PATH]{};
 	const char *outPath = LogPath();
@@ -645,8 +644,13 @@ void FinalizeAndUploadSession()
 	AcquireSRWLockExclusive(&g_lock);
 	const bool active = g_debugSessionActive.exchange(false, std::memory_order_acq_rel);
 	if (!fa || !active) {
+		const uint32_t ticket = active ? g_sess.dumpTicket : 0;
 		ReleaseSRWLockExclusive(&g_lock);
-		if (active) LogWarn("DebugSession: out of memory saving the capture");
+		if (active) {
+			char path[MAX_PATH]{};
+			if (TakeReportFrameDump(ticket, path, sizeof(path))) DeleteFileA(path);
+			LogWarn("DebugSession: out of memory saving the capture");
+		}
 		delete fa;
 		return;
 	}
@@ -721,11 +725,11 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 	g_sess.prevFntFast = g_sess.startFntFast; g_sess.prevFntReal = g_sess.startFntReal;
 	g_sess.prevCamApp = g_sess.startCamApp; g_sess.prevCamSnap = g_sess.startCamSnap; g_sess.prevCamMis = g_sess.startCamMis;
 
+	if (!silent) g_sess.dumpTicket = RequestReportFrameDump();
 	g_debugSessionActive.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&g_lock);
 
 	if (!silent) {
-		RequestFrameDump(); // Capture baseline 1-frame dump at start
 		char msg[224]{};
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.english
 			? "{FF6EC7}<ModernCore> {FFFFFF}Deep debug started for {A8FFB0}%us {CCCCCC}(all FPS/Present/Sim/Flicker/CF/CL telemetry -> auto-upload)"
@@ -979,9 +983,11 @@ void DebugSessionRecordExecInfo(const DebugExecSnapshot &s)
 			}
 		}
 	}
+	if (armDumpNow) {
+		if (const uint32_t ticket = RequestReportFrameDump(g_sess.dumpTicket))
+			g_sess.dumpTicket = ticket;
+	}
 	ReleaseSRWLockExclusive(&g_lock);
-	if (armDumpNow)
-		RequestFrameDump();
 }
 
 void DebugSessionRecordClInvalidation(uint32_t frameSeq, const char *reason)
