@@ -114,7 +114,7 @@ D11VertexDecl9 *ProxyD3D11Device9::GetOrCreateFvfDecl(DWORD fvf)
 	D3DVERTEXELEMENT9 elems[16]{};
 	BuildFvfDeclElements(fvf, elems);
 	// Cached internally on device: owned via private ref (no circular m_dev AddRef).
-	auto *decl = new D11VertexDecl9(this, elems, fvf, false);
+	auto *decl = new D11VertexDecl9(this, elems, fvf);
 	decl->AddRefPrivate();
 	decl->Release(); // drop constructor's initial public ref so device cache holds private ref only
 	m_fvfDeclCache[fvf] = decl;
@@ -673,6 +673,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexDeclaration(IDirect3DVerte
 	if (m_vdecl) m_vdecl->ReleasePrivate();
 	m_vdecl = d;
 	m_fvf   = nextFvf;
+	// Mods and state blocks can change the layout behind RenderWare's cache.
+	InvalidateRwVertexCache(true, reinterpret_cast<uintptr_t>(d));
 	auto &cmd = Cmd();
 	if (d) cmd.Retain(d);
 	cmd.Emit(CmdOp::SetVDecl, CmdSetVDecl{ d });
@@ -709,8 +711,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetFVF(DWORD fvf)
 	if (m_vdecl) m_vdecl->ReleasePrivate();
 	m_vdecl = d;
 	m_fvf   = fvf;
-	// Any external SetFVF invalidates RenderWare's LastVertexDeclaration cache so Im2D/CEF draws re-bind.
-	InvalidateRwVertexCache(false);
+	// Keep the value RenderWare may have published for this very bind.
+	InvalidateRwVertexCache(true, reinterpret_cast<uintptr_t>(d), fvf);
 	auto &cmd = Cmd();
 	if (d) {
 		cmd.Retain(d);

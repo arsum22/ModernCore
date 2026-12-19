@@ -572,7 +572,7 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 			         static_cast<unsigned long long>(vsHash));
 		}
 	}
-	m_ilCache[key] = il;
+	if (il) m_ilCache.emplace(key, il);
 	return il;
 }
 

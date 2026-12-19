@@ -755,12 +755,12 @@ void ShutdownSupersededPluginGuard()
 	g_supersededGuardOn.store(false, std::memory_order_release);
 }
 
-void InvalidateRwVertexCache(bool includeFvf)
+void InvalidateRwVertexCache(bool includeFvf, uintptr_t boundDecl, uint32_t boundFvf)
 {
 	if (!IsGta10US()) return;
-	*reinterpret_cast<uint32_t *>(gta::kRwD3D9LastVertexDecl) = 0xFFFFFFFFu;
-	if (includeFvf)
-		*reinterpret_cast<uint32_t *>(gta::kRwD3D9LastFvf) = 0xFFFFFFFFu;
+	auto &lastDecl = *reinterpret_cast<uint32_t *>(gta::kRwD3D9LastVertexDecl);
+	auto &lastFvf = *reinterpret_cast<uint32_t *>(gta::kRwD3D9LastFvf);
+	UpdateRwVertexCacheValues(lastDecl, lastFvf, includeFvf, boundDecl, boundFvf);
 }
 
 } // namespace mc
