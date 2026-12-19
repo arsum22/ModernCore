@@ -10,6 +10,7 @@
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #pragma comment(lib, "d3d11.lib")
@@ -34,7 +36,9 @@ namespace mc {
 Config g_cfg{};
 std::string g_fixtureDir;
 const char *PluginDir() { return g_fixtureDir.c_str(); }
-uint32_t g_compiles = 0;
+std::atomic<uint32_t> g_compiles{0};
+HANDLE g_alphaStarted = nullptr;
+bool g_alphaStartedDuringBase = false;
 void LogInfo(const char *, ...) {}
 void LogWarn(const char *fmt, ...)
 {
@@ -61,6 +65,13 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
                  std::vector<uint8_t> &outDxbc, bool silent)
 {
 	++g_compiles;
+	if (g_alphaStarted && std::strcmp(profile, "ps_5_0") == 0) {
+		const std::string_view hlsl(src, len);
+		if (hlsl.find("uint _a = ") != hlsl.npos)
+			SetEvent(g_alphaStarted);
+		else
+			g_alphaStartedDuringBase = WaitForSingleObject(g_alphaStarted, 2000u) == WAIT_OBJECT_0;
+	}
 	ID3DBlob *code = nullptr, *err = nullptr;
 	const HRESULT hr = D3DCompile(src, len, entry, nullptr, nullptr, entry, profile,
 	                              D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
@@ -357,13 +368,21 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 	};
 	auto load = [&] {
 		TranspiledShader ts{};
-		Check(TranspileD3D9Shader(dev, bc.data(), bc.size(), ts) && ts.ps && ts.psAlphaTest, "Recreate both PS variants");
+		Check(TranspileD3D9Shader(dev, bc.data(), bc.size(), ts, true) && ts.ps && ts.psAlphaTest, "Recreate both PS variants");
 		ReleaseTranspiled(ts);
 	};
 	// No writable game path. Recreate both shader variants on WARP with zero compiler calls after boot.
 	restart();
+	DWORD_PTR processMask = 0, systemMask = 0;
+	const bool testOverlap = GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask) &&
+	                         (processMask & (processMask - 1u)) != 0u;
+	if (testOverlap) mc::g_alphaStarted = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	load();
-	const uint32_t cold = mc::g_compiles;
+	if (testOverlap)
+		Check(mc::g_alphaStarted && mc::g_alphaStartedDuringBase, "Cold pixel shader variants were compiled in series");
+	if (mc::g_alphaStarted) CloseHandle(mc::g_alphaStarted);
+	mc::g_alphaStarted = nullptr;
+	const uint32_t cold = mc::g_compiles.load();
 	restart();
 	load();
 	Check(mc::g_compiles == cold, "Recompiled cached pixel shaders on restart without a writable game folder");

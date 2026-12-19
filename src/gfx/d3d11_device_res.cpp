@@ -493,7 +493,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreatePixelShader(CONST DWORD *func
 	const size_t n = CountShaderDwords(func);
 	TranspiledShader ts{};
 	if (trace) LogInfo("DIAG: PS%u transpile begin dwords=%zu", trace, n);
-	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
+	// Keep workers out of shader creation during device bootstrap under a launcher.
+	const bool canOverlap = m_presenter.MeasuredRenderFps() > 0.0f && !m_presenter.IsDeviceRemoved();
+	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts, canOverlap);
 	if (trace) LogInfo("DIAG: PS%u transpile returned ok=%d", trace, transpiled);
 	*pp = new D11PixelShader9(this, func, n, std::move(ts));
 	if (trace) LogInfo("DIAG: PS%u CreatePixelShader returned", trace);

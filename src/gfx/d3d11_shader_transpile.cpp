@@ -433,7 +433,8 @@ uint64_t HashBytecode(const DWORD *p, size_t n)
 
 } // namespace
 
-bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, TranspiledShader &out)
+bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, TranspiledShader &out,
+                         bool parallelPixelVariants)
 {
 	if (!dev || !bc || dwords < 2)
 		return false;
@@ -1042,10 +1043,36 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			return CompileHlsl(sUnroll.data(), sUnroll.size(), "main", "ps_5_0", dxbc, false);
 		};
 
-		if (!compileVariant(hlslNoAt, out.dxbc))
-			return false;
-		if (!compileVariant(hlslWithAt, out.dxbcAlphaTest))
-			out.dxbcAlphaTest.clear();
+		struct AlphaCompile {
+			const decltype(compileVariant) &compile;
+			const std::string &hlsl;
+			std::vector<uint8_t> &dxbc;
+			bool started = false;
+			bool ok = false;
+
+			static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void *context, PTP_WORK)
+			{
+				auto &job = *static_cast<AlphaCompile *>(context);
+				job.started = true;
+				job.ok = job.compile(job.hlsl, job.dxbc);
+			}
+		} alpha{compileVariant, hlslWithAt, out.dxbcAlphaTest};
+
+		DWORD_PTR processMask = 0, systemMask = 0;
+		const bool canOverlap = parallelPixelVariants &&
+		                        GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask) &&
+		                        (processMask & (processMask - 1u)) != 0u;
+		PTP_WORK work = canOverlap ? CreateThreadpoolWork(AlphaCompile::Run, &alpha, nullptr) : nullptr;
+		if (work) SubmitThreadpoolWork(work);
+		const bool baseOk = compileVariant(hlslNoAt, out.dxbc);
+		if (work) {
+			// Work still queued after the base compile can run locally without waiting for a new worker.
+			WaitForThreadpoolWorkCallbacks(work, TRUE);
+			CloseThreadpoolWork(work);
+		}
+		if (!baseOk) return false;
+		if (!alpha.started) AlphaCompile::Run(nullptr, &alpha, nullptr);
+		if (!alpha.ok) out.dxbcAlphaTest.clear();
 
 		StoreShaderCache(out);
 		const HRESULT hr = dev->CreatePixelShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.ps);
