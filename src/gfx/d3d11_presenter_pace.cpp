@@ -166,13 +166,28 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 	}
 
 	const uint32_t cap = GetMaxFps();
+	// The queue can change during an upload slice and even a successful GPU pace poll.
+	auto shouldYield = [&] {
+		if (m_stop.load(std::memory_order_acquire)) return true;
+		if (awaitingShader || !m_hasPendingWork.load(std::memory_order_acquire)) return false;
+		// Idle replay yields to any work. During streaming, keep displaying frames
+		// unless a synchronous request has arrived since we dequeued the current batch.
+		if (sleepIfIdle || !TryAcquireSRWLockShared(&m_queueLock)) return true;
+		const bool sync = m_syncFn != nullptr;
+		ReleaseSRWLockShared(&m_queueLock);
+		return sync;
+	};
+	if (shouldYield()) {
+		DebugSessionRecordReplaySkip(7u);
+		return false;
+	}
 	// A cancelled Replay must not consume the slot or advance the camera clock.
 	PresentSchedule replaySchedule = m_presentSchedule;
 	replaySchedule.SetCap(cap);
 	if (cap > 0u) {
 		m_presPaceDelayMs = 0.0f;
 		// Later queued frames cannot overtake a shader dependency at the head of the queue.
-		if (!WaitForPresentSlot(replaySchedule, !awaitingShader)) {
+		if (!WaitForPresentSlot(replaySchedule, !awaitingShader, sleepIfIdle)) {
 			DebugSessionRecordReplaySkip(1u);
 			return false;
 		}
@@ -217,6 +232,10 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
+	if (sleepIfIdle && shouldYield()) {
+		DebugSessionRecordReplaySkip(7u);
+		return false;
+	}
 	const bool hasLive = g_cfg.cameraInterp && m_liveViewFn &&
 	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, replaySchedule.lastEvalQpc, m_replayFrameId);
 	if (!hasLive) {
@@ -574,7 +593,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 	}
 }
 
-bool D3D11Presenter::WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake)
+bool D3D11Presenter::WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake, bool allowWait)
 {
 	if (schedule.capFps == 0u) return true;
 	const int64_t minPeriod  = m_qpcFreq / static_cast<int64_t>(schedule.capFps);
@@ -584,6 +603,8 @@ bool D3D11Presenter::WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnW
 		LARGE_INTEGER now{};
 		QueryPerformanceCounter(&now);
 		if (schedule.TryAdvance(now.QuadPart, minPeriod)) return true;
+		// Work interleaved with texture uploads or a synchronous Map must never wait for a frame cap.
+		if (!allowWait) return false;
 		const int64_t rem = schedule.nextQpc - now.QuadPart;
 		if (rem > spinMargin && m_paceTimer) {
 			const int64_t wait100ns = ((rem - spinMargin) * 10000000LL) / m_qpcFreq;

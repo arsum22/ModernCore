@@ -154,7 +154,7 @@ std::atomic<uint64_t> g_presHist[6]{}; // <0.5, 0.5-2, 2-6, 6-12, 12-20, >20 ms
 std::atomic<uint64_t> g_presGammaOn{ 0 }, g_presGammaOff{ 0 };
 std::atomic<uint32_t> g_gammaMidLast{ 128u };
 std::atomic<uint32_t> g_paceDepthMin{ 99u }, g_paceDepthMax{ 0u }, g_paceDepthLast{ 0u };
-std::atomic<uint64_t> g_replayGate[7]{}; // 0=noSlot,1=capWait,2=presSleep,3=gpuPace,4=noLiveView,5=focusLost,6=execOk
+std::atomic<uint64_t> g_replayGate[8]{}; // 0=noSlot,1=capWait,2=presSleep,3=gpuPace,4=noLiveView,5=focusLost,6=execOk,7=workPending
 
 std::atomic<uint64_t> g_visFogEn{ 0 }, g_visFogOff{ 0 };
 std::atomic<uint32_t> g_visFogTmMask{ 0 }, g_visFogVmMask{ 0 }, g_visFogCol{ 0 };
@@ -333,7 +333,7 @@ void DebugSessionRecordPresentDetail(uint32_t syncInterval, uint32_t flags, floa
 
 void DebugSessionRecordReplaySkip(uint8_t reason)
 {
-	if (!IsDebugSessionActive() || reason >= 7u) return;
+	if (!IsDebugSessionActive() || reason >= 8u) return;
 	g_replayGate[reason].fetch_add(1u, std::memory_order_relaxed);
 }
 
@@ -714,13 +714,14 @@ void DebugSessionExtraAppendFlags(std::string &out, int &flags)
 	}
 	const uint64_t repOk = g_replayGate[6].load(std::memory_order_relaxed);
 	uint64_t repSkips = 0u; uint32_t topSkip = 0u; uint64_t topSkipVal = 0u;
-	for (uint32_t i = 0u; i < 6u; ++i) {
+	for (uint32_t i = 0u; i < 8u; ++i) {
+		if (i == 6u) continue;
 		const uint64_t v = g_replayGate[i].load(std::memory_order_relaxed);
 		repSkips += v;
 		if (v > topSkipVal) { topSkipVal = v; topSkip = i; }
 	}
 	if (IsSubTickInterpActive() && repOk == 0u && repSkips > 20u) {
-		static constexpr const char *kSkipNames[6] = { "noSlot", "capWait", "presSleep", "gpuPace", "noLiveView", "focusLost" };
+		static constexpr const char *kSkipNames[8] = { "noSlot", "capWait", "presSleep", "gpuPace", "noLiveView", "focusLost", "execOk", "workPending" };
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  [REPLAY-BLOCKED] 0 replays executed while Interp=1 (topSkip=%s=%llu, totalSkips=%llu)\n",
 		            kSkipNames[topSkip], static_cast<unsigned long long>(topSkipVal), static_cast<unsigned long long>(repSkips));
@@ -1027,14 +1028,15 @@ void DebugSessionExtraAppendReport(std::string &out)
 		            (pdMin <= 16u) ? pdMin : 0u, pdMax, pdLast);
 		out += line;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  ReplayGate: execOk=%llu | skip(noSlot=%llu capWait=%llu presSleep=%llu gpuPace=%llu noLive=%llu focus=%llu)\n",
+		            "  ReplayGate: execOk=%llu | skip(noSlot=%llu capWait=%llu presSleep=%llu gpuPace=%llu noLive=%llu focus=%llu workPending=%llu)\n",
 		            static_cast<unsigned long long>(g_replayGate[6].load(std::memory_order_relaxed)),
 		            static_cast<unsigned long long>(g_replayGate[0].load(std::memory_order_relaxed)),
 		            static_cast<unsigned long long>(g_replayGate[1].load(std::memory_order_relaxed)),
 		            static_cast<unsigned long long>(g_replayGate[2].load(std::memory_order_relaxed)),
 		            static_cast<unsigned long long>(g_replayGate[3].load(std::memory_order_relaxed)),
 		            static_cast<unsigned long long>(g_replayGate[4].load(std::memory_order_relaxed)),
-		            static_cast<unsigned long long>(g_replayGate[5].load(std::memory_order_relaxed)));
+		            static_cast<unsigned long long>(g_replayGate[5].load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_replayGate[7].load(std::memory_order_relaxed)));
 		out += line;
 	}
 	// [7o] Visual State: Fog / Gamma / MSAA / Stencil / Prelight

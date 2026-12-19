@@ -297,7 +297,7 @@ void DebugSessionRecordResetEvent(uint32_t reqW, uint32_t reqH, bool windowed, b
 void DebugSessionRecordPresentDetail(uint32_t syncInterval, uint32_t flags, float presMs,
                                      uint32_t paceDepth, bool gammaActive, uint8_t gammaMid,
                                      bool exclusive, uint32_t refreshHz);
-// reason: 0=noSlot, 1=capWait, 2=presSleep, 3=gpuPace, 4=noLiveView, 5=focusLost, 6=execOk
+// reason: 0=noSlot, 1=capWait, 2=presSleep, 3=gpuPace, 4=noLiveView, 5=focusLost, 6=execOk, 7=workPending
 void DebugSessionRecordReplaySkip(uint8_t reason);
 // psKind: 0=FFP, 1=CustomPS<3.0(SM1/2), 2=CustomPS>=3.0(SM3)
 void DebugSessionRecordVisualDraw(bool fogEn, uint32_t fogTm, uint32_t fogVm, float fogStart,
