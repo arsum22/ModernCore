@@ -29,7 +29,7 @@ int main()
 	void *models[] = {nullptr, model};
 	int marked = 0, requests = 0, draws = 0;
 	auto scan = [&](int frame, bool extra) {
-		if (marked == frame || (extra && !mc::sim::ReplayEntityResident(entity, 1, models, 2))) return;
+		if (marked == frame || (extra && !mc::sim::ReplayEntityResident(entity, 1, models, 2, models))) return;
 		marked = frame;
 		if (model[0x1C]) ++draws;
 		else ++requests;
@@ -43,10 +43,12 @@ int main()
 	scan(2, true);
 	scan(2, false);
 	if (draws != 1 || requests != 1) ++failures;
+	void *relocated[] = {nullptr, nullptr};
+	if (mc::sim::ReplayEntityResident(entity, 1, models, 2, relocated)) ++failures;
 	for (int id : {-1, 0, 2, 65535})
-		if (mc::sim::ReplayEntityResident(entity, id, models, 2)) ++failures;
+		if (mc::sim::ReplayEntityResident(entity, id, models, 2, models)) ++failures;
 	*reinterpret_cast<void **>(entity + 0x18) = model;
-	if (!mc::sim::ReplayEntityResident(entity, 0, models, 2)) ++failures;
+	if (!mc::sim::ReplayEntityResident(entity, 0, models, 2, models)) ++failures;
 	// At 20 Hz the replay shell includes a model 20 m behind the camera.
 	mc::sim::ReplayFrustum frustum;
 	frustum.Update(20, true, true, 0.0f, 1.0f);

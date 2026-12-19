@@ -507,7 +507,7 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				continue;
 			// Leave missing models untouched for the native sector order and loading priority.
 			if (g_inExtraSectorScan && !ReplayEntityResident(ent, ReadModelId(ent, g_replayModels.uint16Index),
-			                                                g_replayModels.ptrs, g_replayModels.count)) {
+			                                                g_replayModels.ptrs, g_replayModels.count, miTable)) {
 				if (g_manualTrace.load(std::memory_order_relaxed)) ++g_tickTimers.sectors.replayMissing;
 				continue;
 			}
