@@ -307,10 +307,22 @@ static void DecodeDxtRowsToBgra8(D3DFORMAT fmt, const uint8_t *src, int srcPitch
 	}
 }
 
+static inline __m128i Expand5x8(__m128i v)
+{
+	return _mm_or_si128(_mm_slli_epi16(v, 3), _mm_srli_epi16(v, 2));
+}
+
+static inline void StoreBgra8x8(uint8_t *dst, __m128i bg, __m128i ra)
+{
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(dst), _mm_unpacklo_epi16(bg, ra));
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 16), _mm_unpackhi_epi16(bg, ra));
+}
+
 static void ConvertRowsToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
                                uint8_t *dstBgra, int dstPitch, uint32_t w, uint32_t yBegin, uint32_t yEnd)
 {
 	const __m128i kAlphaFF = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+	const __m128i kOpaqueWord = _mm_set1_epi16(static_cast<int16_t>(0xff00u));
 	for (uint32_t y = yBegin; y < yEnd; ++y) {
 		const uint8_t *sRow = src + static_cast<size_t>(y) * static_cast<size_t>(srcPitch);
 		uint8_t       *dRow = dstBgra + static_cast<size_t>(y) * static_cast<size_t>(dstPitch);
@@ -331,8 +343,27 @@ static void ConvertRowsToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitc
 			}
 			break;
 		}
-		case D3DFMT_R5G6B5:
-			for (uint32_t x = 0; x < w; ++x) {
+		case D3DFMT_R5G6B5: {
+			const __m128i mask5 = _mm_set1_epi16(31);
+			const __m128i mask6 = _mm_set1_epi16(63);
+			const __m128i alpha = _mm_set1_epi16(static_cast<int16_t>(0xff00u));
+			uint32_t x = 0;
+			for (; w - x >= 8u; x += 8u) {
+				const __m128i pixels = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sRow + x * 2u));
+				const __m128i b = _mm_and_si128(pixels, mask5);
+				const __m128i g = _mm_and_si128(_mm_srli_epi16(pixels, 5), mask6);
+				const __m128i r = _mm_srli_epi16(pixels, 11);
+				// These products replicate the high channel bits exactly before truncation.
+				const __m128i b8 = _mm_srli_epi16(_mm_mullo_epi16(b, _mm_set1_epi16(33)), 2);
+				const __m128i g8 = _mm_srli_epi16(_mm_mullo_epi16(g, _mm_set1_epi16(65)), 4);
+				const __m128i r8 = _mm_srli_epi16(_mm_mullo_epi16(r, _mm_set1_epi16(33)), 2);
+				const __m128i bg = _mm_or_si128(b8, _mm_slli_epi16(g8, 8));
+				const __m128i ra = _mm_or_si128(r8, alpha);
+				auto *out = reinterpret_cast<__m128i *>(dRow + x * 4u);
+				_mm_storeu_si128(out, _mm_unpacklo_epi16(bg, ra));
+				_mm_storeu_si128(out + 1, _mm_unpackhi_epi16(bg, ra));
+			}
+			for (; x < w; ++x) {
 				const uint16_t p = *reinterpret_cast<const uint16_t *>(sRow + x * 2);
 				dRow[x * 4 + 0] = Expand5(p & 0x1Fu);
 				dRow[x * 4 + 1] = Expand6((p >> 5) & 0x3Fu);
@@ -340,9 +371,21 @@ static void ConvertRowsToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitc
 				dRow[x * 4 + 3] = 255u;
 			}
 			break;
+		}
 		case D3DFMT_A1R5G5B5:
-		case D3DFMT_X1R5G5B5:
-			for (uint32_t x = 0; x < w; ++x) {
+		case D3DFMT_X1R5G5B5: {
+			const __m128i mask5 = _mm_set1_epi16(31);
+			const __m128i forceAlpha = srcFmt == D3DFMT_X1R5G5B5 ? kOpaqueWord : _mm_setzero_si128();
+			uint32_t x = 0;
+			for (; w - x >= 8u; x += 8u) {
+				const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sRow + x * 2u));
+				const __m128i b = Expand5x8(_mm_and_si128(p, mask5));
+				const __m128i g = Expand5x8(_mm_and_si128(_mm_srli_epi16(p, 5), mask5));
+				const __m128i r = Expand5x8(_mm_and_si128(_mm_srli_epi16(p, 10), mask5));
+				const __m128i a = _mm_or_si128(_mm_and_si128(_mm_srai_epi16(p, 15), kOpaqueWord), forceAlpha);
+				StoreBgra8x8(dRow + x * 4u, _mm_or_si128(b, _mm_slli_epi16(g, 8)), _mm_or_si128(r, a));
+			}
+			for (; x < w; ++x) {
 				const uint16_t p = *reinterpret_cast<const uint16_t *>(sRow + x * 2);
 				dRow[x * 4 + 0] = Expand5(p & 0x1Fu);
 				dRow[x * 4 + 1] = Expand5((p >> 5) & 0x1Fu);
@@ -350,9 +393,23 @@ static void ConvertRowsToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitc
 				dRow[x * 4 + 3] = (srcFmt == D3DFMT_X1R5G5B5 || (p & 0x8000u)) ? 255u : 0u;
 			}
 			break;
+		}
 		case D3DFMT_A4R4G4B4:
-		case D3DFMT_X4R4G4B4:
-			for (uint32_t x = 0; x < w; ++x) {
+		case D3DFMT_X4R4G4B4: {
+			const __m128i mask4 = _mm_set1_epi16(15);
+			const __m128i scale = _mm_set1_epi16(17);
+			const __m128i forceAlpha = srcFmt == D3DFMT_X4R4G4B4 ? kOpaqueWord : _mm_setzero_si128();
+			uint32_t x = 0;
+			for (; w - x >= 8u; x += 8u) {
+				const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sRow + x * 2u));
+				const __m128i b = _mm_mullo_epi16(_mm_and_si128(p, mask4), scale);
+				const __m128i g = _mm_mullo_epi16(_mm_and_si128(_mm_srli_epi16(p, 4), mask4), scale);
+				const __m128i r = _mm_mullo_epi16(_mm_and_si128(_mm_srli_epi16(p, 8), mask4), scale);
+				const __m128i a = _mm_mullo_epi16(_mm_srli_epi16(p, 12), scale);
+				const __m128i ra = _mm_or_si128(_mm_or_si128(r, _mm_slli_epi16(a, 8)), forceAlpha);
+				StoreBgra8x8(dRow + x * 4u, _mm_or_si128(b, _mm_slli_epi16(g, 8)), ra);
+			}
+			for (; x < w; ++x) {
 				const uint16_t p = *reinterpret_cast<const uint16_t *>(sRow + x * 2);
 				dRow[x * 4 + 0] = Expand4(p & 0xFu);
 				dRow[x * 4 + 1] = Expand4((p >> 4) & 0xFu);
@@ -360,8 +417,16 @@ static void ConvertRowsToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitc
 				dRow[x * 4 + 3] = (srcFmt == D3DFMT_X4R4G4B4) ? 255u : Expand4((p >> 12) & 0xFu);
 			}
 			break;
-		case D3DFMT_L8:
-			for (uint32_t x = 0; x < w; ++x) {
+		}
+		case D3DFMT_L8: {
+			const __m128i mask8 = _mm_set1_epi16(255);
+			uint32_t x = 0;
+			for (; w - x >= 8u; x += 8u) {
+				const __m128i l = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(sRow + x));
+				const __m128i bg = _mm_unpacklo_epi8(l, l);
+				StoreBgra8x8(dRow + x * 4u, bg, _mm_or_si128(_mm_and_si128(bg, mask8), kOpaqueWord));
+			}
+			for (; x < w; ++x) {
 				const uint8_t l = sRow[x];
 				dRow[x * 4 + 0] = l;
 				dRow[x * 4 + 1] = l;
@@ -369,8 +434,16 @@ static void ConvertRowsToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitc
 				dRow[x * 4 + 3] = 255u;
 			}
 			break;
-		case D3DFMT_A8L8:
-			for (uint32_t x = 0; x < w; ++x) {
+		}
+		case D3DFMT_A8L8: {
+			const __m128i mask8 = _mm_set1_epi16(255);
+			uint32_t x = 0;
+			for (; w - x >= 8u; x += 8u) {
+				const __m128i ra = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sRow + x * 2u));
+				const __m128i l = _mm_and_si128(ra, mask8);
+				StoreBgra8x8(dRow + x * 4u, _mm_or_si128(l, _mm_slli_epi16(l, 8)), ra);
+			}
+			for (; x < w; ++x) {
 				const uint8_t l = sRow[x * 2 + 0];
 				const uint8_t a = sRow[x * 2 + 1];
 				dRow[x * 4 + 0] = l;
@@ -379,14 +452,27 @@ static void ConvertRowsToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitc
 				dRow[x * 4 + 3] = a;
 			}
 			break;
-		case D3DFMT_R8G8B8:
-			for (uint32_t x = 0; x < w; ++x) {
+		}
+		case D3DFMT_R8G8B8: {
+			uint32_t x = 0;
+			for (; w - x >= 6u; x += 4u) {
+				// Four pixels need 12 bytes. Require six remaining so the 16-byte load stays in the row.
+				const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sRow + x * 3u));
+				const __m128i p0 = _mm_and_si128(p, _mm_set_epi32(0, 0, 0, 0xffffff));
+				const __m128i p1 = _mm_and_si128(_mm_slli_si128(p, 1), _mm_set_epi32(0, 0, 0xffffff, 0));
+				const __m128i p2 = _mm_and_si128(_mm_slli_si128(p, 2), _mm_set_epi32(0, 0xffffff, 0, 0));
+				const __m128i p3 = _mm_and_si128(_mm_slli_si128(p, 3), _mm_set_epi32(0xffffff, 0, 0, 0));
+				const __m128i bgra = _mm_or_si128(_mm_or_si128(p0, p1), _mm_or_si128(p2, p3));
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(dRow + x * 4u), _mm_or_si128(bgra, kAlphaFF));
+			}
+			for (; x < w; ++x) {
 				dRow[x * 4 + 0] = sRow[x * 3 + 0];
 				dRow[x * 4 + 1] = sRow[x * 3 + 1];
 				dRow[x * 4 + 2] = sRow[x * 3 + 2];
 				dRow[x * 4 + 3] = 255u;
 			}
 			break;
+		}
 		default:
 			// Sub-4x4 DXT fallback: fill opaque neutral gray to avoid invalid BC dimensions.
 			for (uint32_t x = 0; x < w; ++x) {
@@ -490,6 +576,48 @@ void ConvertToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
 	}
 }
 
+template<D3DFORMAT Format>
+static inline __m128i PackBgra8Lanes(__m128i p)
+{
+	if constexpr (Format == D3DFMT_A8L8) {
+		return _mm_srli_epi32(p, 16);
+	} else if constexpr (Format == D3DFMT_A4R4G4B4) {
+		const __m128i b = _mm_and_si128(_mm_srli_epi32(p, 4), _mm_set1_epi32(0x000f));
+		const __m128i g = _mm_and_si128(_mm_srli_epi32(p, 8), _mm_set1_epi32(0x00f0));
+		const __m128i r = _mm_and_si128(_mm_srli_epi32(p, 12), _mm_set1_epi32(0x0f00));
+		const __m128i a = _mm_and_si128(_mm_srli_epi32(p, 16), _mm_set1_epi32(0xf000));
+		return _mm_or_si128(_mm_or_si128(b, g), _mm_or_si128(r, a));
+	} else {
+		const __m128i b = _mm_and_si128(_mm_srli_epi32(p, 3), _mm_set1_epi32(31));
+		if constexpr (Format == D3DFMT_R5G6B5) {
+			const __m128i g = _mm_and_si128(_mm_srli_epi32(p, 5), _mm_set1_epi32(0x07e0));
+			const __m128i r = _mm_and_si128(_mm_srli_epi32(p, 8), _mm_set1_epi32(0xf800));
+			return _mm_or_si128(_mm_or_si128(b, g), r);
+		} else {
+			static_assert(Format == D3DFMT_A1R5G5B5);
+			const __m128i g = _mm_and_si128(_mm_srli_epi32(p, 6), _mm_set1_epi32(0x03e0));
+			const __m128i r = _mm_and_si128(_mm_srli_epi32(p, 9), _mm_set1_epi32(0x7c00));
+			const __m128i a = _mm_and_si128(_mm_srli_epi32(p, 16), _mm_set1_epi32(0x8000));
+			return _mm_or_si128(_mm_or_si128(b, g), _mm_or_si128(r, a));
+		}
+	}
+}
+
+template<D3DFORMAT Format>
+static inline uint32_t PackBgra8Row(const uint8_t *src, uint8_t *dst, uint32_t w)
+{
+	uint32_t x = 0;
+	for (; w - x >= 8u; x += 8u) {
+		const __m128i lo = PackBgra8Lanes<Format>(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src + x * 4u)));
+		const __m128i hi = PackBgra8Lanes<Format>(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src + x * 4u + 16u)));
+		// Sign-extend each 16-bit result before the signed pack so opaque pixels do not saturate.
+		const __m128i packed = _mm_packs_epi32(_mm_srai_epi32(_mm_slli_epi32(lo, 16), 16),
+		                                      _mm_srai_epi32(_mm_slli_epi32(hi, 16), 16));
+		_mm_storeu_si128(reinterpret_cast<__m128i *>(dst + x * 2u), packed);
+	}
+	return x;
+}
+
 static void ConvertRowsFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int srcPitch,
                                  uint8_t *dst, int dstPitch, uint32_t w, uint32_t yBegin, uint32_t yEnd)
 {
@@ -502,7 +630,7 @@ static void ConvertRowsFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int s
 			memcpy(dRow, sRow, static_cast<size_t>(w) * 4u);
 			break;
 		case D3DFMT_R5G6B5:
-			for (uint32_t x = 0; x < w; ++x) {
+			for (uint32_t x = PackBgra8Row<D3DFMT_R5G6B5>(sRow, dRow, w); x < w; ++x) {
 				const uint16_t b = static_cast<uint16_t>(sRow[x * 4 + 0] >> 3);
 				const uint16_t g = static_cast<uint16_t>(sRow[x * 4 + 1] >> 2);
 				const uint16_t r = static_cast<uint16_t>(sRow[x * 4 + 2] >> 3);
@@ -511,7 +639,7 @@ static void ConvertRowsFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int s
 			break;
 		case D3DFMT_A4R4G4B4:
 		case D3DFMT_X4R4G4B4:
-			for (uint32_t x = 0; x < w; ++x) {
+			for (uint32_t x = PackBgra8Row<D3DFMT_A4R4G4B4>(sRow, dRow, w); x < w; ++x) {
 				const uint16_t b = static_cast<uint16_t>(sRow[x * 4 + 0] >> 4);
 				const uint16_t g = static_cast<uint16_t>(sRow[x * 4 + 1] >> 4);
 				const uint16_t r = static_cast<uint16_t>(sRow[x * 4 + 2] >> 4);
@@ -521,7 +649,7 @@ static void ConvertRowsFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int s
 			break;
 		case D3DFMT_A1R5G5B5:
 		case D3DFMT_X1R5G5B5:
-			for (uint32_t x = 0; x < w; ++x) {
+			for (uint32_t x = PackBgra8Row<D3DFMT_A1R5G5B5>(sRow, dRow, w); x < w; ++x) {
 				const uint16_t b = static_cast<uint16_t>(sRow[x * 4 + 0] >> 3);
 				const uint16_t g = static_cast<uint16_t>(sRow[x * 4 + 1] >> 3);
 				const uint16_t r = static_cast<uint16_t>(sRow[x * 4 + 2] >> 3);
@@ -530,22 +658,48 @@ static void ConvertRowsFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int s
 			}
 			break;
 		case D3DFMT_A8L8:
-			for (uint32_t x = 0; x < w; ++x) {
+			for (uint32_t x = PackBgra8Row<D3DFMT_A8L8>(sRow, dRow, w); x < w; ++x) {
 				dRow[x * 2 + 0] = sRow[x * 4 + 2];
 				dRow[x * 2 + 1] = sRow[x * 4 + 3];
 			}
 			break;
-		case D3DFMT_L8:
-			for (uint32_t x = 0; x < w; ++x)
+		case D3DFMT_L8: {
+			const __m128i mask8 = _mm_set1_epi32(255);
+			auto loadRed = [mask8](const uint8_t *p) {
+				const __m128i bgra = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+				return _mm_and_si128(_mm_srli_epi32(bgra, 16), mask8);
+			};
+			uint32_t x = 0;
+			for (; w - x >= 16u; x += 16u) {
+				const auto *p = sRow + x * 4u;
+				const __m128i lo = _mm_packs_epi32(loadRed(p), loadRed(p + 16));
+				const __m128i hi = _mm_packs_epi32(loadRed(p + 32), loadRed(p + 48));
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(dRow + x), _mm_packus_epi16(lo, hi));
+			}
+			for (; x < w; ++x)
 				dRow[x] = sRow[x * 4 + 2];
 			break;
-		case D3DFMT_R8G8B8:
-			for (uint32_t x = 0; x < w; ++x) {
+		}
+		case D3DFMT_R8G8B8: {
+			uint32_t x = 0;
+			for (; w - x >= 4u; x += 4u) {
+				const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sRow + x * 4u));
+				const __m128i p0 = _mm_and_si128(p, _mm_set_epi32(0, 0, 0, 0xffffff));
+				const __m128i p1 = _mm_srli_si128(_mm_and_si128(p, _mm_set_epi32(0, 0, 0xffffff, 0)), 1);
+				const __m128i p2 = _mm_srli_si128(_mm_and_si128(p, _mm_set_epi32(0, 0xffffff, 0, 0)), 2);
+				const __m128i p3 = _mm_srli_si128(_mm_and_si128(p, _mm_set_epi32(0xffffff, 0, 0, 0)), 3);
+				const __m128i rgb = _mm_or_si128(_mm_or_si128(p0, p1), _mm_or_si128(p2, p3));
+				_mm_storel_epi64(reinterpret_cast<__m128i *>(dRow + x * 3u), rgb);
+				const int tail = _mm_cvtsi128_si32(_mm_srli_si128(rgb, 8));
+				memcpy(dRow + x * 3u + 8u, &tail, sizeof(tail));
+			}
+			for (; x < w; ++x) {
 				dRow[x * 3 + 0] = sRow[x * 4 + 0];
 				dRow[x * 3 + 1] = sRow[x * 4 + 1];
 				dRow[x * 3 + 2] = sRow[x * 4 + 2];
 			}
 			break;
+		}
 		default: {
 			const size_t nCopy = (dstPitch > 0) ? (std::min)(static_cast<size_t>(dstPitch), static_cast<size_t>(w) * 4u) : 0u;
 			if (nCopy > 0) memcpy(dRow, sRow, nCopy);
