@@ -111,5 +111,44 @@ int main()
 	render.ClearFrame();
 	check(!render.m_hasPrevFrame && render.m_prevClusters.empty() && render.m_currClusters.empty() &&
 	      render.m_matchedRects.empty(), "discard old HUD classifications and parent bars across a gap");
+	// A rounded cap is outside the viewport but shares an edge with a visible HP bar.
+	render.m_active = render.m_hasCalcScreenAnchors = true;
+	render.m_vpW = 1920;
+	render.m_vpH = 1080;
+	render.m_anchorCount = 1;
+	render.m_anchors[1].flags = mc::gfx::kW2DKindCalcScreen;
+	render.m_anchors[1].screenPos[0] = 50.0f;
+	render.m_anchors[1].screenPos[1] = 300.0f;
+	const float bar[][4] = {
+		{-9, 304, 0, 1}, {-2, 300, 0, 1}, {-2, 308, 0, 1}, {102, 300, 0, 1}, {102, 308, 0, 1},
+	};
+	const uint16_t indices[] = {0, 1, 2, 1, 2, 3, 2, 3, 4};
+	// With no tag VB, TryUploadTags returns before touching the context.
+	auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(&render);
+	uint32_t base = 0;
+	render.TagIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
+	                      reinterpret_cast<const uint8_t *>(indices), sizeof(indices), DXGI_FORMAT_R16_UINT,
+	                      D3DPT_TRIANGLELIST, 3, 0, 0, 5, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
+	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "indexed HP cap must move with the bar");
+	render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
+	                         D3DPT_TRIANGLESTRIP, 3, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
+	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "strip HP cap must move with the bar");
+	const auto oldHistory = render.m_currClusters.size();
+	render.m_anchors[1].screenPos[0] = 0.0f;
+	check(!render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
+	                               D3DPT_TRIANGLELIST, 1, 0, true, identity, 0, 0, 1920, 1080, false, {}, base) &&
+	      render.m_currClusters.size() == oldHistory, "fully offscreen UI must stay out of anchor history");
+	float mirrored[5][4]{};
+	for (unsigned i = 0; i < 5; ++i) {
+		mirrored[i][0] = 1920.0f - bar[i][0];
+		mirrored[i][1] = 500.0f + bar[i][1];
+		mirrored[i][3] = 1.0f;
+	}
+	render.m_anchors[1].screenPos[0] = 1870.0f;
+	render.m_anchors[1].screenPos[1] = 800.0f;
+	render.m_scratchTags.clear();
+	render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(mirrored), sizeof(mirrored), sizeof(mirrored[0]),
+	                         D3DPT_TRIANGLESTRIP, 3, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
+	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "right edge HP cap must stay attached");
 	return failures;
 }

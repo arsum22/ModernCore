@@ -14,6 +14,8 @@ namespace mc::gfx {
 
 namespace {
 
+constexpr float kClusterWidth = 480.0f, kClusterHeight = 260.0f;
+
 void ExtractCamPos(const D3DMATRIX &v, float out[3])
 {
 	mc::input::ExtractViewCamPos(v, out);
@@ -612,7 +614,8 @@ bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
 		const float pMaxY = (std::max)(y0, (std::max)(y1, y2));
 		if ((pMaxX - pMinX) > maxPrimW || (pMaxY - pMinY) > maxPrimH)
 			continue;
-		if (pMaxX < fVpX || pMinX > fVpX + fVpW || pMaxY < fVpY || pMinY > fVpY + fVpH)
+		if (pMaxX < fVpX - kClusterWidth || pMinX > fVpX + fVpW + kClusterWidth ||
+		    pMaxY < fVpY - kClusterHeight || pMinY > fVpY + fVpH + kClusterHeight)
 			continue;
 
 		uint32_t assigned = UINT32_MAX;
@@ -626,7 +629,7 @@ bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
 				const float nMaxX = (std::max)(cl.maxX, pMaxX);
 				const float nMinY = (std::min)(cl.minY, pMinY);
 				const float nMaxY = (std::max)(cl.maxY, pMaxY);
-				if ((nMaxX - nMinX) <= 480.0f && (nMaxY - nMinY) <= 260.0f) {
+				if ((nMaxX - nMinX) <= kClusterWidth && (nMaxY - nMinY) <= kClusterHeight) {
 					cl.minX = nMinX; cl.maxX = nMaxX; cl.minY = nMinY; cl.maxY = nMaxY;
 					++cl.primCount;
 					assigned = static_cast<uint32_t>(ci - 1u);
@@ -641,7 +644,7 @@ bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
 		m_primCluster[p] = assigned;
 	}
 
-	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect))
+	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH))
 		return false;
 
 	m_scratchTags.assign(vCap, 0u);
@@ -660,7 +663,8 @@ bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
 	return TryUploadTags(ctx, m_scratchTags.data(), vCap, outTagBaseIdx);
 }
 
-bool World2DReproj::MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect)
+bool World2DReproj::MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect,
+                                         float x, float y, float width, float height)
 {
 	if (m_clusters.empty()) return false;
 	const float cdx = m_simCamPos[0] - m_prevCamPos[0], cdy = m_simCamPos[1] - m_prevCamPos[1], cdz = m_simCamPos[2] - m_prevCamPos[2];
@@ -671,6 +675,10 @@ bool World2DReproj::MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT 
 	const bool dumpW2d = mc::IsRenderDumpActive();
 	for (size_t ci = 0u; ci < m_clusters.size(); ++ci) {
 		auto &cl = m_clusters[ci];
+		// A clipped cap can share vertices with a visible bar. Clip the complete cluster
+		// so reprojection moves both ends of every edge by the same delta.
+		if (cl.maxX < x || cl.minX > x + width || cl.maxY < y || cl.minY > y + height)
+			continue;
 		uint8_t provHud = 0u;
 		cl.anchorId = MatchClusterToAnchor(cl, isRhw, scissorEn, scissorRect, camMoved, m_prevCamPos, m_simCamPos, false, &provHud);
 		cl.pad = 0u;
@@ -736,7 +744,8 @@ bool World2DReproj::TagNonIndexedDraw(ID3D11DeviceContext *ctx,
 		const float pMaxY = (std::max)(y0, (std::max)(y1, y2));
 		if ((pMaxX - pMinX) > maxPrimW || (pMaxY - pMinY) > maxPrimH)
 			continue;
-		if (pMaxX < fVpX || pMinX > fVpX + fVpW || pMaxY < fVpY || pMinY > fVpY + fVpH)
+		if (pMaxX < fVpX - kClusterWidth || pMinX > fVpX + fVpW + kClusterWidth ||
+		    pMaxY < fVpY - kClusterHeight || pMinY > fVpY + fVpH + kClusterHeight)
 			continue;
 
 		uint32_t assigned = UINT32_MAX;
@@ -750,7 +759,7 @@ bool World2DReproj::TagNonIndexedDraw(ID3D11DeviceContext *ctx,
 				const float nMaxX = (std::max)(cl.maxX, pMaxX);
 				const float nMinY = (std::min)(cl.minY, pMinY);
 				const float nMaxY = (std::max)(cl.maxY, pMaxY);
-				if ((nMaxX - nMinX) <= 480.0f && (nMaxY - nMinY) <= 260.0f) {
+				if ((nMaxX - nMinX) <= kClusterWidth && (nMaxY - nMinY) <= kClusterHeight) {
 					cl.minX = nMinX; cl.maxX = nMaxX; cl.minY = nMinY; cl.maxY = nMaxY;
 					++cl.primCount;
 					assigned = static_cast<uint32_t>(ci - 1u);
@@ -765,7 +774,7 @@ bool World2DReproj::TagNonIndexedDraw(ID3D11DeviceContext *ctx,
 		m_primCluster[p] = assigned;
 	}
 
-	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect))
+	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH))
 		return false;
 
 	m_scratchTags.assign(vertCount, 0u);

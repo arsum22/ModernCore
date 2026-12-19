@@ -121,7 +121,8 @@ private:
 	uint16_t MatchClusterToAnchor(const Cluster2D &c, bool isRhw, bool scissorEn, const RECT &sc,
 	                              bool camMoved, const float prevCamPos[3], const float currCamPos[3],
 	                              bool isVertsOnly = false, uint8_t *outProvenHud = nullptr);
-	bool     MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect);
+	bool     MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect,
+	                              float x, float y, float width, float height);
 	bool     TryUploadTags(ID3D11DeviceContext *ctx, const uint16_t *tags, uint32_t count, uint32_t &outBase);
 
 	ID3D11Buffer *m_tagVb   = nullptr; // 256 KB dynamic R16_UINT (131072 vertices/frame)
