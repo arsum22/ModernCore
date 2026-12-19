@@ -144,6 +144,40 @@ int main()
 	CheckIntervals(false);
 	Check(attached.find("OWNED_CAPTURE") != std::string::npos, "manual session lost its capture");
 	Check(attached.find("UNRELATED_CAPTURE") == std::string::npos, "manual session uploaded another capture");
+	Check(attached.find("MC_RAGE") == attached.npos, "ordinary capture included raw events");
+	DeleteFileA(g_logPath);
+	DebugSessionCommand("  RaGe\t3  market");
+	Check(g_sess.targetSec == 3 && !strcmp(g_sess.noteAnsi, "market"), "rage token or seconds became the note");
+	RecordIntervals();
+	DebugExecSnapshot snap{};
+	snap.frameSeq = 741;
+	snap.rtW = 1920;
+	snap.rtH = 1080;
+	DebugSessionRecordExecInfo(snap);
+	if (!EndSession()) return 3;
+	Check(attached.find("[MC_RAGE_V1 ") != attached.npos, "rage mode did not preserve ordinary frames");
+	Check(attached.find("mode=rage") != attached.npos, "missing raw event mode");
+	Check(attached.find("[MC_RAGE_INDEX total=2002 kept=2002 omitted=0]") != attached.npos,
+	      "WSD or missing event in timeline");
+	Check(attached.find(",99,8000,1000,2000,2250,3000,0,1,1\n") != attached.npos, "wrong replay microstutter context");
+	Check(attached.find(",741,0,1920,1080,") < attached.find("[/MC_RAGE_V1]") &&
+	      attached.find("[/MC_RAGE_V1]") < attached.find("[MC_BUILD "), "tail upload would lose capture metadata");
+	DeleteFileA(g_logPath);
+	DebugSessionCommand("rage");
+	Check(g_sess.targetSec == 20 && g_sess.rage.Enabled(), "default rage duration");
+	for (unsigned i = 0; i < DebugRage::kCapacity + 2; ++i)
+		DebugSessionRecordRenderFrame(true, 1.7f, 0.8f, 0.5f, 1.3f, false, 16000, {i, 0.1f, true});
+	if (!EndSession()) return 3;
+	Check(attached.find("[MC_RAGE_INDEX total=65538 kept=65536 omitted=2]") != attached.npos &&
+	      attached.find("\nP,3,") < attached.find("\nP,65538,") && attached.find("\nP,1,") == attached.npos,
+	      "raw wrap accounting or order incorrect");
+	Check(attached.size() > 2u * 1024u * 1024u &&
+	      attached.find("[MC_BUILD ") >= attached.size() - 2u * 1024u * 1024u, "large capture lost standard report");
+	DeleteFileA(g_logPath);
+	DebugSessionCommand("rager");
+	Check(g_sess.targetSec == 15 && !g_sess.rage.Enabled() && !strcmp(g_sess.noteAnsi, "rager"), "note hijacked");
+	if (!EndSession()) return 3;
+	Check(attached.find("MC_RAGE") == attached.npos, "raw records leaked into next session");
 
 	DeleteFileA(g_logPath);
 	DebugSessionStart(3, "stop-before-frame", false);

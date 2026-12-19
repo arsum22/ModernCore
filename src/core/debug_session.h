@@ -21,7 +21,8 @@ inline bool IsDebugSessionActive() noexcept
 // Starts a timed comprehensive forensic debug session (3..120 seconds, default 15s).
 // Collects per-second telemetry, latency histograms, spikes, ColourFilter/flicker transitions,
 // ReplayCL invalidations, 1-frame dump, and auto-uploads the full report + screenshot to the server.
-void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent = false);
+void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent = false, bool rage = false);
+void DebugSessionCommand(const char *args);
 
 // Stops an active debug session early and immediately saves + uploads the report.
 void DebugSessionStopNow();

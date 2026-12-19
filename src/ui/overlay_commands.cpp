@@ -36,7 +36,7 @@ void SendMcCommandList()
 		SendMcChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- Local player & car physics tickrate (100 default, 0 = off; alias: /mc cbug)");
 		SendMcChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=off, 1=med, 2=high)");
 		SendMcChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms RawInput camera + GPU motion interp | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
-		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[sec] [note] {CCCCCC}- deep debug + upload to server (e.g. /mc debug 30)");
+		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[rage] [sec] [note] {CCCCCC}- report + upload, rage saves frame history in ModernCore.log");
 		SendSampChatInfo("{FF6EC7}=== ModernCore 1.3 beta unstable Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	} else {
 		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.3 beta unstable {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
@@ -47,7 +47,7 @@ void SendMcCommandList()
 		SendMcChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- тики физики персонажа/авто/стрельбы (100 дефолт, 0 = выкл; алиас: /mc cbug)");
 		SendMcChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=выкл, 1=средний, 2=высокий)");
 		SendMcChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms камера + GPU интерполяция | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
-		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[сек] [описание] {CCCCCC}- полный дебаг + отправка на сервер (напр. /mc debug 30)");
+		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[rage] [сек] [описание] {CCCCCC}- отправить отчёт, rage пишет кадры в ModernCore.log");
 		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.3 beta unstable {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	}
 }
@@ -155,23 +155,7 @@ void __cdecl hkCmdMc(const char *arg)
 	    (_strnicmp(arg, "report", 6) == 0 && (arg[6] == '\0' || arg[6] == ' ' || arg[6] == '\t')) ||
 	    (_strnicmp(arg, "dump", 4) == 0 && (arg[4] == '\0' || arg[4] == ' ' || arg[4] == '\t'))) {
 		const char *sub = (_strnicmp(arg, "report", 6) == 0) ? (arg + 6) : ((_strnicmp(arg, "dump", 4) == 0) ? (arg + 4) : (arg + 5));
-		while (*sub == ' ' || *sub == '\t') ++sub;
-		if (_stricmp(sub, "stop") == 0) {
-			DebugSessionStopNow();
-			return;
-		}
-		uint32_t sec = 15u;
-		const char *note = sub;
-		if (*sub != '\0') {
-			char *end = nullptr;
-			const unsigned long val = strtoul(sub, &end, 10);
-			if (end != sub && (*end == '\0' || *end == ' ' || *end == '\t') && val >= 3ul && val <= 120ul) {
-				sec = static_cast<uint32_t>(val);
-				note = end;
-				while (*note == ' ' || *note == '\t') ++note;
-			}
-		}
-		DebugSessionStart(sec, note);
+		DebugSessionCommand(sub);
 		return;
 	}
 	if (_strnicmp(arg, "tick", 4) == 0 && (arg[4] == ' ' || arg[4] == '\t' || arg[4] == '\0')) {

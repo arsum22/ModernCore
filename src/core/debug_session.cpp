@@ -3,6 +3,7 @@
 #include "debug_cpu_profiler.h"
 #include "debug_latency.h"
 #include "debug_jitter.h"
+#include "debug_rage.h"
 #include "build_identity.h"
 #include "debug_session_cam_deep.h"
 #include "config.h"
@@ -146,6 +147,7 @@ void HistAdd(Hist8 &h, float v, const float edges[8])
 }
 
 struct SessionState {
+	DebugRage rage{};
 	DebugJitter simCadence{}, renderCadence{};
 	LARGE_INTEGER cadenceOrigin{};
 	double cadenceScale{};
@@ -370,8 +372,9 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	out += line;
 	out += MC_BUILD_LINE "\n";
 	sprintf_s(line, "[MC_CAPTURE version=2 mode=%s elapsedMs=%.0f targetMs=%u percentile=upper_bin_1.6pct lowMissing=-1]\n",
-	          snap.silent ? "auto" : "manual", durSec * 1000.0, snap.targetSec * 1000u);
+	          snap.silent ? "auto" : snap.rage.Enabled() ? "rage" : "manual", durSec * 1000.0, snap.targetSec * 1000u);
 	out += line;
+	if (snap.rage.Enabled()) snap.rage.Index(out);
 	snap.renderLatency.Append(out, "render");
 	snap.simLatency.Append(out, "sim");
 	snap.renderCadence.Append(out, "render");
@@ -663,8 +666,10 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	if (hf != INVALID_HANDLE_VALUE) {
 		DWORD wr = 0;
 		if (!snap.silent) { SetFilePointer(hf, 0, nullptr, FILE_END); WriteFile(hf, "\r\n", 2u, &wr, nullptr); }
-		WriteFile(hf, out.data(), static_cast<DWORD>(out.size()), &wr, nullptr);
+		if (snap.rage.Enabled() && !snap.rage.Write(hf)) out += "\n[MC_RAGE_ERROR write_failed]\n";
+		const bool saved = WriteFile(hf, out.data(), static_cast<DWORD>(out.size()), &wr, nullptr) && wr == out.size();
 		CloseHandle(hf);
+		if (!saved) LogWarn("DebugSession: incomplete report write");
 	}
 	if (!snap.silent) {
 		LogInfo("DebugSession: finished (%.1fs, sim=%llu rep=%llu fps=%.1f pres=%.2fms cfDrops=%llu anom=%u) -> %s",
@@ -709,7 +714,7 @@ void FinalizeAndUploadSession()
 		delete fa;
 		return;
 	}
-	fa->snap = g_sess;
+	fa->snap = std::move(g_sess);
 	fa->sw = g_swapMeta;
 	fa->nowMs = GetTickCount64();
 	ReleaseSRWLockExclusive(&g_lock);
@@ -729,7 +734,26 @@ void DebugSessionRecordSwapMeta(uint32_t w, uint32_t h, uint32_t bufCnt, uint32_
 	ReleaseSRWLockExclusive(&g_lock);
 }
 
-void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
+void DebugSessionCommand(const char *args)
+{
+	const char *sub = args ? args : "";
+	auto skip = [&]() { while (*sub == ' ' || *sub == '\t') ++sub; };
+	skip();
+	const bool rage = _strnicmp(sub, "rage", 4) == 0 && (!sub[4] || sub[4] == ' ' || sub[4] == '\t');
+	if (rage) { sub += 4; skip(); }
+	if (_stricmp(sub, "stop") == 0) { DebugSessionStopNow(); return; }
+	uint32_t seconds = rage ? 20u : 15u;
+	char *end = nullptr;
+	const unsigned long value = strtoul(sub, &end, 10);
+	if (end != sub && (!*end || *end == ' ' || *end == '\t') && value >= 3ul && value <= kMaxSeconds) {
+		seconds = static_cast<uint32_t>(value);
+		sub = end;
+		skip();
+	}
+	DebugSessionStart(seconds, sub, false, rage);
+}
+
+void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent, bool rage)
 {
 	if (g_finalizing.load(std::memory_order_acquire)) {
 		if (silent) return;
@@ -768,6 +792,8 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 	g_sess.lastSecMs = now;
 	g_sess.targetSec = seconds;
 	g_sess.silent    = silent;
+	if (rage && !silent) g_sess.rage.Start();
+	const bool raw = g_sess.rage.Enabled();
 	if (noteAnsi && noteAnsi[0])
 		_snprintf_s(g_sess.noteAnsi, sizeof(g_sess.noteAnsi), _TRUNCATE, "%s", noteAnsi);
 
@@ -803,6 +829,8 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 			: "{FF6EC7}<ModernCore %.8s> {FFFFFF}Дебаг на {A8FFB0}%u сек {CCCCCC}(данные кадров -> авто-отправка на сервер)", MC_BUILD_COMMIT, seconds);
 #endif
 		SendSampChatInfo(msg);
+		if (rage) SendSampChatInfo(raw ? "{FF6EC7}<ModernCore> {FFFFFF}RAGE REC -> ModernCore.log"
+		                              : "{FF6EC7}<ModernCore> {FFFFFF}RAGE allocation failed. Standard debug active.");
 		LogInfo("DebugSession: started for %us (note='%s')", seconds, noteAnsi ? noteAnsi : "");
 	}
 }
@@ -920,6 +948,8 @@ void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, floa
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
 		g_sess.simLatency.Record(simDtMs);
+		if (g_sess.rage.Enabled())
+			g_sess.rage.Sim(frameId, simDtMs, paceMs, presMs, targetHz, texCrMs, texUpMs, dRb, dFnt);
 		StampJitter(g_sess.simCadence.Record(true, frameId, simDtMs, targetHz, false, 0, presMs, paceMs));
 		HistAdd(g_sess.hSimDtMs, simDtMs, kSimDtEdges);
 		g_sess.simBudget.Add(targetHz, simDtMs, paceMs, presMs);
@@ -964,6 +994,7 @@ void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs,
 			ReleaseSRWLockExclusive(&g_lock);
 			return;
 		}
+		if (g_sess.rage.Enabled()) g_sess.rage.Display(display, isReplay, frameDtMs, execMs, presMs, gpuMs, cmdBytes);
 		if (display.focused) {
 			g_sess.renderLatency.Record(frameDtMs);
 			StampJitter(g_sess.renderCadence.Record(false, display.frameId, frameDtMs, GetMaxFps(),
@@ -1014,6 +1045,7 @@ void DebugSessionRecordExecInfo(const DebugExecSnapshot &s)
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
 		const uint8_t m = (s.cfMode <= 2u) ? s.cfMode : 0u;
+		if (g_sess.rage.Enabled()) g_sess.rage.Exec(s);
 		if (s.isReplay) ++g_sess.repCfMode[m];
 		else            ++g_sess.simCfMode[m];
 		if (s.isReplay) ++g_sess.dBbCnt[s.directToBb ? 1 : 0];
