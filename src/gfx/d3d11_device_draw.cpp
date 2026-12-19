@@ -39,7 +39,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();
 	CheckOffscreenDrawHazard(true, false);
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	++m_curStats.passthrough;
 	if (IsSimDumpActive()) {
 		UINT tw = 0, th = 0, tfmt = 0;
@@ -94,7 +94,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();
 	CheckOffscreenDrawHazard(true, true);
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	++m_curStats.passthrough;
 	if (IsSimDumpActive()) {
 		UINT tw = 0, th = 0, tfmt = 0;
@@ -199,7 +199,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();
 	CheckOffscreenDrawHazard(false, false);
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	const uint32_t vBytes = VertCountForPrims(pt, primCnt) * stride;
 	if (vBytes == 0) return D3D_OK;
 	if (Cmd().ArenaBytes() + vBytes > (32u * 1024u * 1024u)) FlushArenaIfNearFull(vBytes);
@@ -226,7 +226,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	if (m_worldCmdDirty) FlushWorldTransformCmd();
 	if (m_viewProjDirty) RecordLast3DViewIfPerspective();
 	CheckOffscreenDrawHazard(false, false);
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	const DXGI_FORMAT fmt = (iFmt == D3DFMT_INDEX32) ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
 	const uint32_t iBytes = VertCountForPrims(pt, primCnt) * ((fmt == DXGI_FORMAT_R32_UINT) ? 4u : 2u);
 	const uint32_t vBytes = numV * stride;
@@ -277,7 +277,7 @@ uint32_t ProxyD3D11Device9::SubmitWorldTextBatch(const WorldTextAnchor *items, u
 	c.view = m_last3DView;
 	c.proj = m_last3DProj;
 	if (!PackWorldTextBatch(cmd, c, items, count, labelText, labelTextBytes)) return UINT32_MAX;
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	m_curStats.worldText += count;
 	cmd.Emit(CmdOp::WorldTextBatch, c);
 	const uint32_t sliceIdx = static_cast<uint32_t>(m_worldTextArenaSlices.size());
@@ -588,7 +588,7 @@ void ProxyD3D11Device9::SubmitRetainedBatchRange(const RetainedFrameEnv &env, ui
 {
 	if (count == 0u) return;
 	DrainAsyncUploads();
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	m_emittedRetainedThisFrame = true;
 	m_curStats.rigid += count;
 	Cmd().Emit(CmdOp::RetainedBatch, CmdRetainedBatch{ env, startIdx, count });
@@ -620,7 +620,7 @@ uint32_t ProxyD3D11Device9::SubmitRetainedSkinnedBatchPrealloc(const RetainedFra
 	if (!items || count == 0u || boneArenaOff == FrameCmdBuffer::kInvalidArenaOff || float4Count == 0u)
 		return UINT32_MAX;
 	DrainAsyncUploads();
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	m_emittedRetainedThisFrame = true;
 	m_curStats.skinned += count;
 	auto &cmd = Cmd();
@@ -639,7 +639,7 @@ uint32_t ProxyD3D11Device9::SubmitRetainedSkinnedBatch(const RetainedFrameEnv &e
 {
 	if (!items || count == 0 || !boneFloat4s || float4Count == 0) return UINT32_MAX;
 	DrainAsyncUploads();
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	m_emittedRetainedThisFrame = true;
 	m_curStats.skinned += count;
 	auto &cmd = Cmd();
@@ -675,7 +675,7 @@ void ProxyD3D11Device9::SubmitRetainedIm3DBatch(const RetainedFrameEnv &env, con
 {
 	if (!verts || vertCount == 0 || !indices || indexCount == 0 || !draws || drawCount == 0) return;
 	DrainAsyncUploads();
-	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
+	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_effectiveDS);
 	m_emittedRetainedThisFrame = true;
 	m_curStats.im3d += drawCount;
 	auto &cmd = Cmd();
@@ -982,6 +982,7 @@ D11Surface9 *ProxyD3D11Device9::GetOrCreateScratchDsv(UINT w, UINT h, UINT sampl
 
 void ProxyD3D11Device9::ClearScratchDsvPool()
 {
+	if (m_effectiveDS != m_curDS) m_effectiveDS = nullptr;
 	for (size_t i = 0; i < m_scratchDsvCount; ++i) {
 		if (m_scratchDsvPool[i]) { m_scratchDsvPool[i]->ReleasePrivate(); m_scratchDsvPool[i] = nullptr; }
 	}

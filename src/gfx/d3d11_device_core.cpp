@@ -213,6 +213,7 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 	if (m_curDS) m_curDS->ReleasePrivate();
 	m_curRT = m_mainColor; if (m_curRT) m_curRT->AddRefPrivate();
 	m_curDS = m_mainDepth; if (m_curDS) m_curDS->AddRefPrivate();
+	m_effectiveDS = ResolveEffectiveDsv();
 
 	m_vp      = { 0, 0, w, h, 0.0f, 1.0f };
 	m_scissor = { 0, 0, static_cast<LONG>(w), static_cast<LONG>(h) };
@@ -230,7 +231,7 @@ void ProxyD3D11Device9::EmitTargets()
 {
 	auto &cmd = Cmd();
 	if (m_curRT) cmd.Retain(m_curRT);
-	D11Surface9 *effDs = ResolveEffectiveDsv();
+	D11Surface9 *effDs = m_effectiveDS;
 	if (effDs) cmd.Retain(effDs);
 	CmdSetTargets st{};
 	st.rtv   = m_curRT ? m_curRT->Rtv() : nullptr;
@@ -866,7 +867,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Clear(DWORD count, CONST D3DRECT *r
 	if (clip.right <= clip.left || clip.bottom <= clip.top)
 		return D3D_OK;
 
-	D11Surface9 *effClearDs = ResolveEffectiveDsv();
+	D11Surface9 *effClearDs = m_effectiveDS;
 	if (effClearDs) { cmd.Retain(effClearDs); if (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)) MarkDsWritten(effClearDs); }
 	auto emitClearRect = [&](const RECT &rc) {
 		if (rc.right <= rc.left || rc.bottom <= rc.top) return;

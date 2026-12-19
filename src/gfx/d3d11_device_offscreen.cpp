@@ -13,14 +13,22 @@
 
 namespace mc::gfx {
 
+bool ProxyD3D11Device9::MainDepthHazard(uint64_t fid) const
+{
+	// A smaller RT can keep the D3D9 main depth binding while D3D11 uses independent scratch depth.
+	if (!m_effectiveDS) return m_curDS != nullptr;
+	auto *owner = m_effectiveDS->OwnerTex();
+	return m_effectiveDS->m_mainCmdWriteFrame == fid ||
+	       (owner && (owner->m_mainCmdWriteFrame == fid || owner->m_mainCmdReadFrame == fid));
+}
+
 bool ProxyD3D11Device9::OnSetRenderTargetOffscreen(D11Surface9 *newRt)
 {
 	const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
 	if (newRt && newRt != m_mainColor) {
 		const bool noIso = newRt->m_noOffscreenIso ||
 		                   (newRt->OwnerTex() && newRt->OwnerTex()->m_noOffscreenIso);
-		const bool dsHaz = m_curDS && (m_curDS->m_mainCmdWriteFrame == fid ||
-		                   (m_curDS->OwnerTex() && m_curDS->OwnerTex()->m_mainCmdWriteFrame == fid));
+		const bool dsHaz = MainDepthHazard(fid);
 		const bool haz = noIso || dsHaz || (newRt->m_mainCmdWriteFrame == fid) ||
 		                 (newRt->OwnerTex() && (newRt->OwnerTex()->m_mainCmdWriteFrame == fid ||
 		                                        newRt->OwnerTex()->m_mainCmdReadFrame == fid));
@@ -110,7 +118,7 @@ void ProxyD3D11Device9::CheckOffscreenDrawHazard(bool usesVb, bool usesIb)
 	if (!m_savedMainCmd)
 		return;
 	const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
-	if (m_curDS && (m_curDS->m_mainCmdWriteFrame == fid || (m_curDS->OwnerTex() && m_curDS->OwnerTex()->m_mainCmdWriteFrame == fid))) {
+	if (MainDepthHazard(fid)) {
 		AbortOffscreenIsoToMain();
 		return;
 	}

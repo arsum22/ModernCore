@@ -281,6 +281,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3
 		D11Surface9 *oldRt = m_curRT;
 		if (s) s->AddRefPrivate();
 		m_curRT = s; m_viewProjDirty = true;
+		m_effectiveDS = ResolveEffectiveDsv();
 		if (!OnSetRenderTargetOffscreen(s)) EmitTargets();
 		if (oldRt && oldRt->Subresource() == 0 && oldRt->OwnerTex() && oldRt->OwnerTex()->HasAutoGenMips() && oldRt->OwnerTex()->FullSrv()) { RecordGenerateMips(oldRt->OwnerTex(), oldRt->OwnerTex()->FullSrv()); oldRt->OwnerTex()->MarkAllMipsUploaded(); }
 		if (oldRt) oldRt->ReleasePrivate();
@@ -316,7 +317,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetDepthStencilSurface(IDirect3DSur
 	if (s) s->AddRefPrivate();
 	if (m_curDS) m_curDS->ReleasePrivate();
 	m_curDS = s;
-	if (m_savedMainCmd && s) { const uint64_t fid = m_frameId.load(std::memory_order_relaxed); if (s->m_mainCmdWriteFrame == fid || (s->OwnerTex() && s->OwnerTex()->m_mainCmdWriteFrame == fid)) { AbortOffscreenIsoToMain(); return D3D_OK; } }
+	m_effectiveDS = ResolveEffectiveDsv();
+	if (m_savedMainCmd && MainDepthHazard(CurrentFrameId())) {
+		AbortOffscreenIsoToMain();
+		return D3D_OK;
+	}
 	EmitTargets();
 	return D3D_OK;
 }

@@ -461,6 +461,7 @@ private:
 	void RestoreDisplayModeIfNeeded();
 	void EmitTargets();
 	D11Surface9 *ResolveEffectiveDsv();
+	bool MainDepthHazard(uint64_t fid) const;
 	D11Surface9 *GetOrCreateScratchDsv(UINT w, UINT h, UINT sampleCount = 1u);
 	void ClearScratchDsvPool();
 	void FlushRetainedIfPending();
@@ -520,6 +521,8 @@ private:
 	D11Surface9              *m_mainDepth = nullptr;
 	D11Surface9              *m_curRT     = nullptr;
 	D11Surface9              *m_curDS     = nullptr;
+	// [SimThread] Borrowed from m_curDS or the scratch pool for the current target pair.
+	D11Surface9              *m_effectiveDS = nullptr;
 
 	// Shadowed D3D9 state [SimThread under m_apiLock]
 	uint32_t                  m_rs[256]      = {};
