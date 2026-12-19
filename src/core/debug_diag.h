@@ -46,7 +46,8 @@ void UiSetDebugHud(bool on);
 // Zero cost when idle (single relaxed atomic check).
 void RequestFrameDump();
 uint32_t RequestReportFrameDump(uint32_t replaceTicket = 0);
-bool TakeReportFrameDump(uint32_t ticket, char *path, size_t capacity);
+inline constexpr size_t kReportDumpBytes = 64u * 1024u;
+size_t TakeReportFrameDump(uint32_t ticket, char *tail, size_t capacity);
 bool IsSimDumpActive();
 bool IsRenderDumpActive();
 

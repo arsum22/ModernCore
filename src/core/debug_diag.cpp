@@ -28,25 +28,50 @@ char    g_dumpPath[MAX_PATH] = {};
 
 uint32_t g_nextDumpTicket = 0;
 uint32_t g_reportDumpTicket = 0;
-bool g_discardDump = false;
+// [SimThread/RenderThread under g_dumpLock] Reports consume only the last 64 KiB.
+struct ReportTail {
+	char data[kReportDumpBytes]{};
+	size_t cursor = 0, size = 0;
+	bool recording = false;
+
+	void Append(const char *src, size_t n)
+	{
+		// DebugDumpLine bounds a single write to 1024 bytes.
+		const size_t first = n < sizeof(data) - cursor ? n : sizeof(data) - cursor;
+		memcpy(data + cursor, src, first);
+		if (n > first) memcpy(data, src + first, n - first);
+		cursor = (cursor + n) % sizeof(data);
+		size = size + n < sizeof(data) ? size + n : sizeof(data);
+	}
+
+	size_t Copy(char *dst, size_t capacity) const
+	{
+		if (!dst || size > capacity || !size) return 0;
+		const size_t start = (cursor + sizeof(data) - size) % sizeof(data);
+		const size_t first = size < sizeof(data) - start ? size : sizeof(data) - start;
+		memcpy(dst, data + start, first);
+		if (size > first) memcpy(dst + first, data, size - first);
+		return size;
+	}
+} g_reportTail;
 
 uint32_t ArmFrameDump(bool owned, uint32_t replaceTicket)
 {
 	AcquireSRWLockExclusive(&g_dumpLock);
-	const bool active = g_dumpRequested.load(std::memory_order_relaxed) || g_dumpFile;
+	const bool active = g_dumpRequested.load(std::memory_order_relaxed) || g_dumpFile || g_reportTail.recording;
 	const bool occupied = g_reportDumpTicket && g_reportDumpTicket != replaceTicket;
 	if (active || occupied) {
 		ReleaseSRWLockExclusive(&g_dumpLock);
 		return 0;
 	}
-	if (g_dumpPath[0]) {
+	if (!owned && g_dumpPath[0]) {
 		DeleteFileA(g_dumpPath);
 		g_dumpPath[0] = 0;
 	}
 	if (owned && ++g_nextDumpTicket == 0) ++g_nextDumpTicket;
 	const uint32_t ticket = owned ? g_nextDumpTicket : 0;
 	g_reportDumpTicket = ticket;
-	g_discardDump = false;
+	g_reportTail.cursor = g_reportTail.size = 0;
 	g_dumpRequested.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&g_dumpLock);
 	return ticket;
@@ -55,7 +80,10 @@ uint32_t ArmFrameDump(bool owned, uint32_t replaceTicket)
 void WriteDumpRaw(const char *line)
 {
 	AcquireSRWLockExclusive(&g_dumpLock);
-	if (g_dumpFile) {
+	if (g_reportTail.recording) {
+		g_reportTail.Append(line, strlen(line));
+		g_reportTail.Append("\n", 1);
+	} else if (g_dumpFile) {
 		fputs(line, g_dumpFile);
 		fputc('\n', g_dumpFile);
 	}
@@ -89,22 +117,19 @@ uint32_t RequestReportFrameDump(uint32_t replaceTicket)
 	return ArmFrameDump(true, replaceTicket);
 }
 
-bool TakeReportFrameDump(uint32_t ticket, char *path, size_t capacity)
+size_t TakeReportFrameDump(uint32_t ticket, char *tail, size_t capacity)
 {
-	if (!ticket || !path || capacity < MAX_PATH) return false;
+	if (!ticket) return 0;
 	AcquireSRWLockExclusive(&g_dumpLock);
-	bool ready = false;
+	size_t bytes = 0;
 	if (g_reportDumpTicket == ticket) {
-		if (g_dumpFile) g_discardDump = true;
-		else if (g_dumpPath[0]) {
-			strcpy_s(path, capacity, g_dumpPath);
-			g_dumpPath[0] = 0;
-			ready = true;
-		} else g_dumpRequested.store(false, std::memory_order_release);
+		if (!g_reportTail.recording)
+			bytes = g_reportTail.Copy(tail, capacity);
+		g_dumpRequested.store(false, std::memory_order_release);
 		g_reportDumpTicket = 0;
 	}
 	ReleaseSRWLockExclusive(&g_dumpLock);
-	return ready;
+	return bytes;
 }
 
 bool IsSimDumpActive()
@@ -126,15 +151,18 @@ void DebugDumpOnSimFrameStart(uint64_t frameId, uint32_t cmdSeq, bool menuActive
 		ReleaseSRWLockExclusive(&g_dumpLock);
 		return;
 	}
-	char dir[MAX_PATH]{};
-	const DWORD length = GetTempPathA(MAX_PATH, dir);
-	if (length && length < MAX_PATH && GetTempFileNameA(dir, "mcd", 0, g_dumpPath)) {
-		if (fopen_s(&g_dumpFile, g_dumpPath, "wb") != 0) {
-			DeleteFileA(g_dumpPath);
-			g_dumpPath[0] = 0;
+	g_reportTail.recording = g_reportDumpTicket != 0;
+	if (!g_reportTail.recording) {
+		char dir[MAX_PATH]{};
+		const DWORD length = GetTempPathA(MAX_PATH, dir);
+		if (length && length < MAX_PATH && GetTempFileNameA(dir, "mcd", 0, g_dumpPath)) {
+			if (fopen_s(&g_dumpFile, g_dumpPath, "wb") != 0) {
+				DeleteFileA(g_dumpPath);
+				g_dumpPath[0] = 0;
+			}
 		}
 	}
-	const bool opened = g_dumpFile != nullptr;
+	const bool opened = g_reportTail.recording || g_dumpFile != nullptr;
 	ReleaseSRWLockExclusive(&g_dumpLock);
 	if (!opened) {
 		LogWarn("DebugDump: failed to create temporary capture");
@@ -194,14 +222,15 @@ void DebugDumpEndRenderExec()
 		return;
 	char completed[MAX_PATH]{};
 	AcquireSRWLockExclusive(&g_dumpLock);
-	if (g_dumpFile) {
-		fputs("========================================================================\n", g_dumpFile);
+	static constexpr char kEnd[] = "========================================================================\n";
+	if (g_reportTail.recording) {
+		g_reportTail.Append(kEnd, sizeof(kEnd) - 1u);
+		g_reportTail.recording = false;
+	} else if (g_dumpFile) {
+		fputs(kEnd, g_dumpFile);
 		fclose(g_dumpFile);
 		g_dumpFile = nullptr;
-		if (g_discardDump) {
-			DeleteFileA(g_dumpPath);
-			g_dumpPath[0] = 0;
-		} else strcpy_s(completed, g_dumpPath);
+		strcpy_s(completed, g_dumpPath);
 	}
 	g_dumpTargetSeq.store(0u, std::memory_order_release);
 	ReleaseSRWLockExclusive(&g_dumpLock);

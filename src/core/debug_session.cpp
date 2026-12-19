@@ -634,26 +634,17 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	DebugSessionCamAppendReport(out);
 	DebugDeepAppendReport(out);
 
-	char dumpPath[MAX_PATH]{}, tmpDir[MAX_PATH]{};
-	const bool owned = TakeReportFrameDump(snap.dumpTicket, dumpPath, sizeof(dumpPath));
-	HANDLE hfIn = owned ? CreateFileA(dumpPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-	                                FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
-	if (hfIn != INVALID_HANDLE_VALUE) {
-		LARGE_INTEGER sz{};
-		if (GetFileSizeEx(hfIn, &sz) && sz.QuadPart > 0) {
-			const DWORD want = static_cast<DWORD>((std::min)(static_cast<LONGLONG>(65536), sz.QuadPart));
-			if (sz.QuadPart > want) { LARGE_INTEGER pos{}; pos.QuadPart = sz.QuadPart - want; SetFilePointerEx(hfIn, pos, nullptr, FILE_BEGIN); }
-			std::string tail(want, '\0');
-			DWORD rd = 0;
-			if (ReadFile(hfIn, &tail[0], want, &rd, nullptr) && rd > 0) {
-				tail.resize(rd);
-				out += "[8. EMBEDDED 1-FRAME DUMP]\n"; out += tail; out += "\n";
-			}
+	if (snap.dumpTicket) {
+		std::string tail(kReportDumpBytes, '\0');
+		const size_t bytes = TakeReportFrameDump(snap.dumpTicket, tail.data(), tail.size());
+		if (bytes) {
+			out += "[8. EMBEDDED 1-FRAME DUMP]\n";
+			out.append(tail.data(), bytes);
+			out += "\n";
 		}
-		CloseHandle(hfIn);
 	}
-	if (owned) DeleteFileA(dumpPath);
 
+	char tmpDir[MAX_PATH]{};
 	char autoTmp[MAX_PATH]{};
 	const char *outPath = LogPath();
 	if (snap.silent) {
@@ -707,8 +698,7 @@ void FinalizeAndUploadSession()
 		const uint32_t ticket = active ? g_sess.dumpTicket : 0;
 		ReleaseSRWLockExclusive(&g_lock);
 		if (active) {
-			char path[MAX_PATH]{};
-			if (TakeReportFrameDump(ticket, path, sizeof(path))) DeleteFileA(path);
+			TakeReportFrameDump(ticket, nullptr, 0);
 			LogWarn("DebugSession: out of memory saving the capture");
 		}
 		delete fa;

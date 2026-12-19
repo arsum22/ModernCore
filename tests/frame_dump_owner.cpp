@@ -135,6 +135,10 @@ int main()
 	DebugSessionStart(3, "manual", false);
 	RecordIntervals();
 	Capture(9, "OWNED_CAPTURE");
+	WIN32_FIND_DATAA found{};
+	const HANDLE dump = FindFirstFileA((base + "mcd*.tmp").c_str(), &found);
+	Check(dump == INVALID_HANDLE_VALUE, "manual debug wrote a frame file on the game/render thread");
+	if (dump != INVALID_HANDLE_VALUE) FindClose(dump);
 	RequestFrameDump();
 	DebugDumpOnSimFrameStart(10, 10, false, true, false, 640, 480);
 	DebugDumpLine("UNRELATED_CAPTURE");
@@ -186,6 +190,31 @@ int main()
 	Capture(11, "NEXT_SESSION_CAPTURE");
 	if (!EndSession()) return 3;
 	Check(attached.find("NEXT_SESSION_CAPTURE") != std::string::npos, "abandoned ticket blocked the next session");
+
+	DeleteFileA(g_logPath);
+	DebugSessionStart(3, "wrap", false);
+	DebugDumpOnSimFrameStart(12, 12, false, true, false, 640, 480);
+	DebugDumpLine("EVICT_OLD_BYTES");
+	const std::string row(790, 's');
+	std::string expected;
+	for (unsigned i = 0; i < 193; ++i) {
+		DebugDumpLine("%u%s", i, row.c_str());
+		expected += std::to_string(i) + row + "\n";
+	}
+	DebugDumpOnSimFrameEnd(12);
+	Check(DebugDumpBeginRenderExec(12, false), "render after wrap");
+	DebugDumpLine("LAST_RENDER_BYTES");
+	DebugDumpEndRenderExec();
+	if (!EndSession()) return 3;
+	const std::string header = "[8. EMBEDDED 1-FRAME DUMP]\n";
+	const auto marker = attached.find(header);
+	Check(marker != attached.npos && attached.find("EVICT_OLD_BYTES") == attached.npos, "capture tail must replace prefix");
+	Check(attached.find(expected.substr(expected.size() - 64000)) != attached.npos &&
+	      attached.find("LAST_RENDER_BYTES") != attached.npos, "wrapped frame lost or reordered bytes");
+	if (marker != attached.npos) {
+		const auto tail = attached.substr(marker + header.size());
+		Check(tail.size() >= 65536 && tail.substr(65536 - 73, 73) == std::string(72, '=') + "\n", "exact 64 KiB tail");
+	}
 
 	CloseHandle(finished);
 	DeleteFileA(stale.c_str());
