@@ -461,10 +461,10 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::GetDesc(D3DINDEXBUFFER_DESC *pDesc)
 // D11VertexDecl9, D11VertexShader9, D11PixelShader9, D11Query9
 // -----------------------------------------------------------------------------
 
-D11VertexDecl9::D11VertexDecl9(ProxyD3D11Device9 *dev, const D3DVERTEXELEMENT9 *elems, DWORD fvf, bool addRefDev)
-	: m_dev(dev), m_fvf(fvf), m_ownsDevRef(addRefDev)
+D11VertexDecl9::D11VertexDecl9(ProxyD3D11Device9 *dev, const D3DVERTEXELEMENT9 *elems, DWORD fvf)
+	: m_dev(dev), m_fvf(fvf)
 {
-	if (m_dev && m_ownsDevRef) m_dev->AddRef();
+	if (m_dev) m_dev->AddRef();
 	uint64_t h = 14695981039346656037ull;
 	if (elems) {
 		for (int i = 0; i < 64; ++i) {
@@ -534,11 +534,6 @@ D11VertexDecl9::D11VertexDecl9(ProxyD3D11Device9 *dev, const D3DVERTEXELEMENT9 *
 	m_hash = h;
 }
 
-D11VertexDecl9::~D11VertexDecl9()
-{
-	if (m_dev && m_ownsDevRef) m_dev->Release();
-}
-
 HRESULT STDMETHODCALLTYPE D11VertexDecl9::QueryInterface(REFIID riid, void **ppv)
 {
 	if (!ppv) return E_POINTER;
@@ -551,12 +546,20 @@ HRESULT STDMETHODCALLTYPE D11VertexDecl9::QueryInterface(REFIID riid, void **ppv
 	return E_NOINTERFACE;
 }
 
-ULONG STDMETHODCALLTYPE D11VertexDecl9::AddRef() { return m_refs.AddRefPublic(); }
+ULONG STDMETHODCALLTYPE D11VertexDecl9::AddRef()
+{
+	// Private refs belong to the device and its command buffers.
+	if (m_dev) m_dev->AddRef();
+	return m_refs.AddRefPublic();
+}
+
 ULONG STDMETHODCALLTYPE D11VertexDecl9::Release()
 {
-	bool del = false;
-	const ULONG r = m_refs.ReleasePublic(del);
+	auto *device = m_dev;
+	bool del = false, released = false;
+	const ULONG r = m_refs.ReleasePublic(del, &released);
 	if (del) delete this;
+	if (released && device) device->Release();
 	return r;
 }
 void D11VertexDecl9::AddRefPrivate()  { m_refs.AddRefPrivate(); }

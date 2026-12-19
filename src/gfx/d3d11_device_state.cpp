@@ -114,7 +114,7 @@ D11VertexDecl9 *ProxyD3D11Device9::GetOrCreateFvfDecl(DWORD fvf)
 	D3DVERTEXELEMENT9 elems[16]{};
 	BuildFvfDeclElements(fvf, elems);
 	// Cached internally on device: owned via private ref (no circular m_dev AddRef).
-	auto *decl = new D11VertexDecl9(this, elems, fvf, false);
+	auto *decl = new D11VertexDecl9(this, elems, fvf);
 	decl->AddRefPrivate();
 	decl->Release(); // drop constructor's initial public ref so device cache holds private ref only
 	m_fvfDeclCache[fvf] = decl;

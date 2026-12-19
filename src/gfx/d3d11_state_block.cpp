@@ -46,15 +46,22 @@ static constexpr D3DRENDERSTATETYPE kPixelRs[] = {
 
 } // namespace
 
-D11StateBlock9::D11StateBlock9(ProxyD3D11Device9 *dev) : m_dev(dev)
-{
-	if (m_dev) m_dev->AddRef();
-}
+D11StateBlock9::D11StateBlock9(ProxyD3D11Device9 *dev) : m_dev(dev) {}
 
 D11StateBlock9::~D11StateBlock9()
 {
 	ReleaseRefs();
-	if (m_dev) m_dev->Release();
+	if (m_published) m_dev->Release();
+}
+
+D11StateBlock9 *D11StateBlock9::Publish()
+{
+	// The device owns an in-progress recording until the block leaves EndStateBlock.
+	if (m_dev) {
+		m_dev->AddRef();
+		m_published = true;
+	}
+	return this;
 }
 
 void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
@@ -194,7 +201,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateStateBlock(D3DSTATEBLOCKTYPE 
 	auto *sb = new D11StateBlock9(this);
 	sb->InitStandardMask(type);
 	sb->Capture();
-	*pp = sb;
+	*pp = sb->Publish();
 	return D3D_OK;
 }
 
@@ -212,7 +219,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndStateBlock(IDirect3DStateBlock9 
 	if (!m_recordingSb) return D3DERR_INVALIDCALL;
 	D11StateBlock9 *sb = m_recordingSb;
 	m_recordingSb = nullptr;
-	if (pp) *pp = sb;
+	if (pp) *pp = sb->Publish();
 	else sb->Release();
 	return D3D_OK;
 }

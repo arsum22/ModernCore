@@ -107,9 +107,10 @@ struct DualRefCount {
 		InterlockedIncrement(&total);
 		return static_cast<ULONG>(InterlockedIncrement(&pub));
 	}
-	ULONG ReleasePublic(bool &shouldDelete)
+	ULONG ReleasePublic(bool &shouldDelete, bool *released = nullptr)
 	{
 		const LONG nextPub = InterlockedDecrement(&pub);
+		if (released) *released = (nextPub >= 0);
 		if (nextPub < 0) {
 			InterlockedIncrement(&pub);
 			shouldDelete = false;
@@ -612,9 +613,7 @@ private:
 
 class D11VertexDecl9 final : public IDirect3DVertexDeclaration9 {
 public:
-	D11VertexDecl9(ProxyD3D11Device9 *dev, const D3DVERTEXELEMENT9 *elems, DWORD fvf = 0, bool addRefDev = true);
-	~D11VertexDecl9();
-	void DetachDevice() { m_dev = nullptr; m_ownsDevRef = false; }
+	D11VertexDecl9(ProxyD3D11Device9 *dev, const D3DVERTEXELEMENT9 *elems, DWORD fvf = 0);
 
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override;
 	ULONG   STDMETHODCALLTYPE AddRef() override;
@@ -642,7 +641,6 @@ private:
 	bool                          m_hasPosT         = false;
 	bool                          m_usesOnlyStream0 = true;
 	DWORD                         m_fvf        = 0;
-	bool                          m_ownsDevRef = true;
 };
 
 class D11VertexShader9 final : public IDirect3DVertexShader9 {

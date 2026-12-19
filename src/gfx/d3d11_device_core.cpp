@@ -44,7 +44,7 @@ ProxyD3D11Device9::~ProxyD3D11Device9()
 	SyncHeldDeviceRefs();
 	if (m_vdecl) { m_vdecl->ReleasePrivate(); m_vdecl = nullptr; }
 	for (auto &kv : m_fvfDeclCache) {
-		if (kv.second) { kv.second->DetachDevice(); kv.second->ReleasePrivate(); }
+		if (kv.second) kv.second->ReleasePrivate();
 	}
 	m_fvfDeclCache.clear();
 	if (m_vs)    { m_vs->ReleasePrivate();    m_vs    = nullptr; }

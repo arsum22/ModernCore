@@ -93,6 +93,45 @@ int main()
 	delete cmd;
 	device->Release();
 
+	auto *recording = new Device(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	const bool recordingReleased = SUCCEEDED(recording->BeginStateBlock()) && recording->Release() == 0;
+	if (!recordingReleased) recording->EndStateBlock(nullptr);
+
+	auto *bound = new Device(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	cmd = new FrameCmdBuffer;
+	cmd->Reset(1);
+	Record(Fixture{}, bound, cmd);
+	IDirect3DVertexDeclaration9 *decl = nullptr;
+	if (FAILED(bound->CreateVertexDeclaration(positionOnly, &decl)) ||
+	    FAILED(bound->SetVertexDeclaration(decl))) return 1;
+	decl->Release();
+	IDirect3DDevice9 *owner = nullptr;
+	const bool resurrected = SUCCEEDED(bound->GetVertexDeclaration(&decl)) && decl &&
+	                         SUCCEEDED(decl->GetDevice(&owner)) && owner == bound;
+	if (owner) owner->Release();
+	if (decl) decl->Release();
+	cmd->Reset(2);
+	const bool declarationReleased = bound->Release() == 0;
+	if (!declarationReleased) {
+		bound->AddRef();
+		bound->SetVertexDeclaration(nullptr);
+		Record(Fixture{}, bound, nullptr);
+		bound->Release();
+	}
+	delete cmd;
+
+	auto *published = new Device(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	IDirect3DStateBlock9 *exported = nullptr;
+	if (FAILED(published->BeginStateBlock()) || FAILED(published->EndStateBlock(&exported)) || !exported) return 1;
+	const bool exportedKeepsDevice = published->Release() == 1;
+	exported->Release();
+
+	if (!recordingReleased || !resurrected || !declarationReleased || !exportedKeepsDevice) {
+		printf("FAIL device lifetime: recording=%d reacquired=%d declaration=%d exported=%d\n",
+		       recordingReleased, resurrected, declarationReleased, exportedKeepsDevice);
+		return 1;
+	}
+
 	if (!direct || !recordingPreservedCache || !applied || !cleared || !native) {
 		printf("FAIL vertex cache: direct=%d recording=%d apply=%d clear=%d native=%d\n",
 		       direct, recordingPreservedCache, applied, cleared, native);

@@ -38,6 +38,7 @@ class D11StateBlock9 final : public IDirect3DStateBlock9 {
 public:
 	explicit D11StateBlock9(ProxyD3D11Device9 *dev);
 	~D11StateBlock9();
+	D11StateBlock9 *Publish();
 
 	ProxyD3D11Device9::StateSnapshot &Snap() { return m_snap; }
 	void InitStandardMask(D3DSTATEBLOCKTYPE type);
@@ -54,6 +55,7 @@ private:
 
 	volatile LONG                    m_ref = 1;
 	ProxyD3D11Device9               *m_dev;
+	bool                             m_published = false;
 	ProxyD3D11Device9::StateSnapshot m_snap{};
 };
 
