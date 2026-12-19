@@ -74,6 +74,8 @@ void DebugSessionRecordCfReject(uint32_t, const char *) {}
 void DebugSessionRecordClInvalidation(uint32_t, const char *) {}
 void DebugSessionRecordPassthrough(bool, bool, bool, bool, bool) {}
 void DebugSessionRecordVisualDraw(bool, uint32_t, uint32_t, float, float, uint32_t, uint8_t, bool, bool, bool) {}
+bool IsRenderDumpActive() { return false; }
+void DebugSessionRecordW2dEvent(uint8_t, bool, bool, float, float, float, float, uint32_t, uint32_t, uint32_t) {}
 void DebugDeepRecordClSkip(uint8_t) {}
 
 namespace input {
@@ -82,6 +84,8 @@ Camera1000Hz &Camera1000Hz::Instance() { static Camera1000Hz s; return s; }
 
 namespace retained {
 bool HasLocalLivePose() { return false; }
+bool EvalLocalVehLiveDeltaForPoint(uint32_t, const float *, int64_t, float *) { return false; }
+bool EvalLocalPedLiveDeltaForPoint(uint32_t, uint32_t, const float *, int64_t, float *) { return false; }
 } // namespace retained
 
 namespace gfx {
@@ -132,24 +136,6 @@ void HbaoPass::Apply(ID3D11DeviceContext *, ID3D11RenderTargetView *, ID3D11Dept
                      const D3DVIEWPORT9 &, uint32_t, uint32_t, const D3DMATRIX &, float, uint32_t, float, bool, bool *, bool *, bool) {}
 void HbaoPass::UpdateReplayClCbs(ID3D11DeviceContext *, float, bool, uint32_t *) {}
 
-bool World2DReproj::Init(ID3D11Device *) { return false; }
-void World2DReproj::Shutdown() {}
-void World2DReproj::BeginSimFrame(const CmdWorld2DAnchors *, const World2DAnchor *, uint32_t) {}
-void World2DReproj::ClearFrame() {}
-bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *, const uint8_t *, uint32_t, uint32_t, const uint8_t *, uint32_t, DXGI_FORMAT,
-                                   uint32_t, uint32_t, int32_t, uint32_t, uint32_t, uint32_t, bool, const D3DMATRIX &,
-                                   uint32_t, uint32_t, uint32_t, uint32_t, bool, const RECT &, uint32_t &) { return false; }
-bool World2DReproj::TagNonIndexedDraw(ID3D11DeviceContext *, const uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
-                                      bool, const D3DMATRIX &, uint32_t, uint32_t, uint32_t, uint32_t, bool, const RECT &, uint32_t &) { return false; }
-bool World2DReproj::TagVertsOnlyDraw(ID3D11DeviceContext *, const uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t,
-                                     bool, const D3DMATRIX &, uint32_t, uint32_t, uint32_t, uint32_t, bool, const RECT &, uint32_t &) { return false; }
-void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *, const D3DMATRIX &, float, float, uint32_t *, uint32_t) {}
-
-void D3D11Executor::TryTagW2dIndexed(const uint8_t *, uint32_t, uint32_t, const uint8_t *, uint32_t, DXGI_FORMAT, D3DPRIMITIVETYPE, uint32_t, int32_t, uint32_t, uint32_t, uint32_t, uint32_t &outTagBase) { outTagBase = UINT32_MAX; }
-void D3D11Executor::TryTagW2dVertsOnly(const uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t &outTagBase) { outTagBase = UINT32_MAX; }
-void D3D11Executor::TryTagW2dNonIndexed(const uint8_t *, uint32_t, uint32_t, D3DPRIMITIVETYPE, uint32_t, uint32_t, uint32_t &outTagBase) { outTagBase = UINT32_MAX; }
-void D3D11Executor::BindW2dTagVb(uint32_t) {}
-void D3D11Executor::UnbindW2dTagVb() {}
 } // namespace gfx
 } // namespace mc
 
@@ -170,6 +156,10 @@ void D3D11Executor::UnbindW2dTagVb() {}
 #undef kMaxFanTris
 #undef MapTopology
 #include "../src/gfx/d3d11_replay_cl.cpp"
+// Deterministic in-game cursor state on desktops and headless CI.
+#define GetCursorInfo(info) ((info)->flags = 0u, TRUE)
+#include "../src/gfx/world2d_reproj.cpp"
+#undef GetCursorInfo
 
 #include <wrl/client.h>
 
@@ -346,9 +336,9 @@ void EmitGtaRadarMask(mc::gfx::FrameCmdBuffer &buf)
 	}
 }
 
-void EmitFramePrologue(mc::gfx::FrameCmdBuffer &buf, const TargetPair &tp)
+void EmitFramePrologue(mc::gfx::FrameCmdBuffer &buf, const TargetPair &tp, bool reset = true)
 {
-	buf.Emit(mc::gfx::CmdOp::ResetState, uint32_t{ 0u });
+	if (reset) buf.Emit(mc::gfx::CmdOp::ResetState, uint32_t{ 0u });
 	mc::gfx::CmdSetTargets st{};
 	st.rtv = tp.rtv; st.dsv = tp.dsv; st.rtW = kW; st.rtH = kH;
 	buf.Emit(mc::gfx::CmdOp::SetTargets, st);
@@ -402,6 +392,67 @@ void VerifyCirclePixels(const char *tag, const std::vector<Bgra8> &px)
 		      "[%s] Radar outer corner (%u,%u) leaked map pixels (%u,%u,%u) -> SQUARE RADAR!",
 		      tag, kPts[i][0], kPts[i][1], c.r, c.g, c.b);
 	}
+}
+
+void TestMoonReplay(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec, bool reset)
+{
+	using namespace mc::gfx;
+	TargetPair tp{}, tex{};
+	Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+	if (!tp.Create(dev, 1u) || !tex.Create(dev, 1u) ||
+	    FAILED(dev->CreateShaderResourceView(tex.colorTex, nullptr, &srv))) {
+		Check(false, "moon render targets");
+		tp.Release(); tex.Release();
+		return;
+	}
+	FrameCmdBuffer buf;
+	buf.Reset(reset ? 90u : 92u);
+	EmitFramePrologue(buf, tp, reset);
+	EmitRS(buf, D3DRS_CULLMODE, D3DCULL_NONE);
+	EmitRS(buf, D3DRS_ZENABLE, FALSE);
+	EmitRS(buf, D3DRS_ZWRITEENABLE, FALSE);
+	EmitRS(buf, D3DRS_ALPHABLENDENABLE, TRUE);
+	EmitRS(buf, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+	EmitRS(buf, D3DRS_DESTBLEND, D3DBLEND_ONE);
+	buf.moon = {static_cast<uint32_t>(buf.CmdBytes()), kCx, kCy};
+	// Separate channel probes make slip between phase mask, disc and texture visible.
+	EmitDrawQuadUP(buf, 29, 21, 35, 27, 1, 0.001f, 0xFFFF0000u);
+	buf.Emit(CmdOp::SetTexture, CmdSetTexture{ 0u, srv.Get(), tex.colorTex, 0u });
+	EmitDrawQuadUP(buf, 32, 29, 38, 35, 1, 0.001f, 0xFF00FF00u);
+	EmitRS(buf, D3DRS_SRCBLEND, D3DBLEND_DESTALPHA);
+	EmitDrawQuadUP(buf, 29, 37, 35, 43, 1, 0.001f, 0xFF0000FFu);
+	buf.Emit(CmdOp::SetTexture, CmdSetTexture{});
+	EmitDrawQuadUP(buf, 29, 45, 35, 51, 1, 0.001f, 0xFFFFFFFFu);
+	CmdWorld2DAnchors cmd{};
+	cmd.vpW = kW; cmd.vpH = kH;
+	cmd.simView._11 = cmd.simView._22 = cmd.simView._33 = cmd.simView._44 = 1;
+	cmd.simProj._11 = cmd.simProj._22 = cmd.simProj._33 = cmd.simProj._34 = 1;
+	World2DAnchor a{};
+	a.worldPos[2] = 1;
+	a.flags = kW2DKindMoon;
+	cmd.anchorCount = 1;
+	cmd.anchorArenaOff = buf.AllocArena(&a, sizeof(a));
+	buf.Emit(CmdOp::World2DAnchors, cmd);
+	exec.Execute(buf, false, nullptr, tp.rtv);
+	for (int shift : {8, -8, 12, 0}) {
+		auto view = cmd.simView;
+		const float yaw = atanf(shift / kCx);
+		view._11 = view._33 = cosf(yaw);
+		view._31 = sinf(yaw); view._13 = -view._31;
+		view._41 = 17;
+		exec.Execute(buf, true, &view, tp.rtv);
+		std::vector<Bgra8> px;
+		Check(ReadbackBgra(dev, ctx, tp.colorTex, px), "moon readback");
+		if (px.empty()) break;
+		const int x = 32 + shift;
+		Check(px[24 * kW + x].r > 220 && px[32 * kW + x + 3].g > 220 &&
+		      px[40 * kW + x].b > 220, "three moon layers at shift %d", shift);
+		Check(px[48 * kW + 32].r > 220 && (!shift || (px[48 * kW + x].r < 10 &&
+		      px[24 * kW + 32].r < 10)), "moon moves without static HUD at shift %d", shift);
+	}
+	buf.Reset(reset ? 91u : 93u);
+	Check(buf.moon.start == UINT32_MAX, "no moon marker after buffer reuse");
+	tp.Release(); tex.Release();
 }
 
 void Test1_ReplayTurningRadarMask(ID3D11Device *dev, ID3D11DeviceContext *ctx, mc::gfx::D3D11Executor &exec)
@@ -852,6 +903,8 @@ int main()
 		return 1;
 	}
 
+	TestMoonReplay(dev, ctx, exec, true);
+	TestMoonReplay(dev, ctx, exec, false);
 	Test1_ReplayTurningRadarMask(dev, ctx, exec);
 	TestPixelSamplerSlots(dev, ctx, exec);
 	Test2_Msaa4xDrawUpRadarMask(dev, ctx, exec);
@@ -868,6 +921,6 @@ int main()
 		fprintf(stderr, "radar_zmask: %d failure(s)\n", g_fails);
 		return 1;
 	}
-	printf("radar_zmask: PASS (ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias + DepthAfterStretch + ReplayHudBackdrop + ReplayStretchLimit)\n");
+	printf("radar_zmask: PASS (MoonReplay + ReplayTurn45deg + Msaa4xDrawUP + TightDeltaRhwBias + DepthAfterStretch + ReplayHudBackdrop + ReplayStretchLimit)\n");
 	return 0;
 }

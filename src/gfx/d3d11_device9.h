@@ -174,6 +174,12 @@ public:
 	// Internal resource hooks (called by D11* wrappers)
 	uint64_t CurrentFrameId() const { return m_frameId.load(std::memory_order_relaxed); }
 	ReadbackProfile DebugReadbacks(uint64_t id, double msPerTick) const { return m_dbgReads.Sample(id, msPerTick); }
+	void MarkMoonProjection(float x, float y)
+	{
+		if (m_curCmd && IsRenderingToMainTarget())
+			m_curCmd->moon = {static_cast<uint32_t>(m_curCmd->CmdBytes()), x, y};
+	}
+	MoonProjection CurrentMoon() const { return m_curCmd ? m_curCmd->moon : MoonProjection{}; }
 	uint32_t CurrentFrameSeq() const { return m_curCmd ? m_curCmd->FrameSeq() : 0u; }
 	void DeferRelease(IUnknown *obj);
 	void DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes);

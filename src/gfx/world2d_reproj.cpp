@@ -161,6 +161,7 @@ void World2DReproj::Shutdown()
 	if (m_tagVb)   { m_tagVb->Release();   m_tagVb   = nullptr; }
 	if (m_cbDelta) { m_cbDelta->Release(); m_cbDelta = nullptr; }
 	if (m_cbIdent) { m_cbIdent->Release(); m_cbIdent = nullptr; }
+	m_moonLayers = {};
 	m_active       = false;
 	m_hasPrevFrame = false;
 	m_anchorCount  = 0u;
@@ -175,6 +176,7 @@ void World2DReproj::Shutdown()
 
 void World2DReproj::ClearFrame()
 {
+	m_moonLayers = {};
 	m_active      = false;
 	m_anchorCount = 0u;
 	m_tagWritePos = 0u;
@@ -187,6 +189,7 @@ void World2DReproj::ClearFrame()
 
 void World2DReproj::BeginSimFrame(const CmdWorld2DAnchors *cmd, const World2DAnchor *anchors, uint32_t count)
 {
+	m_moonLayers = {};
 	CURSORINFO ci{ sizeof(ci) };
 	if (!cmd || !m_tagVb || !m_cbDelta || !m_cbIdent || cmd->vpW == 0u || cmd->vpH == 0u ||
 	    (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0u)) {
@@ -570,6 +573,16 @@ bool World2DReproj::TryUploadTags(ID3D11DeviceContext *ctx, const uint16_t *tags
 	return true;
 }
 
+void World2DReproj::BindMoonLayers(ID3D11DeviceContext *ctx, const MoonLayers &layers)
+{
+	m_moonLayers = {};
+	if (!layers.Complete() || !HasActiveAnchors() || m_anchors[m_anchorCount].flags != kW2DKindMoon)
+		return;
+	const auto id = static_cast<uint16_t>(m_anchorCount);
+	if (TryUploadTags(ctx, &id, 1u, m_moonTag))
+		m_moonLayers = layers;
+}
+
 bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
                                    const uint8_t *vbData, uint32_t vbBytes, uint32_t stride,
                                    const uint8_t *ibData, uint32_t ibBytes, DXGI_FORMAT ibFmt,
@@ -911,13 +924,15 @@ void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *ctx, const D3DMATRIX &liv
 			}
 		}
 
-		const double scx = wx * simVP[0][0] + wy * simVP[1][0] + wz * simVP[2][0] + simVP[3][0];
-		const double scy = wx * simVP[0][1] + wy * simVP[1][1] + wz * simVP[2][1] + simVP[3][1];
-		const double scw = wx * simVP[0][3] + wy * simVP[1][3] + wz * simVP[2][3] + simVP[3][3];
+		// A celestial direction has no parallax when the camera moves.
+		const double w = a.flags == kW2DKindMoon ? 0.0 : 1.0;
+		const double scx = wx * simVP[0][0] + wy * simVP[1][0] + wz * simVP[2][0] + w * simVP[3][0];
+		const double scy = wx * simVP[0][1] + wy * simVP[1][1] + wz * simVP[2][1] + w * simVP[3][1];
+		const double scw = wx * simVP[0][3] + wy * simVP[1][3] + wz * simVP[2][3] + w * simVP[3][3];
 
-		const double lcx = lwx * liveVP[0][0] + lwy * liveVP[1][0] + lwz * liveVP[2][0] + liveVP[3][0];
-		const double lcy = lwx * liveVP[0][1] + lwy * liveVP[1][1] + lwz * liveVP[2][1] + liveVP[3][1];
-		const double lcw = lwx * liveVP[0][3] + lwy * liveVP[1][3] + lwz * liveVP[2][3] + liveVP[3][3];
+		const double lcx = lwx * liveVP[0][0] + lwy * liveVP[1][0] + lwz * liveVP[2][0] + w * liveVP[3][0];
+		const double lcy = lwx * liveVP[0][1] + lwy * liveVP[1][1] + lwz * liveVP[2][1] + w * liveVP[3][1];
+		const double lcw = lwx * liveVP[0][3] + lwy * liveVP[1][3] + lwz * liveVP[2][3] + w * liveVP[3][3];
 
 		if (lcw <= 0.15) {
 			if (scw > 0.5) deltas[i * 4u + 2u] = -1.0f;
@@ -1019,7 +1034,8 @@ void D3D11Executor::BindW2dTagVb(uint32_t tagBaseIdx)
 		ID3D11Buffer *dcb = m_world2d.DeltaCb();
 		if (dcb && dcb != m_boundW2dCb) { m_ctx->VSSetConstantBuffers(4, 1, &dcb); m_boundW2dCb = dcb; }
 	}
-	const UINT str = 2u, off = tagBaseIdx * 2u;
+	// A zero stride broadcasts the moon ID even for a fan with a nonzero base vertex.
+	const UINT str = m_world2d.IsMoonTag(tagBaseIdx) ? 0u : 2u, off = tagBaseIdx * 2u;
 	m_ctx->IASetVertexBuffers(5, 1, &tb, &str, &off);
 }
 

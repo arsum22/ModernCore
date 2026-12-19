@@ -489,7 +489,7 @@ bool D3D11Executor::TryPromoteSimDrawPrimGeneral(const FrameCmdBuffer &, uint32_
 		primSrc, srcVerts, stride, c.primType, IsRhwPosAtZero(m_vdecl, m_fvf), m_curRtW, m_curRtH);
 	if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= drawMask;
 	if (m_upCacheValid) {
-		m_dynPrimCache.push_back({ cmdOff, upBaseV, srcVerts, stride, drawMask, UINT32_MAX,
+		m_dynPrimCache.push_back({ cmdOff, upBaseV, srcVerts, stride, drawMask, m_world2d.MoonTag(cmdOff),
 		                           static_cast<uint16_t>(c.primType), static_cast<uint16_t>(c.primCount) });
 	}
 	++passDrawCnt;

@@ -728,6 +728,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			if (m_recordingReplayCl && m_clAbort) break;
 			if (dumping) DumpDrawState("DrawPrim", c.primType, c.primCount, static_cast<int32_t>(c.startVertex), 0u, liveViewOverride != nullptr);
 			if (m_prepSkipDraw && m_curRtv == activeMainRtv) break;
+			const uint32_t moonTag = isReplay && liveViewOverride ? m_world2d.MoonTag(cmdOff) : UINT32_MAX;
+			if (moonTag != UINT32_MAX) BindW2dTagVb(moonTag);
 			if (c.primType == D3DPT_TRIANGLEFAN && m_fanIb) {
 				++fanExpCnt;
 				const uint32_t tris = (std::min)(c.primCount, kMaxFanTris);
@@ -737,6 +739,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				BindIaDrawState(m_streams, m_streamStr, m_streamOff, 4u, nullptr, DXGI_FORMAT_UNKNOWN, MapTopology(c.primType));
 				m_ctx->Draw(PrimToVertCountHelper(c.primType, c.primCount), c.startVertex);
 			}
+			if (moonTag != UINT32_MAX) UnbindW2dTagVb();
 			break;
 		}
 		case CmdOp::DrawIndexed: {
@@ -843,7 +846,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 					? ComputeRhwTileMask(vsrc, PrimToVertCountHelper(c.primType, c.primCount), c.stride, c.primType, IsRhwPosAtZero(m_vdecl, m_fvf), m_curRtW, m_curRtH)
 					: 0xFFFFFFFFu;
 				if (!isReplay && !keepReplay && m_upCacheValid) {
-					TryTagW2dNonIndexed(vsrc, c.vertBytes, c.stride, c.primType, c.primCount, 0u, tagBase);
+					if (m_world2d.MoonTag(cmdOff) == UINT32_MAX)
+						TryTagW2dNonIndexed(vsrc, c.vertBytes, c.stride, c.primType, c.primCount, 0u, tagBase);
 					m_upCache.push_back({ cmdOff, baseV, 0u, tileMask, tagBase });
 				}
 			}
@@ -852,6 +856,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			if (m_recordingReplayCl && m_clAbort) break;
 			if (dumping) DumpDrawState("DrawUP", c.primType, c.primCount, static_cast<int32_t>(baseV), 0u, liveViewOverride != nullptr);
 			if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
+			// ResetState or an upload ring wrap may have discarded the cached UP span.
+			if (isReplay && tagBase == UINT32_MAX) tagBase = m_world2d.MoonTag(cmdOff);
 			const bool w2d = (liveViewOverride != nullptr && tagBase != UINT32_MAX);
 			UINT str = c.stride, off = w2d ? (baseV * c.stride) : 0u;
 			if (w2d) BindW2dTagVb(tagBase);

@@ -20,6 +20,7 @@ enum World2DAnchorKind : uint32_t {
 	kW2DKindPed        = 2u,
 	kW2DKindVehicle    = 3u,
 	kW2DKindEpipolar   = 4u,
+	kW2DKindMoon       = 5u,
 };
 
 struct World2DAnchor {
@@ -31,6 +32,33 @@ struct World2DAnchor {
 	float    prevScreenPos[2]; // SimFrame N-1 screen pixel (static-HUD guard)
 };
 static_assert(sizeof(World2DAnchor) == 48u, "World2DAnchor must be 48B");
+
+struct MoonProjection {
+	uint32_t start = UINT32_MAX;
+	float x = 0, y = 0;
+};
+
+// CClouds draws the disc, phase mask and texture consecutively. Never match by HUD proximity.
+struct MoonLayers {
+	uint32_t offsets[3]{};
+	uint32_t count = 0;
+
+	bool Complete() const { return count == 3u; }
+	bool Contains(uint32_t off) const
+	{
+		return Complete() && (off == offsets[0] || off == offsets[1] || off == offsets[2]);
+	}
+	void Observe(uint32_t off, bool sprite, bool textured, uint32_t src, uint32_t dst)
+	{
+		if (count >= 3u) return;
+		if (!sprite || textured != (count != 0u) || dst != D3DBLEND_ONE ||
+		    src != static_cast<uint32_t>(count == 2u ? D3DBLEND_DESTALPHA : D3DBLEND_SRCALPHA)) {
+			count = UINT32_MAX;
+			return;
+		}
+		offsets[count++] = off;
+	}
+};
 
 struct CmdWorld2DAnchors {
 	D3DMATRIX simView;
@@ -50,6 +78,12 @@ public:
 	void BeginSimFrame(const CmdWorld2DAnchors *cmd, const World2DAnchor *anchors, uint32_t count);
 	void ClearFrame();
 
+	void BindMoonLayers(ID3D11DeviceContext *ctx, const MoonLayers &layers);
+	bool IsMoonTag(uint32_t base) const { return m_moonLayers.Complete() && base == m_moonTag; }
+	uint32_t MoonTag(uint32_t cmdOff) const
+	{
+		return m_moonLayers.Contains(cmdOff) ? m_moonTag : UINT32_MAX;
+	}
 	bool HasActiveAnchors() const { return m_active && m_anchorCount > 0u; }
 	bool HasFrameTags() const { return m_active && m_tagWritePos > 0u; }
 
@@ -141,6 +175,8 @@ private:
 	float         m_prevCamPos[3]   = {};
 	uint32_t      m_vpW             = 0;
 	uint32_t      m_vpH             = 0;
+	MoonLayers    m_moonLayers{}; // [RenderThread] Valid only for the current sim command buffer.
+	uint32_t      m_moonTag = UINT32_MAX;
 	uint32_t      m_anchorCount     = 0;
 	uint32_t      m_tagWritePos     = 0;
 	uint32_t      m_tagCap          = 131072u;

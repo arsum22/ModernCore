@@ -577,7 +577,8 @@ void D3D11Executor::FlushSimDynPrimBatch(uint32_t &passDrawCnt)
 			m_dynPrimCache[m_lastCoalesceIdx].baseVert  = baseV;
 			m_dynPrimCache[m_lastCoalesceIdx].vertCount = m_simBatchVerts;
 			if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= m_dynPrimCache[m_lastCoalesceIdx].tileMask;
-			if (m_world2d.HasActiveAnchors() && m_simBatchW2dOk) {
+			simTagBase = m_dynPrimCache[m_lastCoalesceIdx].tagBaseIdx;
+			if (simTagBase == UINT32_MAX && m_world2d.HasActiveAnchors() && m_simBatchW2dOk) {
 				m_world2d.TagNonIndexedDraw(m_ctx, m_simBatchCpu.data(), static_cast<uint32_t>(m_simBatchCpu.size()), m_simBatchStride,
 				                            static_cast<uint32_t>(D3DPT_TRIANGLELIST), m_simBatchVerts / 3u, 0u,
 				                            m_simBatchW2dRhw, m_simBatchW2dWvp, m_vp.X, m_vp.Y, m_vp.Width, m_vp.Height,
@@ -657,7 +658,10 @@ bool D3D11Executor::TryPromoteSimDrawPrim(const FrameCmdBuffer &buf, uint32_t cm
 			}
 			// Keep separate multi-glyph textured RHW draws (e.g. Arizona nametags) distinct for World2D tagging while still coalescing untextured bar quads.
 			const bool splitW2dText = m_simBatchW2dOk && m_world2d.HasActiveAnchors() && curKey.tex[0] != nullptr && (c.primCount >= 6u || m_simBatchVerts >= 18u);
-			if (m_simBatchActive && !splitW2dText && curKey == m_simBatchKey && m_simBatchStride == stride && m_simBatchCpu.size() + outBytes <= 2u * 1024u * 1024u) {
+			const uint32_t moonTag = m_world2d.MoonTag(cmdOff);
+			const bool separateMoon = moonTag != UINT32_MAX || (m_simBatchActive && m_lastCoalesceIdx < m_dynPrimCache.size() &&
+			                          m_dynPrimCache[m_lastCoalesceIdx].tagBaseIdx != UINT32_MAX);
+			if (m_simBatchActive && !splitW2dText && !separateMoon && curKey == m_simBatchKey && m_simBatchStride == stride && m_simBatchCpu.size() + outBytes <= 2u * 1024u * 1024u) {
 				const size_t baseOff = m_simBatchCpu.size();
 				appendPrimVerts(primSrc);
 				if (forceOpaqueAlpha) {
@@ -680,7 +684,7 @@ bool D3D11Executor::TryPromoteSimDrawPrim(const FrameCmdBuffer &buf, uint32_t cm
 			const bool scFull = !m_simBatchW2dSc || (m_scissor.left <= 2 && m_scissor.top <= 2 && m_scissor.right >= static_cast<LONG>(m_curRtW) - 2 && m_scissor.bottom >= static_cast<LONG>(m_curRtH) - 2);
 			m_simBatchW2dOk = !m_w2dSuppress && m_simBatchW2dRhw && !(m_vs && m_vs->Compiled().vs) && (!m_execMainRtv || m_curRtv == m_execMainRtv) && (m_radarMode == 0u) && (m_rs[D3DRS_ZENABLE] == 0u) && scFull;
 			m_lastCoalesceIdx = m_dynPrimCache.size();
-			m_dynPrimCache.push_back({ cmdOff, 0u, outVerts, stride, drawMask });
+			m_dynPrimCache.push_back({ cmdOff, 0u, outVerts, stride, drawMask, moonTag });
 			m_canCoalesceDynPrim = true;
 			return true;
 		}

@@ -257,6 +257,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 	D3DVIEWPORT9 scanVp = m_vp; uint32_t scanRtW = m_curRtW, scanRtH = m_curRtH;
 	D11VertexShader9 *scanVs = m_vs; D11PixelShader9 *scanPs = m_ps;
 	uint32_t scanRadarMode = 0u, scanPassMotionId = 0u, msaa2dCand = UINT32_MAX;
+	MoonLayers moonLayers{};
 	const CmdWorld2DAnchors *w2dCmd = nullptr;
 	uint32_t mainW = 0u, mainH = 0u;
 	if (mainColorRes) {
@@ -455,6 +456,26 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			break;
 		const void *pay = hdr + 1;
 		const uint32_t cmdOff = static_cast<uint32_t>(p - cmdStart);
+		if (populateSkipVbs && cmdOff >= buf.moon.start && moonLayers.count < 3u) {
+			auto observe = [&](const auto &draw) {
+				const bool rhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
+				const bool sprite = scanOnMain && rhw && !scanZEnable && !scanZWrite && !scanRadarMode &&
+				                    !(scanVs && scanVs->Compiled().vs) && !(scanPs && scanPs->Compiled().ps) &&
+				                    (draw.primType == D3DPT_TRIANGLEFAN || draw.primType == D3DPT_TRIANGLELIST) &&
+				                    draw.primCount > 0u && draw.primCount <= 2u;
+				moonLayers.Observe(cmdOff, sprite, scanTexRes[0] != nullptr, scanSrcBlend, scanDestBlend);
+			};
+			switch (hdr->op) {
+			case CmdOp::DrawPrim: observe(*static_cast<const CmdDrawPrim *>(pay)); break;
+			case CmdOp::DrawUP: observe(*static_cast<const CmdDrawUP *>(pay)); break;
+			case CmdOp::DrawIndexed: case CmdOp::DrawIndexedUP: case CmdOp::SetTargets:
+			case CmdOp::RetainedBatch: case CmdOp::RetainedSkinnedBatch: case CmdOp::RetainedIm3DBatch:
+			case CmdOp::Clear: case CmdOp::ResetState: case CmdOp::StretchRect:
+				moonLayers.count = UINT32_MAX;
+				break;
+			default: break;
+			}
+		}
 		switch (hdr->op) {
 		case CmdOp::ResetState:
 			flushHudSpan(); lastActiveCmdOff = cmdOff;
@@ -1039,8 +1060,10 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			}
 		}
 	}
-	if (populateSkipVbs)
+	if (populateSkipVbs) {
 		m_world2d.BeginSimFrame(w2dCmd, w2dCmd ? reinterpret_cast<const World2DAnchor *>(buf.ArenaPtr(w2dCmd->anchorArenaOff)) : nullptr, w2dCmd ? w2dCmd->anchorCount : 0u);
+		m_world2d.BindMoonLayers(m_ctx, moonLayers);
+	}
 	return info;
 }
 

@@ -5,6 +5,7 @@
 #include <vector>
 #include <utility>
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "d3d11.lib")
 
 // Inspect the CPU history without creating a swap chain or depending on the desktop cursor.
 #define private public
@@ -17,6 +18,9 @@
 namespace mc::gfx {
 class AnchorRecorder {
 public:
+	MoonProjection moon{};
+	void MarkMoonProjection(float x, float y) { moon = {0u, x, y}; }
+	MoonProjection CurrentMoon() const { return moon; }
 	uint32_t count = 0;
 	World2DAnchor first{};
 	void SubmitWorld2DAnchors(const D3DMATRIX &, const D3DMATRIX &, uint32_t, uint32_t,
@@ -236,5 +240,81 @@ int main()
 		      "crosshair, radar and upper right HUD preserve independent anchors");
 	}
 
+	{
+		using namespace mc::gfx;
+		ID3D11Device *device = nullptr;
+		ID3D11DeviceContext *warpCtx = nullptr;
+		static World2DReproj sky;
+		if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+		                            D3D11_SDK_VERSION, &device, nullptr, &warpCtx)) || !sky.Init(device)) return 1;
+		D3D11_BUFFER_DESC desc{};
+		sky.m_cbDelta->GetDesc(&desc);
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		desc.BindFlags = 0;
+		ID3D11Buffer *read = nullptr;
+		if (FAILED(device->CreateBuffer(&desc, nullptr, &read))) return 1;
+		sky.m_active = true;
+		sky.m_anchorCount = 1;
+		sky.m_simView = identity;
+		sky.m_simProj = identity;
+		sky.m_simProj._34 = 1;
+		sky.m_simProj._44 = 0;
+		collector.Install();
+		mc::g_cfg.simHz = 20;
+		sink.MarkMoonProjection(640, 360);
+		collector.FinalizeAndSubmit(&sink, identity, sky.m_simProj, 1280, 720, 0);
+		check(sink.count == 1 && sink.first.flags == kW2DKindMoon && sink.first.worldPos[2] == 1.0f,
+		      "capture moon even when there are no name tags");
+		sky.m_anchors[1] = sink.first;
+		sink.moon = {};
+		submit();
+		check(sink.count == 0, "no stale moon between frames");
+		collector.Shutdown();
+		MoonLayers layers{};
+		layers.Observe(32, true, false, D3DBLEND_SRCALPHA, D3DBLEND_ONE);
+		layers.Observe(88, true, true, D3DBLEND_SRCALPHA, D3DBLEND_ONE);
+		sky.BindMoonLayers(warpCtx, layers);
+		check(sky.MoonTag(32) == UINT32_MAX, "partial moon is left alone");
+		auto interrupted = layers;
+		interrupted.Observe(120, true, true, D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA);
+		interrupted.Observe(144, true, true, D3DBLEND_DESTALPHA, D3DBLEND_ONE);
+		check(!interrupted.Complete(), "unexpected HUD cannot become a moon layer");
+		layers.Observe(144, true, true, D3DBLEND_DESTALPHA, D3DBLEND_ONE);
+		sky.BindMoonLayers(warpCtx, layers);
+		check(sky.MoonTag(32) != UINT32_MAX && sky.MoonTag(32) == sky.MoonTag(88) &&
+		      sky.MoonTag(88) == sky.MoonTag(144) && sky.MoonTag(152) == UINT32_MAX, "one shared tag, HUD excluded");
+		auto delta = [&](const D3DMATRIX &view, float expected, const char *name) {
+			sky.UploadDeltaCb(warpCtx, view, 1.0f, 0.5f, nullptr, 0u);
+			warpCtx->CopyResource(read, sky.m_cbDelta);
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(warpCtx->Map(read, 0, D3D11_MAP_READ, 0, &mapped))) { check(false, name); return; }
+			const auto *d = static_cast<const float *>(mapped.pData);
+			check(d[0] == 0 && d[1] == 0 && d[2] == 1 && fabsf(d[4] - expected) < 1e-5f &&
+			      d[5] == 0 && d[6] == 1, name);
+			warpCtx->Unmap(read, 0);
+		};
+		auto live = identity;
+		live._41 = 6;
+		delta(live, 0, "camera translation must not drag the moon between ticks");
+		for (int step = 1; step <= 5; ++step) {
+			const float yaw = step * 0.005f;
+			live._11 = live._33 = cosf(yaw);
+			live._31 = sinf(yaw);
+			live._13 = -live._31;
+			delta(live, tanf(yaw), "moon follows each render camera yaw, HUD stays put");
+		}
+		sky.m_anchors[1].worldPos[2] = 100.0f;
+		sky.m_anchors[1].flags = kW2DKindVehicle;
+		live = identity;
+		live._41 = 6;
+		delta(live, 0.06f, "translation remains active for vehicles");
+		sky.ClearFrame();
+		check(sky.MoonTag(32) == UINT32_MAX, "old offsets must not move next frame HUD");
+		read->Release();
+		sky.Shutdown();
+		warpCtx->Release();
+		device->Release();
+	}
 	return failures;
 }

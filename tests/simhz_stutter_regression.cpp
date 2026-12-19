@@ -161,6 +161,7 @@ void HbaoPass::UpdateReplayClCbs(ID3D11DeviceContext *, float, bool, uint32_t *)
 
 bool World2DReproj::Init(ID3D11Device *) { return false; }
 void World2DReproj::Shutdown() {}
+void World2DReproj::BindMoonLayers(ID3D11DeviceContext *, const MoonLayers &) {}
 void World2DReproj::BeginSimFrame(const CmdWorld2DAnchors *, const World2DAnchor *, uint32_t) {}
 void World2DReproj::ClearFrame() {}
 bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *, const uint8_t *, uint32_t, uint32_t, const uint8_t *, uint32_t, DXGI_FORMAT,

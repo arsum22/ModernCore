@@ -144,6 +144,7 @@ constexpr uintptr_t kShadowsStoreForVehicle    = 0x0070BDA0u;
 constexpr uintptr_t kShadowsRenderStored       = 0x0070A960u;
 constexpr uintptr_t kShadowsStoredCount        = 0x00C403DCu; // uint16_t CShadows::ShadowsStoredToBeRendered
 constexpr uintptr_t kShadowsStoredArray        = 0x00C40430u; // CRegisteredShadow[48], stride 0x34
+constexpr uintptr_t kMoonProjectionReturn      = 0x00713AC0u; // CClouds::Render after CSprite::CalcScreenCoors
 constexpr uintptr_t kCoronasArray              = 0x00C3E058u; // CRegisteredCorona[64], stride 0x3C
 constexpr uintptr_t kCoronasCallCalcRawCoors   = 0x006FB009u; // E8 call CSprite::CalcScreenCoors #1 (un-pulled world pos)
 constexpr uintptr_t kCoronasCallCalcCoors      = 0x006FB24Eu; // E8 call CSprite::CalcScreenCoors #2 (after m_fNearClip pull)

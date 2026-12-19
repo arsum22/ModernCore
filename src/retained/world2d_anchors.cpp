@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "world2d_anchors.h"
+#include "leaf_capture.h"
 #include "local_live_pose.h"
+#include "../core/gta_addrs.h"
 #include "motion_tracker.h"
 #include "../core/config.h"
 #include "../core/log.h"
@@ -33,6 +35,8 @@ bool __cdecl hkCalcScreenCoors(const rw::RwV3d *in, rw::RwV3d *out, float *w, fl
 	    isfinite(in->x) && isfinite(in->y) && isfinite(in->z) &&
 	    isfinite(out->x) && isfinite(out->y) && isfinite(out->z) && out->z > 0.01f) {
 		const uintptr_t retAddr = reinterpret_cast<uintptr_t>(_ReturnAddress());
+		if (retAddr == gta::kMoonProjectionReturn && capture::g_dev)
+			capture::g_dev->MarkMoonProjection(out->x, out->y);
 		// Skip vanilla gta_sa.exe internal callers (clouds, coronas, radar, birds, markers):
 		// only external modules (samp.dll, aggmain.asi, arizona.asi, MoonLoader, SAMPFUNCS) draw 2D world-projected UI.
 		const bool isGtaExe = (retAddr >= 0x00401000u && retAddr < 0x00856000u);
@@ -511,6 +515,21 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 
 	m_prevCalcAnchors.swap(m_nextPrevCalcAnchors);
 	m_prevGridIdx = nextPrevIdx;
+
+	const auto moon = dev->CurrentMoon();
+	if (moon.start != UINT32_MAX && m_outAnchors.size() < mc::gfx::kMaxWorld2DAnchors &&
+	    fabsf(simProj._11) > 1e-5f && fabsf(simProj._22) > 1e-5f && simProj._34 == 1.0f &&
+	    simProj._44 == 0.0f && moon.x >= 0 && moon.x <= fVpW && moon.y >= 0 && moon.y <= fVpH) {
+		// Recover the actual ray from the sprite center, including off-axis projection.
+		const float x = (2.0f * moon.x / fVpW - 1.0f - simProj._31) / simProj._11;
+		const float y = (1.0f - 2.0f * moon.y / fVpH - simProj._32) / simProj._22;
+		mc::gfx::World2DAnchor a{};
+		a.flags = mc::gfx::kW2DKindMoon;
+		a.worldPos[0] = x * simView._11 + y * simView._12 + simView._13;
+		a.worldPos[1] = x * simView._21 + y * simView._22 + simView._23;
+		a.worldPos[2] = x * simView._31 + y * simView._32 + simView._33;
+		m_outAnchors.push_back(a);
+	}
 
 	if (!m_outAnchors.empty()) {
 		dev->SubmitWorld2DAnchors(simView, simProj, vpW, vpH,

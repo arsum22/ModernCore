@@ -164,6 +164,7 @@ public:
 	const uint8_t *CmdData() const { return m_cmdData; }
 	size_t         CmdBytes() const { return m_cmdBytes; }
 	size_t         ArenaBytes() const { return m_arenaBytes; }
+	MoonProjection moon{}; // [SimThread -> RenderThread] First command after the projected center.
 	uint32_t       FrameSeq() const { return m_frameSeq; }
 	void           SetMotionDeltas(const GpuMotionDelta *d, uint32_t n) { if (d && n) m_motionDeltas.assign(d, d + n); else m_motionDeltas.clear(); }
 	const std::vector<GpuMotionDelta> &MotionDeltas() const { return m_motionDeltas; }
