@@ -6,6 +6,12 @@ $RepoRoot = Join-Path ([IO.Path]::GetTempPath()) ("ModernCore-pipeline-" + [guid
 $BaselinePath = Join-Path $RepoRoot "build\bench_baseline.json"
 $AnalyzeLog = Join-Path $RepoRoot "build\static_analysis.log"
 $Result = Join-Path $RepoRoot "build\tests\mc_bench_last.txt"
+$AnalysisSources = Join-Path $RepoRoot "build\analysis_sources.rsp"
+$SourceRoot = Join-Path $RepoRoot "src"
+$NestedSourceDir = Join-Path $SourceRoot "feature\nested with spaces"
+$MainUnit = Join-Path $SourceRoot "main.cpp"
+$NestedUnit = Join-Path $NestedSourceDir "extra 100%.cpp"
+$DuplicateUnit = Join-Path $NestedSourceDir "MAIN.cpp"
 $Fixture = @'
 (A) Naive Immediate 2500 draws+Map   : CPU avg=1 GPU=1 max 100 FPS
 (B) ReplayCL ExecuteCommandList(2500): CPU avg=1 GPU=1 max 100 FPS
@@ -22,6 +28,7 @@ function Run-InVs32([string]$Commands) {
     if ($Commands.Contains("mc_bench.exe")) {
         if ($null -ne $script:Sample) { Set-Content -LiteralPath $Result -Value $script:Sample }
     } elseif ($script:WriteAnalysis) {
+        $script:AnalysisCommand = $Commands
         Set-Content -LiteralPath $AnalyzeLog -Value "unit.cpp"
     }
     return $script:ToolExit
@@ -69,14 +76,30 @@ try {
     Assert-Gate "malformed baseline" $false { Gate-Bench $false }
     Set-Content -LiteralPath $BaselinePath -Value '{"immediate_fps": 100}'
     Assert-Gate "incomplete baseline" $false { Gate-Bench $false }
+    Assert-Gate "analysis without sources" $false { Gate-Analyze }
+    $null = New-Item -Path $NestedSourceDir -ItemType Directory -Force
+    Set-Content -LiteralPath $MainUnit -Value "int root;"
+    Set-Content -LiteralPath $NestedUnit -Value "int nested;"
     Assert-Gate "valid analysis" $true { Gate-Analyze }
+    if ($AnalysisCommand -notmatch '@"build\\analysis_sources\.rsp"') { $Failures += "analysis did not use the compiler response file" }
+    if (-not (Test-Path -LiteralPath $AnalysisSources)) {
+        $Failures += "analysis did not record the source list"
+    } else {
+        $sources = @(Get-Content -LiteralPath $AnalysisSources)
+        if ($sources.Count -ne 2 -or '"src\main.cpp"' -notin $sources -or '"src\feature\nested with spaces\extra 100%.cpp"' -notin $sources) {
+            $Failures += "analysis did not enumerate exactly the two translation units"
+        }
+    }
+    Set-Content -LiteralPath $DuplicateUnit -Value "int duplicate;"
+    Assert-Gate "duplicate object names" $false { Gate-Analyze }
+    Remove-Item -LiteralPath $DuplicateUnit
     $ToolExit = 9
     Assert-Gate "failed analysis" $false { Gate-Analyze }
     $ToolExit = 0
     $WriteAnalysis = $false
     Assert-Gate "stale analysis" $false { Gate-Analyze }
 } finally {
-    foreach ($path in @($Result, $AnalyzeLog, $BaselinePath, (Split-Path $Result), (Split-Path $BaselinePath), $RepoRoot)) {
+    foreach ($path in @($Result, $AnalyzeLog, $BaselinePath, $AnalysisSources, $DuplicateUnit, $MainUnit, $NestedUnit, $NestedSourceDir, (Split-Path $NestedSourceDir), $SourceRoot, (Split-Path $Result), (Split-Path $BaselinePath), $RepoRoot)) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }
 }

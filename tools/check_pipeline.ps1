@@ -227,14 +227,18 @@ exit /b %ERRORLEVEL%
 
 function Gate-Analyze {
     Step-Banner "[STATIC ANALYSIS] MSVC /analyze AUDIT ACROSS src/"
+
+    $sources = Join-Path $RepoRoot "build\analysis_sources.rsp"
+    $null = New-Item -ItemType Directory -Path (Split-Path $sources) -Force
+    & (Join-Path $PSScriptRoot "write_msvc_sources.ps1") -RepoRoot $RepoRoot -OutputPath $sources
+
     $bat = @"
 if not exist build\analyze_obj mkdir build\analyze_obj
 if not exist build\precompiled_shaders.h (
     cl /nologo /O2 /MT /EHsc /std:c++20 /utf-8 tools\gen_shaders.cpp /Fo:build\ /Fe:build\gen_shaders.exe d3dcompiler.lib >nul || exit /b 1
     build\gen_shaders.exe build\precompiled_shaders.h || exit /b 1
 )
-cl /nologo /MP /c /O2 /arch:SSE2 /MT /GR- /EHs-c- /W4 /analyze:only /analyze:external- /external:anglebrackets /external:W0 /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX /DMC_HAS_PRECOMPILED_SHADERS /Isrc /Ibuild /Fo"build\analyze_obj\\" ^
-    src\main.cpp src\core\*.cpp src\input\*.cpp src\sim\*.cpp src\gfx\*.cpp src\retained\*.cpp src\ui\*.cpp > "$AnalyzeLog" 2>&1
+cl /nologo /MP /c /O2 /arch:SSE2 /MT /GR- /EHs-c- /W4 /analyze:only /analyze:external- /external:anglebrackets /external:W0 /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX /DMC_HAS_PRECOMPILED_SHADERS /Isrc /Ibuild /Fo"build\analyze_obj\\" @"build\analysis_sources.rsp" > "build\static_analysis.log" 2>&1
 exit /b %ERRORLEVEL%
 "@
     if (Test-Path -LiteralPath $AnalyzeLog) { Remove-Item -LiteralPath $AnalyzeLog -Force }

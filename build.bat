@@ -45,6 +45,8 @@ set "OBJ_DIR=%OUT_DIR%\obj"
 set "OUT_ASI=%OUT_DIR%\ModernCore.asi"
 if not exist "%OBJ_DIR%" mkdir "%OBJ_DIR%"
 
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\write_msvc_sources.ps1 -RepoRoot . -OutputPath "%OUT_DIR%\compile_sources.rsp" || exit /b 1
+
 set "MC_PRECOMP_FLAGS="
 if exist tools\gen_shaders.cpp (
 	cl /nologo /O2 /MT /EHsc /std:c++20 /utf-8 tools\gen_shaders.cpp /Fo:build\ /Fe:build\gen_shaders.exe d3dcompiler.lib >nul || exit /b 1
@@ -52,8 +54,7 @@ if exist tools\gen_shaders.cpp (
 	set "MC_PRECOMP_FLAGS=/DMC_HAS_PRECOMPILED_SHADERS /Ibuild"
 )
 
-cl /nologo /MP /c /O2 /GL /Gw /arch:SSE2 /MT /GR- /EHs-c- /W4 /WX /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX %MC_EXTRA_CFLAGS% %MC_PRECOMP_FLAGS% %MODE_FLAGS% /Isrc /Fo"%OBJ_DIR%\\" ^
-	src\main.cpp src\core\*.cpp src\input\*.cpp src\sim\*.cpp src\gfx\*.cpp src\retained\*.cpp src\ui\*.cpp || exit /b 1
+cl /nologo /MP /c /O2 /GL /Gw /arch:SSE2 /MT /GR- /EHs-c- /W4 /WX /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX %MC_EXTRA_CFLAGS% %MC_PRECOMP_FLAGS% %MODE_FLAGS% /Isrc /Fo"%OBJ_DIR%\\" @"%OUT_DIR%\compile_sources.rsp" || exit /b 1
 
 link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /OUT:"%OUT_ASI%" ^
 	"%OBJ_DIR%\*.obj" ^
