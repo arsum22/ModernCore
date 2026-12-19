@@ -448,6 +448,23 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 		            t.readbacks.beforeCopyMs, t.readbacks.mapMs, t.readbacks.worstMs, scene.total, scene.matching);
 		out += line;
 		appendStack(scene.stack);
+		const auto &surf = t.readbacks.surfaces;
+		if (requested && surf.count) {
+			const char *path = "unknown";
+			switch (surf.peakPath) {
+			case SurfaceReadPath::Front: path = "front"; break;
+			case SurfaceReadPath::Isolated: path = "isolated"; break;
+			case SurfaceReadPath::Submit: path = "submit"; break;
+			case SurfaceReadPath::Direct: path = "direct"; break;
+			default: break;
+			}
+			_snprintf_s(line, sizeof(line), _TRUNCATE,
+			            "[MC_SURFACE frame=%llu count=%u front=%u isolated=%u submit=%u direct=%u "
+			            "peakPath=%s peakSize=%ux%u peakMs=%.3f]\n",
+			            t.frameId, surf.count, surf.front, surf.isolated, surf.submit, surf.direct,
+			            path, surf.peakWidth, surf.peakHeight, t.readbacks.peakSurfaceMs);
+			out += line;
+		}
 		if (scene.total > 1) {
 			const ProfSample *prev = nullptr;
 			for (uint32_t j = 0; j < SceneProfile::kTraceLimit && scene.chronological[j]; ++j) {

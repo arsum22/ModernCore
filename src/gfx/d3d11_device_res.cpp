@@ -1042,11 +1042,15 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	ReadbackTimes stamps{};
 	auto *times = dbgAct && GetCurrentThreadId() == m_simThreadId && QueryPerformanceCounter(&start) ? &stamps : nullptr;
 	bool ok = false;
+	SurfaceReadPath path = SurfaceReadPath::Direct;
 	if (UsePresentedColor(frontBuffer, isMain, curFrameWritten || m_mainColorDirtyThisFrame || m_emittedRetainedThisFrame,
 	                      m_suppressReplayThisFrame)) {
+		path = SurfaceReadPath::Front;
 		ok = m_presenter.ReadbackFrontBufferToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, times);
 	} else if (TryReadbackFromOffscreenIso(surf, w, h, rbPitch, rbDst, ok, times)) {
+		path = SurfaceReadPath::Isolated;
 	} else if (needFlush) {
+		path = SurfaceReadPath::Submit;
 		struct SyncRbCtx {
 			D3D11Presenter  *pres;
 			ID3D11Texture2D *tex;
@@ -1079,7 +1083,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 
 	LARGE_INTEGER finish{};
 	if (times && QueryPerformanceCounter(&finish))
-		m_dbgReads.Record(CurrentFrameId(), start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok);
+		m_dbgReads.Record(CurrentFrameId(), start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h);
 	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
 		                 out.CpuBuf().data(), out.CpuPitch(), w, h);

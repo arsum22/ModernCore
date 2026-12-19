@@ -137,7 +137,17 @@ int main()
 		return text;
 	};
 	tick.sceneEndQpc = tick.presentBeginQpc = 354;
+	FrameReadbacks burst;
+	for (int i = 0; i < 28; ++i)
+		burst.Record(44, 10, 30, {12, 14, 28}, ReadbackKind::Surface, true, SurfaceReadPath::Submit, 512, 512);
+	burst.Record(44, 10, 90, {20, 21, 80}, ReadbackKind::Vertex);
+	tick.readbacks = burst.Sample(44, 0.1);
 	const auto four = report(true);
+	if (four.find("[MC_SURFACE frame=44 count=28 front=0 isolated=0 submit=28 direct=0 "
+	              "peakPath=submit peakSize=512x512 peakMs=2.000]") == four.npos) {
+		puts("FAIL surface burst missing from incident breakdown");
+		return 16;
+	}
 	if (four.find("[MC_SCENE_SAMPLE frame=44 sample=1/4 ") == four.npos ||
 	    four.find("[MC_SCENE_SAMPLE frame=44 sample=4/4 ") == four.npos ||
 	    four.find("procReadOps=1 procReadBytes=4096]") == four.npos ||
@@ -146,9 +156,17 @@ int main()
 		return 13;
 	}
 	tick.sceneEndQpc = tick.presentBeginQpc = 380;
+	burst.Record(45, 5, 10, {}, ReadbackKind::Surface, false, SurfaceReadPath::Isolated, 35, 24);
+	burst.Record(45, 15, 20, {}, ReadbackKind::Surface, true, SurfaceReadPath::Direct, 40, 24);
+	burst.Record(45, 25, 35, {}, ReadbackKind::Surface, true, SurfaceReadPath::Front, 96, 72);
+	const auto next = burst.Sample(45, 0.1);
+	if (next.surfaces.count != 3 || next.surfaces.submit || next.surfaces.isolated != 1 ||
+	    next.surfaces.direct != 1 || next.surfaces.front != 1 || next.surfaces.peakWidth != 96 ||
+	    next.peakSurfaceMs != 1 || next.failed != 1) return 17;
 	const auto many = report(true);
 	if (many.find("sample=12/12 ") == many.npos || many.find("sample=8/12 ") != many.npos ||
 	    many.find("procReadOps=5 procReadBytes=20480]") == many.npos) return 14;
-	if (report(false).find("[MC_SCENE_SAMPLE") != std::string::npos) return 15;
+	const auto silent = report(false);
+	if (silent.find("[MC_SCENE_SAMPLE") != silent.npos || silent.find("[MC_SURFACE") != silent.npos) return 15;
 	puts("debug_sampler: PASS early start, stop, repeated sessions, unavailable thread, silent isolation");
 }
