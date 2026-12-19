@@ -134,7 +134,10 @@ AmazingStartupExtent FitAmazingStartupExtent(AmazingStartupExtent requested, Ama
 		LogWarn("Amazing: startup resize skipped because the camera raster calls could not be verified");
 		return {};
 	}
-	return client;
+	// Amazing can retain the original viewport. Growing either axis leaves an undrawn strip
+	// that the presenter's full-window blit would otherwise scale along with the scene.
+	return {requested.width < client.width ? requested.width : client.width,
+	        requested.height < client.height ? requested.height : client.height};
 }
 
 void PlanAmazingCameraExtent(AmazingStartupExtent requested, AmazingStartupExtent fitted)

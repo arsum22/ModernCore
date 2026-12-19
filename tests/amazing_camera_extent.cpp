@@ -13,6 +13,7 @@ constexpr AmazingStartupExtent kRequested{1920u, 1080u};
 constexpr AmazingStartupExtent kClient{1536u, 864u};
 std::vector<uint8_t> g_image(0x400000u);
 AmazingStartupExtent g_gameExtent{};
+AmazingStartupExtent g_client = kClient;
 AmazingStartupExtent g_seen{};
 uint32_t g_depth, g_flags;
 uintptr_t g_rejectWrite;
@@ -33,7 +34,7 @@ uintptr_t __cdecl NativeRaster(uint32_t w, uint32_t h, uint32_t depth, uint32_t 
 	g_depth = depth;
 	g_flags = flags;
 	SetLastError(12345u);
-	return flags == 2u && (w > kClient.width || h > kClient.height) ? 0u : 0x1234u;
+	return flags == 2u && (w > g_client.width || h > g_client.height) ? 0u : 0x1234u;
 }
 
 RasterCreate ReadRasterCall(uintptr_t rva)
@@ -131,6 +132,22 @@ int main()
 	depth(kRequested.width, kRequested.height, 24u, 1u);
 	Check(g_seen == kRequested && g_gameExtent == AmazingStartupExtent{1280u, 720u},
 	      "Overwrote an unexpected RsGlobal extent");
+
+	auto checkMixedMode = [&](AmazingStartupExtent mode, AmazingStartupExtent window, AmazingStartupExtent expected) {
+		g_client = window;
+		g_gameExtent = mode;
+		const auto target = FitAmazingStartupExtent(mode, window);
+		std::printf("mode=%ux%u window=%ux%u target=%ux%u\n", mode.width, mode.height,
+		            window.width, window.height, target.width, target.height);
+		Check(target == expected, "Target extends outside the original viewport or loses drawable pixels");
+		PlanAmazingCameraExtent(mode, target);
+		Check(color(mode.width, mode.height, 32u, 2u) == 0x1234u && g_seen == expected &&
+		      g_gameExtent == expected, "Color raster or RsGlobal exceeds the drawable intersection");
+		Check(depth(mode.width, mode.height, 24u, 1u) == 0x1234u && g_seen == expected,
+		      "Depth raster differs from the drawable intersection");
+	};
+	checkMixedMode({1152u, 864u}, {1366u, 768u}, {1152u, 768u});
+	checkMixedMode({1920u, 720u}, {1366u, 768u}, {1366u, 720u});
 	UninstallAmazingCameraExtent();
 	Check(ReadRasterCall(kColorCallRva) == &NativeRaster && ReadRasterCall(kDepthCallRva) == &NativeRaster,
 	      "Uninstall did not restore both native calls");
