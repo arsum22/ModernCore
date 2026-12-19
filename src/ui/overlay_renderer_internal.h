@@ -119,7 +119,8 @@ public:
 
 	// Implemented in overlay_drawer_draw.cpp
 	void DrawInfoIcon(const UiRect &r, bool hovered, bool warn, float alpha);
-	void DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout &lo, int32_t row, float slideX, float alpha);
+	void DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout &lo, int32_t row,
+	                         float slideX, float alpha, const char *chatCommandName);
 	void RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t, const DrawerRenderState &st);
 
 	float FontScale() const { return m_fontScale; }

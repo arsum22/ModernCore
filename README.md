@@ -101,6 +101,8 @@ Works like Minecraft or CS2:
 2. Launch the game. It only creates `ModernCore.ini` and `ModernCore.log` in the game folder.
 3. Press **`F12`** in-game to open the settings overlay.
 
+On supported clients, change `/mc` in the **Chat command** field next to the menu hotkey. Enter the name without `/` and press Enter. ModernCore saves it as `ChatCommand` in `ModernCore.ini`.
+
 ### Chat commands
 
 | Command | What it does |

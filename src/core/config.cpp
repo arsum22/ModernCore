@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "config.h"
+#include "samp_detect.h"
 
 #include <atomic>
 #include <ctype.h>
@@ -131,6 +132,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Settings menu hotkey: F12 default (F1-F24, INSERT, HOME, END, DELETE, PAUSE, A-Z, 0-9, 0x7B, or NONE)\r\n"
 			"HudToggleKey=%s\r\n"
 			"\r\n"
+			"; ModernCore chat command name without the leading slash\r\n"
+			"ChatCommand=%s\r\n"
+			"\r\n"
 			"; Visual FPS cap (0 = unlimited, or 10-10000; changeable live via /mc fps or /fpslimit)\r\n"
 			"MaxFps=%u\r\n"
 			"\r\n"
@@ -182,6 +186,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.arizonaCpuOpt ? 1u : 0u,
 			g_cfg.hudEnabled ? 1u : 0u,
 			g_cfg.hudToggleKeyName,
+			g_cfg.chatCommandName,
 			GetMaxFps(),
 			g_cfg.simHz,
 			g_cfg.pedTickHz,
@@ -278,6 +283,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Клавиша меню настроек: по умолчанию F12 (F1-F24, INSERT, HOME, END, DELETE, PAUSE, A-Z, 0-9, 0x7B, либо NONE)\r\n"
 			"HudToggleKey=%s\r\n"
 			"\r\n"
+			"; Имя чат-команды ModernCore без начальной косой черты\r\n"
+			"ChatCommand=%s\r\n"
+			"\r\n"
 			"; Лимит FPS на рендер (0 = без лимита, либо любое число 10-10000; меняется прямо в игре через /mc fps)\r\n"
 			"MaxFps=%u\r\n"
 			"\r\n"
@@ -329,6 +337,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.arizonaCpuOpt ? 1u : 0u,
 			g_cfg.hudEnabled ? 1u : 0u,
 			g_cfg.hudToggleKeyName,
+			g_cfg.chatCommandName,
 			GetMaxFps(),
 			g_cfg.simHz,
 			g_cfg.pedTickHz,
@@ -478,6 +487,9 @@ void LoadConfig()
 		g_cfg.hudToggleVk = ParseKeyNameToVk(keyBuf);
 		FormatVkName(g_cfg.hudToggleVk, g_cfg.hudToggleKeyName, sizeof(g_cfg.hudToggleKeyName));
 	}
+	char chatCommand[sizeof(g_cfg.chatCommandName) + 1u]{};
+	GetPrivateProfileStringA("ModernCore", "ChatCommand", "mc", chatCommand, sizeof(chatCommand), g_iniPath);
+	strcpy_s(g_cfg.chatCommandName, IsValidSampCommandName(chatCommand) ? chatCommand : "mc");
 	auto readRate = [](const char *name, uint32_t minimum, uint32_t maximum, uint32_t fallback,
 	                   uint32_t missing = UINT32_MAX) -> uint32_t {
 		char text[32]{};
@@ -599,7 +611,10 @@ void SaveConfig()
 void ResetConfigDefaults()
 {
 	const bool prevLog = g_cfg.logEnabled, prevTelemetry = g_cfg.telemetry;
+	char currentChatCommand[sizeof(g_cfg.chatCommandName)]{};
+	strcpy_s(currentChatCommand, g_cfg.chatCommandName);
 	g_cfg = Config{};
+	strcpy_s(g_cfg.chatCommandName, currentChatCommand);
 	g_cfg.simHz = DetectDefaultSimHz();
 	g_cfg.logEnabled = prevLog;
 	g_cfg.telemetry = g_cfg.autoHitchReport = prevTelemetry;

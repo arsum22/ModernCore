@@ -43,11 +43,16 @@ int main()
 
 	if (!LoadSettings("Telemetry=0\r\nLogEnabled=0\r\nMaxFps=120\r\n")) return 2;
 	Check(!g_cfg.telemetry && !g_cfg.autoHitchReport, "opt-out ignored at load");
+	Check(strcmp(g_cfg.chatCommandName, "mc") == 0, "default chat command lost");
+	if (!LoadSettings("Telemetry=0\r\nLogEnabled=0\r\nMaxFps=120\r\nChatCommand=modern\r\n")) return 2;
 	ui::hkCmdMc("reset");
 	Check(!g_cfg.telemetry && !g_cfg.autoHitchReport && !g_cfg.logEnabled, "reset re-enabled reporting");
 	LoadConfig();
 	Check(!g_cfg.telemetry && !g_cfg.autoHitchReport && !g_cfg.logEnabled, "reset persisted reporting");
 	Check(GetMaxFps() == Config{}.maxFps, "other settings did not reset");
+	Check(strcmp(g_cfg.chatCommandName, "modern") == 0, "reset changed or failed to persist the active chat command");
+	if (!LoadSettings("ChatCommand=/bad\r\n")) return 2;
+	Check(strcmp(g_cfg.chatCommandName, "mc") == 0, "invalid chat command from INI was accepted");
 	if (!LoadSettings("Telemetry=1\r\nLogEnabled=0\r\n")) return 2;
 	ResetConfigDefaults();
 	LoadConfig();

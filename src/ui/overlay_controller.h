@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "../core/samp_detect.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <windows.h>
@@ -25,6 +27,8 @@ void UiSetDebugHud(bool on);
 
 // Internal hooks between overlay_controller.cpp and overlay_commands.cpp.
 bool TryRegisterMcCommand();
+bool IsMcCommandRegistered();
+SampCommandEditResult ApplyMcCommandName(const char *name);
 void ToggleOverlayMenu();
 
 } // namespace mc::ui

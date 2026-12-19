@@ -99,6 +99,47 @@ RegCmdSlot g_regCmds[8]{};
 int        g_regCmdCount = 0;
 void      *g_regInputObj = nullptr;
 
+using CommandHandler = void (__cdecl *)(const char *);
+using AddCommandFn = void (__thiscall *)(void *, const char *, CommandHandler);
+constexpr int kNativeCommandCapacity = 144;
+
+struct NativeCommandTable {
+	uint32_t inputHeader[3];
+	CommandHandler handlers[kNativeCommandCapacity];
+	char names[kNativeCommandCapacity][33];
+	int32_t count;
+};
+static_assert(offsetof(NativeCommandTable, names) == 0x24Cu);
+static_assert(offsetof(NativeCommandTable, count) == 0x14DCu);
+
+bool HasNativeCommandTable(uintptr_t address)
+{
+	// SA-MP, Radmir and Amazing share this AddCommand routine and its table layout.
+	constexpr uint8_t expected[] = {
+		0x57, 0x8B, 0xB9, 0xDC, 0x14, 0x00, 0x00, 0x81, 0xFF, 0x90, 0x00, 0x00,
+		0x00, 0x7D, 0x49, 0x8B, 0x54, 0x24, 0x08, 0x56, 0x8B, 0xC2, 0x8D, 0x70,
+		0x01, 0x53, 0x8D, 0x9B, 0x00, 0x00, 0x00, 0x00, 0x8A, 0x18, 0x40, 0x84,
+		0xDB, 0x75, 0xF9, 0x2B, 0xC6, 0x83, 0xF8, 0x20, 0x5B, 0x73, 0x28, 0x8B,
+		0x44, 0x24, 0x10, 0x89, 0x44, 0xB9, 0x0C, 0x8B, 0x81, 0xDC, 0x14, 0x00,
+		0x00, 0x6B, 0xC0, 0x21, 0x8D, 0xB4, 0x08, 0x4C, 0x02, 0x00, 0x00, 0x8A,
+		0x02, 0x42, 0x88, 0x06, 0x46, 0x84, 0xC0, 0x75, 0xF6, 0xFF, 0x81, 0xDC,
+		0x14, 0x00, 0x00, 0x5E, 0x5F, 0xC2, 0x08, 0x00,
+	};
+	uint8_t actual[sizeof(expected)]{};
+	return SafeReadBytes(reinterpret_cast<const void *>(address), actual, sizeof(actual)) &&
+	       memcmp(actual, expected, sizeof(actual)) == 0;
+}
+
+bool InvokeAddCommand(uintptr_t address, void *input, const char *name, CommandHandler handler)
+{
+	__try {
+		reinterpret_cast<AddCommandFn>(address)(input, name, handler);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
 const uint8_t *FindMem(const uint8_t *hay, size_t hayLen, const void *needle, size_t nLen)
 {
 	if (!hay || !needle || nLen == 0 || hayLen < nLen) return nullptr;
@@ -460,6 +501,7 @@ void RunScanSeh(HMODULE mod, SampInfo &info)
 		info.moduleHandle = mod;
 		info.detected     = true;
 		ScanCommandsAndChat(pe, info);
+		info.hasNativeCommandTable = info.fnInputAddCmd && HasNativeCommandTable(info.fnInputAddCmd);
 		ScanLabelHooks(pe, info);
 		ScanNameTagHooks(pe, info);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -518,13 +560,8 @@ bool RegisterSampCommand(const char *name, void(__cdecl *handler)(const char *))
 		}
 	}
 
-	using AddCmdFn = void(__thiscall *)(void *, const char *, void(__cdecl *)(const char *));
-	auto fn = reinterpret_cast<AddCmdFn>(si.fnInputAddCmd);
-	__try {
-		fn(inputObj, name, handler);
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	if (!InvokeAddCommand(si.fnInputAddCmd, inputObj, name, handler))
 		return false;
-	}
 
 	if (slotIdx < 0 && g_regCmdCount < 8) {
 		slotIdx = g_regCmdCount++;
@@ -537,6 +574,48 @@ bool RegisterSampCommand(const char *name, void(__cdecl *handler)(const char *))
 	LogInfo("SampDetect: registered /%s command (input=0x%08X)", name,
 	        static_cast<unsigned>(reinterpret_cast<uintptr_t>(inputObj)));
 	return true;
+}
+
+SampCommandEditResult SetSampCommandName(const char *name, CommandHandler handler)
+{
+	using Result = SampCommandEditResult;
+	if (!IsValidSampCommandName(name) || !handler) return Result::InvalidName;
+	const SampInfo &si = ScanSampModule();
+	if (!si.detected || !si.pInputPtr) return Result::WaitingForInput;
+	if (!si.hasNativeCommandTable) return Result::Unsupported;
+
+	void *input = nullptr;
+	if (!SafeReadBytes(si.pInputPtr, &input, sizeof(input)) || !input) return Result::WaitingForInput;
+	NativeCommandTable table{};
+	if (!SafeReadBytes(input, &table, sizeof(table)) || table.count < 0 || table.count > kNativeCommandCapacity)
+		return Result::Unsupported;
+	int own = -1;
+	for (int i = 0; i < table.count; ++i) {
+		if (!memchr(table.names[i], 0, sizeof(table.names[i]))) return Result::Unsupported;
+		if (table.handlers[i] == handler) {
+			if (own >= 0) return Result::Unsupported;
+			own = i;
+		} else if (_stricmp(table.names[i], name) == 0) {
+			return Result::NameInUse;
+		}
+	}
+
+	if (own >= 0) {
+		if (strcmp(table.names[own], name) == 0) return Result::Applied;
+		char replacement[sizeof(table.names[own])]{};
+		strcpy_s(replacement, name);
+		const uintptr_t entry = reinterpret_cast<uintptr_t>(input) +
+		                        offsetof(NativeCommandTable, names) + own * sizeof(replacement);
+		return PatchBytes(entry, table.names[own], replacement, sizeof(replacement)) ? Result::Applied : Result::Unsupported;
+	}
+	if (table.count == kNativeCommandCapacity) return Result::TableFull;
+	const int added = table.count;
+	if (!InvokeAddCommand(si.fnInputAddCmd, input, name, handler) ||
+	    !SafeReadBytes(input, &table, sizeof(table)) ||
+	    table.count != added + 1 || table.handlers[added] != handler ||
+	    strncmp(table.names[added], name, sizeof(table.names[added])) != 0)
+		return Result::Unsupported;
+	return Result::Applied;
 }
 
 void EnsureSampCommandsRegistered()

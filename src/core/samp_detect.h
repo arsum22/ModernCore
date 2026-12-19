@@ -14,6 +14,7 @@ struct SampInfo {
 	void    **pInputPtr         = nullptr;
 	uintptr_t fnInputAddCmd     = 0;
 	uintptr_t fnCmdFpsLimit     = 0;
+	bool      hasNativeCommandTable = false;
 
 	// CChat::AddInfoMessage
 	void    **pChatPtr          = nullptr;
@@ -50,6 +51,23 @@ const SampInfo &ScanSampModule();
 // Registers a chat command via CInput::AddCommand once *pInputPtr is initialized.
 // Returns true on success (or if already registered).
 bool RegisterSampCommand(const char *name, void(__cdecl *handler)(const char *));
+
+enum class SampCommandEditResult : uint8_t {
+	Applied, WaitingForInput, NameInUse, TableFull, Unsupported, InvalidName,
+};
+
+inline bool IsValidSampCommandName(const char *name)
+{
+	if (!name || !name[0]) return false;
+	for (size_t i = 0; i < 32u; ++i) {
+		const auto ch = static_cast<unsigned char>(name[i]);
+		if (!ch) return true;
+		if (ch <= ' ' || ch > '~' || ch == '/' || ch == '"' || ch == '\'') return false;
+	}
+	return false;
+}
+// The game thread owns the native table. Only an entry with this handler can be renamed.
+SampCommandEditResult SetSampCommandName(const char *name, void(__cdecl *handler)(const char *));
 
 // Re-registers all ModernCore commands if samp.dll or *pInputPtr was recreated (e.g. Radmir/reconnect).
 void EnsureSampCommandsRegistered();

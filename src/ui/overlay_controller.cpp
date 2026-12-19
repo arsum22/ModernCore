@@ -64,6 +64,7 @@ void PublishState()
 {
 	g_st.hudVisible = UiIsHudVisible();
 	g_st.debugHud   = g_debugHud.load(std::memory_order_relaxed);
+	strcpy_s(g_st.chatCommandName, g_cfg.chatCommandName);
 	PublishDrawerRenderState(g_st);
 }
 
@@ -336,7 +337,10 @@ void CommitActiveEdit(bool saveNow)
 	const int32_t row = g_st.editRow;
 	g_st.editRow = -1;
 	g_st.editSelectAll = false;
-	if (g_st.editLen > 0) {
+	if (row == static_cast<int32_t>(SettingId::ChatCommand)) {
+		g_st.chatCommandResult = ApplyMcCommandName(g_st.editBuf);
+		if (g_st.chatCommandResult == SampCommandEditResult::Applied && saveNow) SaveConfig();
+	} else if (g_st.editLen > 0) {
 		CommitSettingNumericText(row, g_st.editBuf, saveNow);
 	}
 	g_st.editBuf[0] = '\0';
@@ -353,10 +357,17 @@ void CancelActiveEdit()
 
 void BeginEditRow(int32_t row)
 {
-	if (row < 0 || row >= kSettingCount || GetSettingDesc(row).kind != ControlKind::SliderInt)
+	if (row < 0 || row >= kSettingCount) return;
+	const auto kind = GetSettingDesc(row).kind;
+	if (kind == ControlKind::CommandName) {
+		strcpy_s(g_st.editBuf, g_cfg.chatCommandName);
+		g_st.chatCommandResult = SampCommandEditResult::Applied;
+	} else if (kind == ControlKind::SliderInt) {
+		FormatSettingNumericEditSeed(row, g_st.editBuf, sizeof(g_st.editBuf));
+	} else {
 		return;
+	}
 	g_st.editRow = row;
-	FormatSettingNumericEditSeed(row, g_st.editBuf, sizeof(g_st.editBuf));
 	g_st.editLen = static_cast<int32_t>(strlen(g_st.editBuf));
 	g_st.editSelectAll = true;
 	g_st.editCaretTickMs = GetTickCount64();
@@ -442,7 +453,7 @@ void UpdateHoverAt(const DrawerLayout &lo, float mx, float my)
 			g_st.hoverInfoRow = i;
 			return;
 		}
-		if (d.kind == ControlKind::SliderInt && rl.inputRect.Contains(mx, my)) {
+		if ((d.kind == ControlKind::SliderInt || d.kind == ControlKind::CommandName) && rl.inputRect.Contains(mx, my)) {
 			g_st.hoverInputRow = i;
 			return;
 		}
@@ -525,7 +536,7 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		for (int32_t i = 0; i < kSettingCount; ++i) {
 			const SettingDescriptor &d = GetSettingDesc(i);
 			const RowLayout &rl = lo.rows[i];
-			if (d.kind == ControlKind::SliderInt && rl.inputRect.Contains(mx, my)) {
+			if ((d.kind == ControlKind::SliderInt || d.kind == ControlKind::CommandName) && rl.inputRect.Contains(mx, my)) {
 				if (g_st.editRow != i) {
 					CommitActiveEdit(true);
 					BeginEditRow(i);
@@ -622,6 +633,7 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 {
 	const bool open = UiIsMenuOpen();
+	const bool editingCommand = open && g_st.editRow == static_cast<int32_t>(SettingId::ChatCommand);
 	const ULONGLONG now = GetTickCount64();
 
 	if (g_swallowEscUntilMs > now && wp == VK_ESCAPE &&
@@ -648,7 +660,8 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 			}
 			return true;
 		}
-		if (g_cfg.hudToggleVk != 0u && wp == static_cast<WPARAM>(g_cfg.hudToggleVk) && !(lp & (1 << 29))) {
+		if (!editingCommand && g_cfg.hudToggleVk != 0u &&
+		    wp == static_cast<WPARAM>(g_cfg.hudToggleVk) && !(lp & (1 << 29))) {
 			if (!(lp & (1 << 30)) && (now - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!open);
 				g_f12PollWasDown = true;
@@ -699,21 +712,33 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 				PublishState();
 				return true;
 			}
-			char digit = 0;
+			char typed = 0;
 			const bool mods = ((GetKeyState(VK_CONTROL) & 0x8000) != 0) ||
 			                  ((GetKeyState(VK_MENU) & 0x8000) != 0) ||
 			                  ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
-			if (!mods && wp >= '0' && wp <= '9')
-				digit = static_cast<char>(wp);
-			else if (!mods && wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9)
-				digit = static_cast<char>('0' + (wp - VK_NUMPAD0));
-			if (digit != 0) {
+			if (editingCommand) {
+				BYTE keys[256]{};
+				wchar_t text[4]{};
+				// The message hook consumes key-down before TranslateMessage can generate WM_CHAR.
+				if (GetKeyboardState(keys) &&
+				    ToUnicodeEx(static_cast<UINT>(wp), (static_cast<UINT>(lp) >> 16u) & 0xFFu,
+				                keys, text, _countof(text), 4u, GetKeyboardLayout(0)) == 1 &&
+				    text[0] <= L'~') {
+					const char keyText[] = {static_cast<char>(text[0]), '\0'};
+					if (IsValidSampCommandName(keyText)) typed = keyText[0];
+				}
+			} else if (!mods && wp >= '0' && wp <= '9') {
+				typed = static_cast<char>(wp);
+			} else if (!mods && wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) {
+				typed = static_cast<char>('0' + (wp - VK_NUMPAD0));
+			}
+			if (typed != 0) {
 				if (g_st.editSelectAll) {
 					g_st.editLen = 0;
 					g_st.editSelectAll = false;
 				}
-				if (g_st.editLen < 5) {
-					g_st.editBuf[g_st.editLen++] = digit;
+				if (g_st.editLen < (editingCommand ? static_cast<int32_t>(sizeof(g_st.editBuf) - 1u) : 5)) {
+					g_st.editBuf[g_st.editLen++] = typed;
 					g_st.editBuf[g_st.editLen]   = '\0';
 				}
 				PublishState();
@@ -816,8 +841,10 @@ void TickOverlayController()
 			g_cmdRegDone = true;
 	} else {
 		static uint32_t s_cmdCheckTick = 0;
-		if ((++s_cmdCheckTick & 63u) == 0u)
+		if ((++s_cmdCheckTick & 63u) == 0u) {
 			EnsureSampCommandsRegistered();
+			TryRegisterMcCommand();
+		}
 		if (!g_welcomeSent) {
 			if (IsLocalPlayerSpawned()) {
 				const ULONGLONG now = GetTickCount64();
@@ -825,9 +852,12 @@ void TickOverlayController()
 				if (now - g_spawnedAtMs >= 1000u) {
 					g_welcomeSent = true;
 					char wmsg[256]{};
+					char commandHint[38]{};
+					if (IsMcCommandRegistered())
+						_snprintf_s(commandHint, sizeof(commandHint), _TRUNCATE, " | /%s", g_cfg.chatCommandName);
 					_snprintf_s(wmsg, sizeof(wmsg), _TRUNCATE,
-					            "{FF6EC7}<ModernCore 1.3 beta unstable> {FFFFFF}by {FF6EC7}Softik Inquisitor {FFFFFF}loaded! %s | /mc | tg: @softik_inquisitor",
-					            g_cfg.hudToggleKeyName);
+					            "{FF6EC7}<ModernCore 1.3 beta unstable> {FFFFFF}by {FF6EC7}Softik Inquisitor {FFFFFF}loaded! %s%s | tg: @softik_inquisitor",
+					            g_cfg.hudToggleKeyName, commandHint);
 					SendSampChatInfo(wmsg);
 				}
 			} else {
@@ -849,7 +879,8 @@ void TickOverlayController()
 		const bool nowF12 = !altDn && (g_cfg.hudToggleVk != 0u) &&
 		                    ((GetAsyncKeyState(static_cast<int>(g_cfg.hudToggleVk)) & 0x8000) != 0);
 
-		if (nowF12 && !g_f12PollWasDown && fgOk && !g_st.bindingKey) {
+		if (nowF12 && !g_f12PollWasDown && fgOk && !g_st.bindingKey &&
+		    g_st.editRow != static_cast<int32_t>(SettingId::ChatCommand)) {
 			const ULONGLONG now64 = GetTickCount64();
 			if ((now64 - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!UiIsMenuOpen());

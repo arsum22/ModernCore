@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "overlay_controller.h"
+#include "overlay_model.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -14,30 +15,39 @@ namespace mc::ui {
 
 namespace {
 
+bool g_mcCommandRegistered = false;
+
+void SendMcChatInfo(const char *text)
+{
+	char expanded[512]{};
+	FormatMcCommandText(expanded, sizeof(expanded), text, g_cfg.chatCommandName);
+	SendSampChatInfo(expanded);
+}
+
 void SendMcCommandList()
 {
 	char line[256]{};
 	if (g_cfg.language != 0u) {
 		SendSampChatInfo("{FF6EC7}=== ModernCore 1.3 beta unstable Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "{FF6EC7}%s {CCCCCC}- open settings menu | {FF6EC7}/mc hud {CCCCCC}- toggle HUD | {FF6EC7}/mc lang {FFFFFF}[ru|en|zh] {CCCCCC}| {FF6EC7}/mc reset", g_cfg.hudToggleKeyName);
-		SendSampChatInfo(line);
-		SendSampChatInfo("{FF6EC7}/mc fps {FFFFFF}<0|10-10000> {CCCCCC}- FPS limit (0 = unlimited)");
-		SendSampChatInfo("{FF6EC7}/mc tick {FFFFFF}<0|20-1000> {CCCCCC}- Sim tickrate (100 default, 60-100 recommended for PvP)");
-		SendSampChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- Local player & car physics tickrate (100 default, 0 = off; alias: /mc cbug)");
-		SendSampChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=off, 1=med, 2=high)");
-		SendSampChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms RawInput camera + GPU motion interp | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
-		SendSampChatInfo("{FF6EC7}/mc debug {FFFFFF}[sec] [note] {CCCCCC}- deep debug + upload to server (e.g. /mc debug 30)");
+		SendMcChatInfo(line);
+		SendMcChatInfo("{FF6EC7}/mc fps {FFFFFF}<0|10-10000> {CCCCCC}- FPS limit (0 = unlimited)");
+		SendMcChatInfo("{FF6EC7}/mc tick {FFFFFF}<0|20-1000> {CCCCCC}- Sim tickrate (100 default, 60-100 recommended for PvP)");
+		SendMcChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- Local player & car physics tickrate (100 default, 0 = off; alias: /mc cbug)");
+		SendMcChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=off, 1=med, 2=high)");
+		SendMcChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms RawInput camera + GPU motion interp | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
+		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[sec] [note] {CCCCCC}- deep debug + upload to server (e.g. /mc debug 30)");
 		SendSampChatInfo("{FF6EC7}=== ModernCore 1.3 beta unstable Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	} else {
 		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.3 beta unstable {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "{FF6EC7}%s {CCCCCC}- меню настроек | {FF6EC7}/mc hud {CCCCCC}- скрыть/показать HUD | {FF6EC7}/mc lang {FFFFFF}[ru|en|zh] {CCCCCC}| {FF6EC7}/mc reset", g_cfg.hudToggleKeyName);
-		SendSampChatInfo(line);
-		SendSampChatInfo("{FF6EC7}/mc fps {FFFFFF}<0|10-10000> {CCCCCC}- лимит FPS (0 = без лимита)");
-		SendSampChatInfo("{FF6EC7}/mc tick {FFFFFF}<0|20-1000> {CCCCCC}- тики мира (100 дефолт, 60-100 для PvP/каптов)");
-		SendSampChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- тики физики персонажа/авто/стрельбы (100 дефолт, 0 = выкл; алиас: /mc cbug)");
-		SendSampChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=выкл, 1=средний, 2=высокий)");
-		SendSampChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms камера + GPU интерполяция | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
-		SendSampChatInfo("{FF6EC7}/mc debug {FFFFFF}[сек] [описание] {CCCCCC}- полный дебаг + отправка на сервер (напр. /mc debug 30)");
+		SendMcChatInfo(line);
+		SendMcChatInfo("{FF6EC7}/mc fps {FFFFFF}<0|10-10000> {CCCCCC}- лимит FPS (0 = без лимита)");
+		SendMcChatInfo("{FF6EC7}/mc tick {FFFFFF}<0|20-1000> {CCCCCC}- тики мира (100 дефолт, 60-100 для PvP/каптов)");
+		SendMcChatInfo("{FF6EC7}/mc pedtick {FFFFFF}<0|20-1000> {CCCCCC}- тики физики персонажа/авто/стрельбы (100 дефолт, 0 = выкл; алиас: /mc cbug)");
+		SendMcChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=выкл, 1=средний, 2=высокий)");
+		SendMcChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms камера + GPU интерполяция | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
+		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[сек] [описание] {CCCCCC}- полный дебаг + отправка на сервер (напр. /mc debug 30)");
 		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.3 beta unstable {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	}
 }
@@ -59,7 +69,7 @@ void __cdecl hkCmdMc(const char *arg)
 	if (arg) {
 		while (*arg == ' ' || *arg == '\t') ++arg;
 	}
-	LogInfo("SampCmd: /mc '%s'", arg ? arg : "");
+	LogInfo("SampCmd: /%s '%s'", g_cfg.chatCommandName, arg ? arg : "");
 	if (!arg || arg[0] == '\0' || _stricmp(arg, "help") == 0) {
 		SendMcCommandList();
 		return;
@@ -79,7 +89,7 @@ void __cdecl hkCmdMc(const char *arg)
 		char msg[208]{};
 		if (*sub == '\0') {
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Ambient Occlusion: {A8FFB0}%s {CCCCCC}(/mc ao <0 | 1 | 2>)", aoLabel(g_cfg.ambientOcclusion));
-			SendSampChatInfo(msg);
+			SendMcChatInfo(msg);
 			return;
 		}
 		uint32_t nextAo = 99u;
@@ -87,13 +97,13 @@ void __cdecl hkCmdMc(const char *arg)
 		else if (_stricmp(sub, "1") == 0 || _stricmp(sub, "med") == 0 || _stricmp(sub, "medium") == 0) nextAo = 1u;
 		else if (_stricmp(sub, "2") == 0 || _stricmp(sub, "high") == 0 || _stricmp(sub, "hq") == 0)    nextAo = 2u;
 		if (nextAo > 2u) {
-			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc ao <0 (off) | 1 (medium) | 2 (high)>");
+			SendMcChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc ao <0 (off) | 1 (medium) | 2 (high)>");
 			return;
 		}
 		g_cfg.ambientOcclusion = nextAo;
 		SaveConfig();
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Ambient Occlusion: {A8FFB0}%s", aoLabel(g_cfg.ambientOcclusion));
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set AmbientOcclusion=%u via /mc ao", g_cfg.ambientOcclusion);
 		return;
 	}
@@ -101,14 +111,14 @@ void __cdecl hkCmdMc(const char *arg)
 		const char *p = arg + 3;
 		while (*p == ' ' || *p == '\t') ++p;
 		if (!ParseToggle(p, g_cfg.exclusiveFullscreen)) {
-			SendSampChatInfo("-> ModernCore /mc fse [0|1]");
+			SendMcChatInfo("-> ModernCore /mc fse [0|1]");
 			return;
 		}
 		if (g_cfg.exclusiveFullscreen) g_cfg.borderless = false;
 		SaveConfig();
 		char msg[180]{};
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}True Exclusive Fullscreen: {A8FFB0}%s {CCCCCC}(/mc fse)", g_cfg.exclusiveFullscreen ? "ON" : "OFF");
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set ExclusiveFullscreen=%d via /mc fse", g_cfg.exclusiveFullscreen ? 1 : 0);
 		return;
 	}
@@ -116,13 +126,13 @@ void __cdecl hkCmdMc(const char *arg)
 		const char *p = arg + 3;
 		while (*p == ' ' || *p == '\t') ++p;
 		if (!ParseToggle(p, g_cfg.cameraInterp)) {
-			SendSampChatInfo("-> ModernCore /mc cam [0|1]");
+			SendMcChatInfo("-> ModernCore /mc cam [0|1]");
 			return;
 		}
 		SaveConfig();
 		char msg[180]{};
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}0ms Camera + Sub-Tick Motion: {A8FFB0}%s {CCCCCC}(/mc cam)", g_cfg.cameraInterp ? "ON" : "OFF");
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set CameraInterp=%d via /mc cam", g_cfg.cameraInterp ? 1 : 0);
 		return;
 	}
@@ -132,7 +142,7 @@ void __cdecl hkCmdMc(const char *arg)
 		SaveConfig();
 		char msg[160]{};
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Telemetry HUD: {A8FFB0}%s {CCCCCC}(%s)", g_cfg.hudEnabled ? "ON" : "OFF", g_cfg.hudToggleKeyName);
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		return;
 	}
 	if (_stricmp(arg, "reset") == 0) {
@@ -171,19 +181,19 @@ void __cdecl hkCmdMc(const char *arg)
 		if (*sub == '\0') {
 			if (g_cfg.simHz == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Sim tick: {A8FFB0}Uncapped (0) {CCCCCC}(/mc tick <0 | 20-1000>)");
 			else                   _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Sim tick: {A8FFB0}%u Hz {CCCCCC}(/mc tick <0 | 20-1000>)", g_cfg.simHz);
-			SendSampChatInfo(msg);
+			SendMcChatInfo(msg);
 			return;
 		}
 		unsigned long val = 0;
 		if (!ParseRate(sub, 20, 1000, val)) {
-			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc tick <0 (uncapped) | 20-1000>");
+			SendMcChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc tick <0 (uncapped) | 20-1000>");
 			return;
 		}
 		g_cfg.simHz = static_cast<uint32_t>(val);
 		SaveConfig();
 		if (g_cfg.simHz == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Sim tick: {A8FFB0}Uncapped (0)");
 		else _snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.simHz < 60u ? "{FF6EC7}<ModernCore> {FFFFFF}Sim tick: {FFCC66}%u Hz {CCCCCC}(<60 Hz slows enemy anims; 60-100 Hz for PvP)" : "{FF6EC7}<ModernCore> {FFFFFF}Sim tick: {A8FFB0}%u Hz", g_cfg.simHz);
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set SimHz=%u via /mc tick", g_cfg.simHz);
 		return;
 	}
@@ -196,19 +206,19 @@ void __cdecl hkCmdMc(const char *arg)
 		if (*sub == '\0') {
 			if (g_cfg.pedTickHz == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Ped tick: {A8FFB0}OFF (0) {CCCCCC}(/mc pedtick <0 | 20-1000>)");
 			else                       _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Ped tick: {A8FFB0}%u Hz {CCCCCC}(Sim: %u Hz | /mc pedtick <0 | 20-1000>)", g_cfg.pedTickHz, g_cfg.simHz);
-			SendSampChatInfo(msg);
+			SendMcChatInfo(msg);
 			return;
 		}
 		unsigned long val = 0;
 		if (!ParseRate(sub, 20, 1000, val)) {
-			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc pedtick <0 (off) | 20-1000>");
+			SendMcChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc pedtick <0 (off) | 20-1000>");
 			return;
 		}
 		g_cfg.pedTickHz = static_cast<uint32_t>(val);
 		SaveConfig();
 		if (g_cfg.pedTickHz == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Ped tick: {A8FFB0}OFF (0) {CCCCCC}(local player uses world SimHz)");
 		else                       _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Ped tick: {A8FFB0}%u Hz {CCCCCC}(local ped, +C & car physics)", g_cfg.pedTickHz);
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set PedTick=%u via /mc %s (SimHz=%u)", g_cfg.pedTickHz, isPedTickCmd ? "pedtick" : "cbug", g_cfg.simHz);
 		return;
 	}
@@ -220,18 +230,18 @@ void __cdecl hkCmdMc(const char *arg)
 			const uint32_t cur = GetMaxFps();
 			if (cur == 0u) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}FPS limit: {A8FFB0}Unlimited (0) {CCCCCC}(/mc fps <0 | 10-10000>)");
 			else           _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}FPS limit: {A8FFB0}%u {CCCCCC}(/mc fps <0 | 10-10000>)", cur);
-			SendSampChatInfo(msg);
+			SendMcChatInfo(msg);
 			return;
 		}
 		unsigned long val = 0;
 		if (!ParseRate(sub, 10, 10000, val)) {
-			SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc fps <0 (unlimited) | 10-10000>");
+			SendMcChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Usage: {CCCCCC}/mc fps <0 (unlimited) | 10-10000>");
 			return;
 		}
 		SetMaxFps(static_cast<uint32_t>(val), true);
 		if (val == 0ul) _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}FPS limit: {A8FFB0}Unlimited {CCCCCC}(Sim: %u Hz)", g_cfg.simHz);
 		else            _snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}FPS limit: {A8FFB0}%lu {CCCCCC}(Sim: %u Hz)", val, g_cfg.simHz);
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set MaxFps=%lu via /mc fps (SimHz=%u)", val, g_cfg.simHz);
 		return;
 	}
@@ -264,7 +274,7 @@ void __cdecl hkCmdMc(const char *arg)
 			            g_cfg.fontAtlas ? 1 : 0, g_cfg.decoupledTick ? 1 : 0, g_cfg.cameraInterp ? 1 : 0,
 			            g_cfg.retainedStatic ? 1 : 0, g_cfg.hiZCulling ? 1 : 0, g_cfg.worldTextGpu ? 1 : 0);
 		}
-		SendSampChatInfo(msg);
+		SendMcChatInfo(msg);
 		LogInfo("%s", msg);
 		return;
 	}
@@ -276,7 +286,7 @@ void __cdecl hkCmdMc(const char *arg)
 		else if (_stricmp(sub, "zh") == 0 || _stricmp(sub, "cn") == 0 || _stricmp(sub, "chinese") == 0) g_cfg.language = 2u;
 		else if (!*sub) g_cfg.language = static_cast<uint8_t>((g_cfg.language + 1u) % 3u);
 		else {
-			SendSampChatInfo("-> ModernCore /mc lang [ru|en|zh]");
+			SendMcChatInfo("-> ModernCore /mc lang [ru|en|zh]");
 			return;
 		}
 		g_cfg.english = (g_cfg.language == 1u);
@@ -295,7 +305,26 @@ void __cdecl hkCmdMc(const char *arg)
 
 bool TryRegisterMcCommand()
 {
-	return RegisterSampCommand("mc", &hkCmdMc);
+	const auto result = SetSampCommandName(g_cfg.chatCommandName, &hkCmdMc);
+	if (result == SampCommandEditResult::Unsupported && !ScanSampModule().hasNativeCommandTable &&
+	    _stricmp(g_cfg.chatCommandName, "mc") == 0) {
+		g_mcCommandRegistered = RegisterSampCommand("mc", &hkCmdMc);
+		return g_mcCommandRegistered;
+	}
+	g_mcCommandRegistered = result == SampCommandEditResult::Applied;
+	return result != SampCommandEditResult::WaitingForInput;
+}
+
+bool IsMcCommandRegistered() { return g_mcCommandRegistered; }
+
+SampCommandEditResult ApplyMcCommandName(const char *name)
+{
+	const auto result = SetSampCommandName(name, &hkCmdMc);
+	if (result == SampCommandEditResult::Applied) {
+		strcpy_s(g_cfg.chatCommandName, name);
+		g_mcCommandRegistered = true;
+	}
+	return result;
 }
 
 } // namespace mc::ui

@@ -32,6 +32,7 @@ struct Config {
 	bool     hudEnabled           = true;  // M6 Telemetry HUD (HudToggleKey / /mc hud)
 	uint32_t hudToggleVk          = 0x7Bu; // VK_F12 default (configurable via HudToggleKey in ModernCore.ini)
 	char     hudToggleKeyName[16] = "F12";
+	char     chatCommandName[32]  = "mc";
 	uint32_t maxFps               = 0;     // 0 = uncapped
 	uint32_t simHz                = 100;   // 100 Hz default (0 = uncapped 1:1 true FPS, or 20-1000 Hz)
 	uint32_t pedTickHz            = 100;   // Local player physics tickrate (running/jumping/+C/driving): 100 default, 0 = off, or 20-1000 Hz (/mc pedtick)

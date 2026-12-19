@@ -133,6 +133,18 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		"", "", "",
 		0u, 0u, 0u
 	},
+	{
+		SettingId::ChatCommand,
+		ControlKind::CommandName,
+		nullptr, nullptr, nullptr,
+		"Чат-команда", "Chat command", "聊天命令",
+		"Имя чат-команды ModernCore", "ModernCore chat command", "ModernCore 聊天命令",
+		"Введи имя латиницей без / и пробелов. Enter применяет, Esc отменяет.",
+		"Enter an ASCII name without / or spaces. Enter applies it, Esc cancels.",
+		"输入不带 / 和空格的 ASCII 名称。按 Enter 应用，按 Esc 取消。",
+		"ChatCommand в ModernCore.ini", "ChatCommand in ModernCore.ini", "ModernCore.ini 中的 ChatCommand",
+		0u, 0u, 0u
+	},
 	// 9: Telemetry
 	{
 		SettingId::Telemetry,
@@ -264,10 +276,8 @@ float ComputeDrawerScale(uint32_t sw, uint32_t sh)
 	if (s < 0.72f) s = 0.72f;
 	if (s > 1.15f) s = 1.15f;
 	// Guarantee vertical fit inside viewport with breathing room.
-	const float maxFitScale = (static_cast<float>(sh) - 12.0f) / 920.0f;
-	if (maxFitScale > 0.58f && s > maxFitScale)
-		s = maxFitScale;
-	return s;
+	const float maxFitScale = (std::max)(1.0f, static_cast<float>(sh) - 12.0f) / 972.0f;
+	return (std::min)(s, maxFitScale);
 }
 
 void ComputeDrawerLayout(uint32_t sw, uint32_t sh, DrawerLayout &out, const float *labelWidths)
@@ -324,6 +334,7 @@ void ComputeDrawerLayout(uint32_t sw, uint32_t sh, DrawerLayout &out, const floa
 
 		float rowH = Sc(42.0f, s);
 		if (d.kind == ControlKind::SliderInt)   rowH = Sc(58.0f, s);
+		else if (d.kind == ControlKind::CommandName) rowH = Sc(52.0f, s);
 		else if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) rowH = Sc(42.0f, s);
 		else if (d.kind == ControlKind::ActionReset) {
 			curY += Sc(12.0f, s);
@@ -349,9 +360,9 @@ void ComputeDrawerLayout(uint32_t sw, uint32_t sh, DrawerLayout &out, const floa
 			float ix = innerX + lblW + Sc(9.0f, s);
 			if (ix > maxInfoX) ix = maxInfoX;
 			rl.infoRect = { ix, curY + floorf((rowH - infoSz) * 0.5f), infoSz, infoSz };
-		} else if (d.kind == ControlKind::SliderInt) {
+		} else if (d.kind == ControlKind::SliderInt || d.kind == ControlKind::CommandName) {
 			rl.labelY = curY + Sc(6.0f, s);
-			const float inpW = Sc(74.0f, s);
+			const float inpW = Sc(d.kind == ControlKind::CommandName ? 194.0f : 74.0f, s);
 			const float inpH = Sc(26.0f, s);
 			rl.inputRect = {
 				innerX + innerW - inpW,
@@ -363,10 +374,12 @@ void ComputeDrawerLayout(uint32_t sw, uint32_t sh, DrawerLayout &out, const floa
 			if (ix > maxInfoX) ix = maxInfoX;
 			rl.infoRect = { ix, rl.inputRect.y + floorf((inpH - infoSz) * 0.5f), infoSz, infoSz };
 
-			const float trackH = Sc(6.0f, s);
-			const float trackY = curY + Sc(40.0f, s);
-			rl.trackRect    = { innerX, trackY, innerW, trackH };
-			rl.trackHitRect = { innerX - Sc(4.0f, s), curY + Sc(30.0f, s), innerW + Sc(8.0f, s), Sc(26.0f, s) };
+			if (d.kind == ControlKind::SliderInt) {
+				const float trackH = Sc(6.0f, s);
+				const float trackY = curY + Sc(40.0f, s);
+				rl.trackRect    = { innerX, trackY, innerW, trackH };
+				rl.trackHitRect = { innerX - Sc(4.0f, s), curY + Sc(30.0f, s), innerW + Sc(8.0f, s), Sc(26.0f, s) };
+			}
 		} else if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) {
 			rl.labelY = curY + Sc(11.0f, s);
 			const int32_t segCount = (d.kind == ControlKind::Segment3) ? 3 : 2;
@@ -476,6 +489,28 @@ void FormatSettingNumericEditSeed(int32_t row, char *out, size_t cap)
 {
 	if (!out || cap == 0u) return;
 	_snprintf_s(out, cap, _TRUNCATE, "%u", GetSettingUint(row));
+}
+
+void FormatMcCommandText(char *out, size_t cap, const char *text, const char *name)
+{
+	if (!out || !cap) return;
+	out[0] = '\0';
+	if (!text || !name) return;
+	const size_t nameLen = strlen(name);
+	size_t written = 0;
+	while (*text && written + 1u < cap) {
+		if (strncmp(text, "/mc", 3u) == 0 &&
+		    (text[3] == '\0' || text[3] == ' ' || text[3] == '\t' || text[3] == ')')) {
+			if (nameLen + 1u >= cap - written) break;
+			out[written++] = '/';
+			memcpy(out + written, name, nameLen);
+			written += nameLen;
+			text += 3u;
+		} else {
+			out[written++] = *text++;
+		}
+	}
+	out[written] = '\0';
 }
 
 float SettingValueToSliderFrac(int32_t row, uint32_t val)

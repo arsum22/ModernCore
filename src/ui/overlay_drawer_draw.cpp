@@ -212,13 +212,16 @@ void NativeUiRenderer::DrawInfoIcon(const UiRect &r, bool hovered, bool warn, fl
 	}
 }
 
-void NativeUiRenderer::DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout &lo, int32_t row, float slideX, float alpha)
+void NativeUiRenderer::DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout &lo, int32_t row,
+                                           float slideX, float alpha, const char *chatCommandName)
 {
 	if (row < 0 || row >= kSettingCount) return;
 	const SettingDescriptor &d = GetSettingDesc(row);
 	const uint8_t lang = g_cfg.language;
 	const char *title = PickLang(lang, d.tipTitleRu, d.tipTitleEn, d.tipTitleZh);
 	const char *body  = PickLang(lang, d.tipBodyRu,  d.tipBodyEn,  d.tipBodyZh);
+	char commandBody[512]{};
+	FormatMcCommandText(commandBody, sizeof(commandBody), body, chatCommandName);
 	const float s = lo.scale;
 
 	char warnBuf[280]{};
@@ -241,7 +244,7 @@ void NativeUiRenderer::DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout 
 
 	std::vector<std::string> titleLines, bodyLines, warnLines;
 	WrapTextLines(2, title, textW, titleLines);
-	WrapTextLines(1, body,  textW, bodyLines);
+	WrapTextLines(1, commandBody, textW, bodyLines);
 	if (showPedWarn) WrapTextLines(1, warnBuf, textW, warnLines);
 
 	const float titleStep = floorf(LineH(2) * 1.15f);
@@ -383,7 +386,8 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			         offLbl, ScaleAlpha(!on ? kColDarkInk : kColTextDim, alpha));
 			PushText(1, floorf(tr.x + halfW + (tr.w - halfW - onW) * 0.5f), CenteredTextY(1, tr.y, tr.h),
 			         onLbl, ScaleAlpha(on ? kColDarkInk : kColTextDim, alpha));
-		} else if (d.kind == ControlKind::SliderInt) {
+		} else if (d.kind == ControlKind::SliderInt || d.kind == ControlKind::CommandName) {
+			const bool command = d.kind == ControlKind::CommandName;
 			PushText(2, rl.labelX + slideX, CenteredTextY(2, rl.inputRect.y, rl.inputRect.h),
 			         label, ScaleAlpha(kColTextPrimary, alpha));
 			DrawInfoIcon(infoR, st.hoverInfoRow == i, infoWarn, alpha);
@@ -398,13 +402,13 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			PushFlatBorder(*this, ir.x, ir.y, ir.w, ir.h,
 			               ScaleAlpha(editing ? kColAccent : (inpHov ? kColControlEdgeHi : kColControlEdge), alpha));
 
-			char valBuf[24]{};
+			char valBuf[34]{};
 			if (editing) _snprintf_s(valBuf, sizeof(valBuf), _TRUNCATE, "%s", st.editBuf);
-			else         FormatSettingNumericDisplay(i, valBuf, sizeof(valBuf), lang);
+			else if (command) _snprintf_s(valBuf, sizeof(valBuf), _TRUNCATE, "/%s", st.chatCommandName);
+			else FormatSettingNumericDisplay(i, valBuf, sizeof(valBuf), lang);
 
 			const bool isInfGlyph = (!editing && strcmp(valBuf, "∞") == 0);
-			const uint32_t vCol = editing ? kColTextPrimary
-			                              : (GetSettingUint(i) == 0u ? kColTextSecondary : kColTextPrimary);
+			const uint32_t vCol = command || editing || GetSettingUint(i) != 0u ? kColTextPrimary : kColTextSecondary;
 			if (isInfGlyph) {
 				const GlyphMetric &ig = GetGlyph(2, L'\u221E');
 				if (ig.hasBmp) {
@@ -414,7 +418,11 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 				}
 			} else {
 				const int valFont = 0;
-				const float vw = MeasureText(valFont, valBuf);
+				const char *value = valBuf;
+				if (command) {
+					while (*value && MeasureText(valFont, value) > ir.w - 10.0f * scale) ++value;
+				}
+				const float vw = MeasureText(valFont, value);
 				const float vx = floorf(ir.x + (ir.w - vw) * 0.5f);
 				const float vy = CenteredTextY(valFont, ir.y, ir.h);
 				const float capTop = floorf(vy + Ascent(valFont) - CapH(valFont));
@@ -423,7 +431,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 				if (editing && st.editSelectAll && vw > 1.0f) {
 					PushRect(vx - 3.0f, capTop - 1.0f, vw + 6.0f, capH + 2.0f, ScaleAlpha(kColAccentSel, alpha));
 				}
-				PushText(valFont, vx, vy, valBuf, ScaleAlpha(vCol, alpha));
+				PushText(valFont, vx, vy, value, ScaleAlpha(vCol, alpha));
 
 				if (editing && !st.editSelectAll) {
 					const bool caretOn = (((now - st.editCaretTickMs) / 500u) & 1u) == 0u;
@@ -431,6 +439,30 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 						PushRect(vx + vw + 1.0f, capTop - 1.0f, 1.0f, capH + 1.0f, ScaleAlpha(kColAccent, alpha));
 					}
 				}
+			}
+
+			if (command) {
+				const char *feedback = nullptr;
+				switch (st.chatCommandResult) {
+				case SampCommandEditResult::Applied: break;
+				case SampCommandEditResult::NameInUse:
+					feedback = PickLang(lang, "Имя уже занято", "Name is already in use", "名称已被占用");
+					break;
+				case SampCommandEditResult::TableFull:
+					feedback = PickLang(lang, "Таблица команд заполнена", "Command table is full", "命令表已满");
+					break;
+				case SampCommandEditResult::WaitingForInput:
+					feedback = PickLang(lang, "Чат ещё не готов", "Chat is not ready", "聊天尚未就绪");
+					break;
+				case SampCommandEditResult::Unsupported:
+					feedback = PickLang(lang, "Смена имени недоступна в этой сборке", "Renaming is unavailable in this client", "当前客户端不支持重命名");
+					break;
+				case SampCommandEditResult::InvalidName:
+					feedback = PickLang(lang, "Введи допустимое имя", "Enter a valid name", "请输入有效名称");
+					break;
+				}
+				if (feedback) PushText(1, rl.labelX + slideX, ir.y + ir.h + 2.0f, feedback, ScaleAlpha(kColDanger, alpha));
+				continue;
 			}
 
 			// Sharp rectangular CS2 / GTA V progress bar + 2px vertical tick (zero rounded balls)
@@ -567,7 +599,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 
 	// ---------------- Architectural Inspector Wing on (i) hover
 	if (st.hoverInfoRow >= 0 && st.hoverInfoRow < kSettingCount && st.dragRow < 0) {
-		DrawFloatingTooltip(sw, sh, lo, st.hoverInfoRow, slideX, alpha);
+		DrawFloatingTooltip(sw, sh, lo, st.hoverInfoRow, slideX, alpha, st.chatCommandName);
 	}
 }
 

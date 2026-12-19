@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "../core/samp_detect.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <windows.h>
@@ -13,6 +15,7 @@ enum class ControlKind : uint8_t {
 	Segment3,
 	Segment2,
 	Keybind,
+	CommandName,
 	ActionReset,
 };
 
@@ -26,6 +29,7 @@ enum class SettingId : int32_t {
 	ExclusiveFullscreen,
 	Language,
 	MenuHotkey,
+	ChatCommand,
 	Telemetry,
 	ResetDefaults,
 	Count
@@ -51,7 +55,7 @@ struct RowLayout {
 	UiRect toggleRect{};   // pill toggle (Toggle)
 	UiRect trackRect{};    // slider track (SliderInt)
 	UiRect trackHitRect{}; // generous vertical hit rect for slider dragging
-	UiRect inputRect{};    // clickable inline numeric box (SliderInt)
+	UiRect inputRect{};    // editable value box
 	UiRect segGroupRect{}; // segmented bar outer rect (Segment2 / Segment3)
 	UiRect segRect[3]{};   // individual segment hit rects
 	UiRect actionRect{};   // full-width action button (ActionReset)
@@ -87,7 +91,9 @@ struct DrawerRenderState {
 	int32_t   editRow             = -1;
 	bool      editSelectAll       = false;
 	bool      bindingKey          = false;
-	char      editBuf[12]         = {};
+	char      editBuf[32]         = {};
+	char      chatCommandName[32] = "mc";
+	SampCommandEditResult chatCommandResult = SampCommandEditResult::Applied;
 	int32_t   editLen             = 0;
 	ULONGLONG editCaretTickMs     = 0;
 	ULONGLONG resetConfirmUntilMs = 0;
@@ -134,6 +140,7 @@ int32_t  GetSettingSegmentIndex(int32_t row);
 
 void FormatSettingNumericDisplay(int32_t row, char *out, size_t cap, uint8_t lang);
 void FormatSettingNumericEditSeed(int32_t row, char *out, size_t cap);
+void FormatMcCommandText(char *out, size_t cap, const char *text, const char *name);
 
 float    SettingValueToSliderFrac(int32_t row, uint32_t val);
 uint32_t SettingSliderFracToValue(int32_t row, float frac);
