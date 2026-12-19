@@ -16,29 +16,28 @@ static int CheckHandoff()
 		if (!ok) { ++failures; std::printf("FAIL %s\n", name); }
 	};
 	WorldHandoff h{};
-	h.Update(-0.35f, 69300, 5400, 1000000);
-	check(h.EntityU() == -1.0f && h.u == 0.0f, "single stall clears motion history");
-	// Report 67580, frames 43174-43176. The first recovery tick has no saved entity delta.
+	h.Update(0.35f, 69300, 5400, 1000000);
+	check(h.u == 0.0f && h.TargetU(18, 0.35f) == 0.0f, "stall discards incoming carry");
 	h.Update(0.14f, 25200, 5400, 1000000);
-	check(h.EntityU() == 0.0f && h.u == 0.0f, "do not reuse discarded carry for labels");
+	check(h.u == 0.14f, "recovery accepts fresh carry for labels");
 	constexpr int16_t modes[] = {3, 18, 22};
 	for (auto mode : modes) {
 		const float start[] = {10.0f, 5.0f, 0.0f}, end[] = {14.0f, 5.0f, 0.0f};
 		float target[3]{};
 		InterpolateCameraTarget(mode, start, end, h.TargetU(mode, 0.14f), target);
-		check(target[0] == end[0], "camera stays on the vehicle after clearing carry");
+		check(target[0] == end[0] + (start[0] - end[0]) * h.u, "camera uses the same recovery carry as the vehicle");
 	}
 	check(h.TargetU(4, 0.14f) == 0.14f && h.TargetU(53, -0.2f) == -0.2f, "aim handoff unchanged");
 	h.Update(0.06f, 22900, 5400, 1000000);
-	check(h.EntityU() == 0.06f && h.TargetU(18, 0.06f) == 0.06f, "resume on fresh motion");
+	check(h.u == 0.06f && h.TargetU(18, 0.06f) == 0.06f, "resume on fresh motion");
 	h.Update(0.2f, 40000, 10800, 1000000);
-	check(h.EntityU() == 0.2f, "40 ms threshold");
+	check(h.u == 0.2f, "40 ms threshold");
 	h.Update(0.1f, 50000, 54000, 1000000);
-	check(h.EntityU() == 0.1f, "20 Hz is on time");
+	check(h.u == 0.1f, "20 Hz is on time");
 	h.Update(-0.1f, 10500, 10800, 1000000);
-	check(h.EntityU() == 0.0f, "late tick without history reset");
+	check(h.u == 0.0f, "late tick without history reset");
 	h.Update(0.99f, 1000, 10800, 1000000);
-	check(h.EntityU() == 0.98f, "early tick carry cap");
+	check(h.u == 0.98f, "early tick carry cap");
 	return failures;
 }
 

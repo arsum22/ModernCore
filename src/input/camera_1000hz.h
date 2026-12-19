@@ -35,18 +35,15 @@ inline bool ShouldSnapCameraPosition(float distanceSq, float simDtMs, int16_t mo
 
 struct WorldHandoff {
 	float u = 0.0f;
-	bool clearHistory = false;
 
 	void Update(float raw, int64_t dt, int64_t onTargetHi, int64_t freq)
 	{
 		// A 40 ms stall can disappear in the telemetry average. A scheduled 20 Hz tick is still on time.
 		const bool stalled = freq > 0 && dt > onTargetHi && dt > freq / 25;
-		// MotionTracker cannot carry a delta on the tick following a history reset.
-		u = (stalled || clearHistory || raw <= 0.0f) ? 0.0f : (raw > 0.98f ? 0.98f : raw);
-		clearHistory = stalled;
+		// A stalled tick discards incoming carry, but Replay can still display its fresh delta.
+		u = (stalled || raw <= 0.0f) ? 0.0f : (raw > 0.98f ? 0.98f : raw);
 	}
 
-	float EntityU() const { return clearHistory ? -1.0f : u; }
 	float TargetU(int16_t mode, float raw) const { return IsVehicleTarget(mode) ? u : raw; }
 };
 

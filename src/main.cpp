@@ -83,18 +83,16 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			} else {
 				mc::retained::SyncLocalLivePoseFrameSeq(g_activeDev->CurrentFrameSeq(), simPubQpc, subPerQpc, cam.LastSimSnapped());
 			}
-			const auto handoff = cam.LastWorldHandoff();
-			const float uPrevClamped = handoff.u;
-			const float uPrevEnt = handoff.EntityU();
-			mc::retained::MotionTracker::Instance().PatchHandoffUPrev(g_activeDev, uPrevEnt);
-			mc::retained::PedSkinBatcher::Instance().PatchHandoffUPrev(g_activeDev, uPrevEnt);
-			mc::retained::PedAttachLock::Instance().PatchHandoffUPrev(uPrevEnt);
-			mc::retained::PatchWorldTextHandoffUPrev(g_activeDev, uPrevClamped);
+			const float uPrev = cam.LastWorldHandoff().u;
+			mc::retained::MotionTracker::Instance().PatchHandoffUPrev(g_activeDev, uPrev);
+			mc::retained::PedSkinBatcher::Instance().PatchHandoffUPrev(g_activeDev, uPrev);
+			mc::retained::PedAttachLock::Instance().PatchHandoffUPrev(uPrev);
+			mc::retained::PatchWorldTextHandoffUPrev(g_activeDev, uPrev);
 			if (mc::IsSubTickInterpActive() && !mc::SampIsUiActive() &&
 			    !mc::input::RawInputThread::Instance().IsAnyCursorVisible()) {
 				mc::retained::World2DAnchorCollector::Instance().FinalizeAndSubmit(
 					g_activeDev, simView, simProj,
-					g_activeDev->BackBufferWidth(), g_activeDev->BackBufferHeight(), uPrevClamped);
+					g_activeDev->BackBufferWidth(), g_activeDev->BackBufferHeight(), uPrev);
 			} else {
 				mc::retained::World2DAnchorCollector::Instance().ResetFrame();
 			}

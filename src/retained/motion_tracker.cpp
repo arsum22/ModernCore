@@ -566,6 +566,8 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	uint32_t mid = 0u;
 	float dispPad = 0.0f;
 	const bool canEmitDelta = (e->lastFrame + 1u == frameId && e->flipped == flipped) || (isRemoteAttach && remoteDelta.hasDelta);
+	// Forced local slots can exist without a contiguous capture; their pose starts here.
+	if (!canEmitDelta) e->hasPrevDelta = false;
 	if (canEmitDelta) {
 		const bool useBoneDelta = isLocalAttach && hasPrevBones;
 		const float ndx = effLocalAim ? m_localRootNegDp[0] : (useBoneDelta ? (m_prevLocalBones[boundBone].pos[0] - m_localBones[boundBone].pos[0]) : (isRemoteAttach ? remoteDelta.negDelta[0] : (e->pos[0] - currPos[0])));
