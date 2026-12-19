@@ -268,14 +268,17 @@ void ParticleMotionTracker::BeginFrameIfNeeded(uint64_t frameId)
 	m_cnt[m_curIdx]        = 0u;
 	memset(m_gridHead, 0xFF, sizeof(m_gridHead));
 
+	m_searchRadius = kPredictionRadius;
 	const uint32_t prevCnt = m_cnt[prevIdx];
 	auto *prevArr          = m_buf[prevIdx];
 	for (uint32_t i = 0u; i < prevCnt; ++i) {
 		ParticleRec &p = prevArr[i];
-		p.used       = false;
-		p.predPos[0] = p.pos[0] + p.vel[0];
-		p.predPos[1] = p.pos[1] + p.vel[1];
-		p.predPos[2] = p.pos[2] + p.vel[2];
+		// Static detection compares the old position within 1 cm, but the grid stores predictions.
+		for (int k = 0; k < 3; ++k) {
+			p.predPos[k] = p.pos[k] + p.vel[k];
+			const float reach = fabsf(p.predPos[k] - p.pos[k]) + kStaticRadius;
+			if (reach > m_searchRadius) m_searchRadius = reach;
+		}
 		const int32_t gx = static_cast<int32_t>(floorf(p.predPos[0] * 0.5f));
 		const int32_t gy = static_cast<int32_t>(floorf(p.predPos[1] * 0.5f));
 		const int32_t gz = static_cast<int32_t>(floorf(p.predPos[2] * 0.5f));
@@ -287,7 +290,9 @@ void ParticleMotionTracker::BeginFrameIfNeeded(uint64_t frameId)
 
 uint32_t ParticleMotionTracker::TrackQuad(uint64_t frameId, float cx, float cy, float cz, float sizeSq)
 {
-	if (!isfinite(cx) || !isfinite(cy) || !isfinite(cz) || !(sizeSq > 1e-6f))
+	// Reserve both neighboring indices before converting a 2 m cell to int32.
+	constexpr float limit = static_cast<float>(INT32_MAX) * 2.0f;
+	if (!(fabsf(cx) < limit && fabsf(cy) < limit && fabsf(cz) < limit && sizeSq > 1e-6f))
 		return 0u;
 
 	BeginFrameIfNeeded(frameId);
@@ -296,34 +301,42 @@ uint32_t ParticleMotionTracker::TrackQuad(uint64_t frameId, float cx, float cy, 
 	const uint32_t prevCnt = m_cnt[prevIdx];
 	auto *prevArr          = m_buf[prevIdx];
 
-	int32_t bestIdx = -1;
-	float   bestD2  = 0.36f; // 0.6 m max prediction error prevents cross-quad teleportation in dense plumes
-	bool    wasStatic = false;
+	int32_t *bestLink = nullptr;
+	float bestD2 = kPredictionRadius * kPredictionRadius;
+	bool wasStatic = false;
 
 	if (prevCnt > 0u) {
-		const int32_t gx0 = static_cast<int32_t>(floorf(cx * 0.5f));
-		const int32_t gy0 = static_cast<int32_t>(floorf(cy * 0.5f));
-		const int32_t gz0 = static_cast<int32_t>(floorf(cz * 0.5f));
-		for (int32_t dz = -1; dz <= 1; ++dz) {
-			for (int32_t dy = -1; dy <= 1; ++dy) {
-				for (int32_t dx = -1; dx <= 1; ++dx) {
-					int32_t idx = m_gridHead[HashCell(gx0 + dx, gy0 + dy, gz0 + dz)];
-					while (idx >= 0) {
-						const ParticleRec &p = prevArr[idx];
-						if (!p.used && sizeSq >= p.sizeSq * 0.5f && sizeSq <= p.sizeSq * 2.0f) {
+		// Visit only intersecting 2 m cells in the original z/y/x order to preserve equal-distance ties.
+		struct Range { int32_t lo, hi; };
+		auto cells = [this](float pos) -> Range {
+			const int32_t cell = static_cast<int32_t>(floorf(pos * 0.5f));
+			const float local = pos - static_cast<float>(cell) * 2.0f;
+			return { cell - (local <= m_searchRadius), cell + (2.0f - local <= m_searchRadius) };
+		};
+		const auto x = cells(cx), y = cells(cy), z = cells(cz);
+		for (int32_t gz = z.lo; gz <= z.hi; ++gz) {
+			for (int32_t gy = y.lo; gy <= y.hi; ++gy) {
+				for (int32_t gx = x.lo; gx <= x.hi; ++gx) {
+					auto *link = &m_gridHead[HashCell(gx, gy, gz)];
+					while (*link >= 0) {
+						auto &p = prevArr[*link];
+						if (sizeSq >= p.sizeSq * 0.5f && sizeSq <= p.sizeSq * 2.0f) {
 							const float sx = cx - p.pos[0], sy = cy - p.pos[1], sz = cz - p.pos[2];
-							if (sx * sx + sy * sy + sz * sz <= 1e-4f) wasStatic = true;
+							if (sx * sx + sy * sy + sz * sz <= kStaticRadius * kStaticRadius) wasStatic = true;
 							const float px = cx - p.predPos[0], py = cy - p.predPos[1], pz = cz - p.predPos[2];
 							const float d2 = px * px + py * py + pz * pz;
-							if (d2 < bestD2) { bestD2 = d2; bestIdx = idx; }
+							if (d2 < bestD2) { bestD2 = d2; bestLink = link; }
 						}
-						idx = p.nextInCell;
+						link = &p.nextInCell;
 					}
 				}
 			}
 		}
 	}
 
+	// Every match consumes the prior particle, even when it has no GPU motion.
+	const int32_t bestIdx = bestLink ? *bestLink : -1;
+	if (bestLink) *bestLink = prevArr[bestIdx].nextInCell;
 	uint32_t mid = 0u;
 	float vx = 0.0f, vy = 0.0f, vz = 0.0f;
 	// Small exhaust quads can drift away from their emitter once spawned.
@@ -334,7 +347,6 @@ uint32_t ParticleMotionTracker::TrackQuad(uint64_t frameId, float cx, float cy, 
 			const uint32_t vehMid = MotionTracker::Instance().FindNearestVehicleMotionIdByVelocity(
 				cx, cy, cz, mdx, mdy, mdz, sizeSq <= 2.25f ? 16.0f : 20.25f);
 			if (vehMid != 0u) {
-				prevArr[bestIdx].used = true;
 				vx = mdx; vy = mdy; vz = mdz;
 				mid = vehMid;
 			}
@@ -342,7 +354,6 @@ uint32_t ParticleMotionTracker::TrackQuad(uint64_t frameId, float cx, float cy, 
 	}
 	if (mid == 0u && bestIdx >= 0) {
 		ParticleRec &p = prevArr[bestIdx];
-		p.used         = true;
 		const float dx = cx - p.pos[0], dy = cy - p.pos[1], dz = cz - p.pos[2];
 		const float d2 = dx * dx + dy * dy + dz * dz;
 		if (d2 > 1e-5f && d2 <= 2.25f) {
@@ -378,7 +389,6 @@ uint32_t ParticleMotionTracker::TrackQuad(uint64_t frameId, float cx, float cy, 
 		dst.vel[2]       = vz;
 		dst.sizeSq       = sizeSq;
 		dst.nextInCell   = -1;
-		dst.used         = false;
 	}
 	return mid;
 }

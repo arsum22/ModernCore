@@ -25,9 +25,10 @@ private:
 		float    vel[3]     = {};
 		float    sizeSq     = 0.0f;
 		int32_t  nextInCell = -1;
-		bool     used       = false;
 	};
 
+	static constexpr float kPredictionRadius = 0.6f;
+	static constexpr float kStaticRadius = 0.01f;
 	static constexpr uint32_t kMaxParticles = 512u;
 	static constexpr uint32_t kGridBuckets  = 256u;
 	static constexpr uint32_t kGridMask     = kGridBuckets - 1u;
@@ -39,6 +40,7 @@ private:
 	uint32_t    m_cnt[2] = { 0u, 0u };
 	uint32_t    m_curIdx = 0u;
 	int32_t     m_gridHead[kGridBuckets]{};
+	float       m_searchRadius = kPredictionRadius;
 	uint64_t    m_curFrameId = UINT64_MAX;
 };
 
