@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
 #include "debug_frame_trace.h"
+#include "debug_breakdown.h"
 #include "../retained/local_live_pose.h"
 #include "config.h"
 #include "debug_cpu_profiler.h"
@@ -11,6 +12,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include "core/debug_activity.h"
 
 namespace mc {
 
@@ -71,6 +73,7 @@ struct SimCpuAgg {
 	uint32_t topCnt = 0;
 };
 SimCpuAgg g_simCpu{};
+DebugBreakdown g_breakdown{}; // [SimThread -> report worker] frozen during finalization
 DebugFrameTrace g_trace; // [SimThread/RenderThread] protected by g_extraLock
 double g_usPerCounter = 0.0;
 LARGE_INTEGER g_extraOrigin{}; // [SimThread/Report worker] protected by g_extraLock
@@ -215,6 +218,8 @@ void DebugSessionExtraReset(bool enableSampler)
 	g_execSpikeCnt  = 0;
 	g_execSpikeTot  = 0;
 	g_simCpu        = {};
+	g_tickTimers = {};
+	g_breakdown = {};
 	g_trace.Reset(enableSampler);
 	g_manualTrace.store(g_trace.Enabled(), std::memory_order_relaxed);
 	LARGE_INTEGER freq{};
@@ -447,6 +452,11 @@ void DebugSessionRecordSimCpu(const DebugSimCpuSample &s)
 {
 	if (!IsDebugSessionActive()) return;
 	AcquireSRWLockExclusive(&g_extraLock);
+	if (!IsDebugSessionActive()) {
+		ReleaseSRWLockExclusive(&g_extraLock);
+		return;
+	}
+	g_breakdown.Record(s, g_trace.Enabled());
 	auto &a = g_simCpu;
 	if (g_trace.Enabled()) {
 		LARGE_INTEGER now{};
@@ -735,6 +745,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 	pw     = g_pwAgg;
 	sc     = g_scrollAgg;
 	ReleaseSRWLockExclusive(&g_extraLock);
+	g_breakdown.Append(out, trace.Enabled());
 	trace.Append(out);
 
 	LARGE_INTEGER freq{};
@@ -814,7 +825,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 			for (uint32_t j = i + 1u; j < simCpu.topCnt; ++j)
 				if (simCpu.top[j].workMs > simCpu.top[i].workMs) { const auto t = simCpu.top[i]; simCpu.top[i] = simCpu.top[j]; simCpu.top[j] = t; }
 		}
-		out += "  Worst Sim CPU Ticks (gap=1 excluded from averages, sceneStartMs relative to capture):\n";
+		out += "  Worst Sim Wall Ticks (gap=1 excluded from averages, sceneStartMs relative to capture):\n";
 		for (uint32_t i = 0; i < simCpu.topCnt; ++i) {
 			const auto &t = simCpu.top[i];
 			_snprintf_s(line, sizeof(line), _TRUNCATE,

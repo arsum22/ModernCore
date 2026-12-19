@@ -33,5 +33,17 @@ int main()
 	std::string failed;
 	AppendCpuProfilerReport(failed, 0, nullptr, 0);
 	if (failed.find("sampler=open_failed") == failed.npos) return 4;
+	g_samples = {{100, {1}, 1}, {101, {2}, 1}, {350, {3}, 1}};
+	g_requested = true;
+	g_failure = nullptr;
+	DebugSimCpuSample tick{};
+	tick.frameId = 44;
+	tick.gameBeginQpc = 100;
+	tick.sceneBeginQpc = 350;
+	tick.sceneEndQpc = 380;
+	tick.presentBeginQpc = 380;
+	std::string phases;
+	AppendCpuProfilerReport(phases, 0, &tick, 1);
+	if (phases.find("f=44 phase=game samples=2") == phases.npos || phases.find("sceneSamples=1") == phases.npos) return 5;
 	puts("debug_sampler: PASS early start, stop, repeated sessions, unavailable thread, silent isolation");
 }

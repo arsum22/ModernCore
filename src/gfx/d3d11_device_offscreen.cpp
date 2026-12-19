@@ -10,6 +10,8 @@
 #include <shobjidl.h>
 #include <string.h>
 
+#include "core/debug_session.h"
+
 namespace mc::gfx {
 
 bool ProxyD3D11Device9::OnSetRenderTargetOffscreen(D11Surface9 *newRt)
@@ -547,7 +549,7 @@ bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uin
 }
 
 bool ProxyD3D11Device9::ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, const uint64_t *pMainCmdWriteFrame,
-                                            std::vector<uint8_t> &outCpu)
+                                            std::vector<uint8_t> &outCpu, ReadbackKind kind)
 {
 	outCpu.resize(size, 0u);
 	if (!buf || size == 0u) return false;
@@ -559,12 +561,19 @@ bool ProxyD3D11Device9::ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, co
 	}
 	Diag().readbackCnt.fetch_add(1u, std::memory_order_relaxed);
 
+	LARGE_INTEGER start{};
+	ReadbackTimes times{};
+	const bool capture = IsDebugSessionActive();
+	if (capture)
+		DebugSessionRecordReadback(kind == ReadbackKind::Vertex ? "VertexBuffer" : "IndexBuffer", size, 1, 0, 0);
+	const bool timed = capture && isSim && QueryPerformanceCounter(&start);
 	struct BufRbCtx {
 		ID3D11Buffer *src;
 		uint32_t      size;
 		uint8_t      *dst;
 		bool          ok;
-	} rctx{ buf, size, outCpu.data(), false };
+		ReadbackTimes *times;
+	} rctx{ buf, size, outCpu.data(), false, timed ? &times : nullptr };
 
 	auto doCopy = [](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 		auto *c = static_cast<BufRbCtx *>(u);
@@ -582,9 +591,14 @@ bool ProxyD3D11Device9::ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, co
 		ID3D11Buffer *stg = nullptr;
 		if (FAILED(dev->CreateBuffer(&bd, nullptr, &stg)) || !stg) return;
 		D3D11_BOX srcBox{ 0u, 0u, 0u, copyBytes, 1u, 1u };
+		LARGE_INTEGER t{};
+		if (c->times && QueryPerformanceCounter(&t)) c->times->beforeCopy = t.QuadPart;
 		dctx->CopySubresourceRegion(stg, 0u, 0u, 0u, 0u, c->src, 0u, &srcBox);
 		D3D11_MAPPED_SUBRESOURCE ms{};
-		if (SUCCEEDED(dctx->Map(stg, 0, D3D11_MAP_READ, 0, &ms)) && ms.pData) {
+		if (c->times && QueryPerformanceCounter(&t)) c->times->mapBegin = t.QuadPart;
+		const HRESULT mapped = dctx->Map(stg, 0, D3D11_MAP_READ, 0, &ms);
+		if (c->times && QueryPerformanceCounter(&t)) c->times->mapEnd = t.QuadPart;
+		if (SUCCEEDED(mapped) && ms.pData) {
 			memcpy(c->dst, ms.pData, copyBytes);
 			dctx->Unmap(stg, 0);
 			c->ok = true;
@@ -610,6 +624,9 @@ bool ProxyD3D11Device9::ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, co
 	} else {
 		m_presenter.RunSyncOnRenderThread(doCopy, &rctx, true);
 	}
+	LARGE_INTEGER finish{};
+	if (timed && QueryPerformanceCounter(&finish))
+		m_dbgReads.Record(curFrame, start.QuadPart, finish.QuadPart, times, kind, rctx.ok);
 	return rctx.ok;
 }
 

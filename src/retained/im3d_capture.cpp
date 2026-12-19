@@ -18,6 +18,7 @@
 #include <math.h>
 #include <string.h>
 #include <vector>
+#include "core/debug_activity.h"
 
 namespace mc::retained {
 
@@ -127,7 +128,9 @@ void __cdecl hkHudDraw()
 {
 	const bool active = g_dev && IsSubTickInterpActive();
 	if (active) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x10u); // suppress World2D/RHW reproj on vanilla 2D HUD (crosshair, bars, etc.)
+	const int64_t start = StartDebugTimer();
 	g_origHudDraw();
+	EndDebugTimer(TickActivity::Hud, start);
 	if (active) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x11u);
 }
 

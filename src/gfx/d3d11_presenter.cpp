@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "core/debug_activity.h"
 
 namespace mc::gfx {
 
@@ -274,6 +275,8 @@ void D3D11Presenter::ReleaseBackbuffer()
 void D3D11Presenter::WaitWithMsgPump(HANDLE ev)
 {
 	if (!ev) return;
+	const DebugTimer wait{ev == m_evSyncDone ? TickActivity::Sync :
+	                      ev == m_evMainPaused ? TickActivity::MainPause : TickActivity::Submit};
 	const uint64_t t0 = GetTickCount64();
 	bool warned = false;
 	for (;;) {

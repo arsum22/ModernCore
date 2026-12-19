@@ -107,9 +107,17 @@ void DebugSessionRecordW2dEvent(uint8_t evKind, bool isRhw, bool isVertsOnly, fl
 void DebugSessionRecordWeaponScroll(uint8_t evKind, int8_t prevSlot, int8_t newSlot, bool inSubtick,
                                     bool padDisabled, bool wheelUp, bool wheelDn, bool cycL, bool cycR);
 
+struct TickActivity {
+	enum Kind : uint8_t {
+		World, PreRender, Hud, Subtick, Sync, Submit, MainPause, GameEvent, Pads, ShaderHit, ShaderMiss, Count
+	};
+	uint32_t us[Count]{}, calls[Count]{};
+};
+
 struct DebugSimCpuSample {
+	TickActivity activity{};
 	ReadbackProfile readbacks{};
-	int64_t  sceneBeginQpc = 0, sceneEndQpc = 0;
+	int64_t  gameBeginQpc = 0, sceneBeginQpc = 0, sceneEndQpc = 0, presentBeginQpc = 0;
 	uint32_t frameSeq = 0;
 	int      cameraMode = -1;
 	float    vehicleStepCm = -1.0f, prevStepCm = -1.0f, prevTickMs = 0.0f;

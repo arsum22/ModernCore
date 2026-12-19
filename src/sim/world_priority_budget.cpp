@@ -6,6 +6,7 @@
 #include "core/patch.h"
 
 #include <windows.h>
+#include "core/debug_activity.h"
 
 namespace mc::sim {
 namespace {
@@ -253,6 +254,7 @@ void __cdecl HkWorldProcess()
 		g_inWorldProcess = false;
 		if (!inSub) {
 			const int64_t worldDur = QpcNow() - g_worldStartQpc;
+			if (g_manualTrace.load(std::memory_order_relaxed)) g_tickTimers.Add(TickActivity::World, worldDur);
 			if ((g_ctrlOverBudget || g_colOverBudget || g_shiftOverBudget) && worldDur >= (g_qpcFreq * 5500LL) / 1000000LL) {
 				InterlockedExchange(&g_clampedGraceTicks, 30);
 			} else {

@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include "core/debug_activity.h"
 
 namespace mc::gfx {
 
@@ -494,8 +495,12 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 
 	const uint64_t hash = HashBytecode(bc, dwords);
 	out = {};
+	DebugTimer request{TickActivity::ShaderMiss, dev ? StartDebugTimer() : 0};
 	const bool cacheHit = TryLookupShaderCache(hash, isPs, out);
-	if (cacheHit && CreateTranspiledShader(dev, out)) return true;
+	if (cacheHit && CreateTranspiledShader(dev, out)) {
+		request.kind = TickActivity::ShaderHit;
+		return true;
+	}
 	ShaderCompileClaim claim(hash, dev != nullptr);
 	if (!claim.Acquired()) return false;
 	// A renderer request may have arrived while startup prewarm was producing this entry.

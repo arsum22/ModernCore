@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include "core/debug_activity.h"
 
 namespace mc::sim {
 namespace {
@@ -331,10 +332,17 @@ void __cdecl GuardGameProcessEvent()
 		--g_inGpEventGuard;
 		return;
 	}
+	const DebugTimer timer{TickActivity::GameEvent};
 	SubtickGpEventInvoke((g_gpEventChainLen > 0) ? g_gpEventChain[0] : nullptr, g_inSimOnlyTick != 0);
 	--g_inGpEventGuard;
 }
-void __cdecl HookedUpdatePads() { SubtickScrollBeforeUpdatePads(); if (auto f = reinterpret_cast<VoidFn>(g_guards[30].origTarget)) f(); SubtickScrollAfterUpdatePads(g_inSimOnlyTick != 0, g_lastRenderSubmitHz); }
+void __cdecl HookedUpdatePads()
+{
+	const DebugTimer timer{TickActivity::Pads};
+	SubtickScrollBeforeUpdatePads();
+	if (auto f = reinterpret_cast<VoidFn>(g_guards[30].origTarget)) f();
+	SubtickScrollAfterUpdatePads(g_inSimOnlyTick != 0, g_lastRenderSubmitHz);
+}
 
 void __cdecl HookedTimerUpdateVariables(float timeElapsed)
 {
@@ -662,6 +670,7 @@ __declspec(noinline) void CallForeignSafe(uintptr_t fn, void *thisPtr)
 
 void RunSimOnlyIdle()
 {
+	const int64_t start = StartDebugTimer();
 	auto *purgeFlag = reinterpret_cast<volatile uint8_t *>(kEnableReqListPurgeAddr);
 	const uint8_t savedPurge = *purgeFlag;
 	if (savedPurge) *purgeFlag = 0;
@@ -680,6 +689,7 @@ void RunSimOnlyIdle()
 	} __finally {
 		InterlockedExchange(&g_inSimOnlyTick, 0); SubtickScrollEndSubtick(changedCycleDis);
 		if (savedPurge && *purgeFlag == 0) *purgeFlag = savedPurge;
+		EndDebugTimer(TickActivity::Subtick, start);
 	}
 }
 

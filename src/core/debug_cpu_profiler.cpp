@@ -402,6 +402,33 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 	if (count) out += "\n[7e.1 SCENE STACK SAMPLES / VEHICLE STEP (-1 = unavailable)]\n";
 	for (uint32_t i = 0; i < count; ++i) {
 		const auto &t = ticks[i];
+		const auto appendStack = [&](const SceneProfile &scene) {
+			if (scene.stack) {
+				for (uint8_t j = 0; j < scene.stack->depth; ++j) {
+					const auto ip = scene.stack->frames[j];
+					if (const auto *m = FindMod(modsRef, ip)) {
+						_snprintf_s(line, sizeof(line), _TRUNCATE, " %s%s+0x%X", j ? "<- " : "", m->name,
+						            static_cast<unsigned>(ip - m->base));
+						out += line;
+					} else {
+						out += j ? " <- unknown" : " unknown";
+					}
+				}
+			}
+			out += "\n";
+		};
+		if (profiled) {
+			const auto appendWindow = [&](const char *phase, int64_t begin, int64_t end) {
+				if (begin <= 0 || begin >= end) return;
+				const auto window = ProfileScene(g_samples, begin, end);
+				_snprintf_s(line, sizeof(line), _TRUNCATE, "  f=%llu phase=%s samples=%u sameStack=%u",
+				            static_cast<unsigned long long>(t.frameId), phase, window.total, window.matching);
+				out += line;
+				appendStack(window);
+			};
+			appendWindow("game", t.gameBeginQpc, t.sceneBeginQpc);
+			appendWindow("post", t.sceneEndQpc, t.presentBeginQpc);
+		}
 		const auto scene = profiled ? ProfileScene(g_samples, t.sceneBeginQpc, t.sceneEndQpc) : SceneProfile{};
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  f=%llu seq=%u mode=%d vehicleStepCm=%.1f prevCm=%.1f prevTickMs=%.2f cutVeh=%d cutCam=%d "
@@ -410,19 +437,7 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 		            t.prevStepCm, t.prevTickMs, t.vehicleCut, t.cameraCut, t.readbacks.count, t.readbacks.totalMs,
 		            t.readbacks.beforeCopyMs, t.readbacks.mapMs, t.readbacks.worstMs, scene.total, scene.matching);
 		out += line;
-		if (scene.stack) {
-			for (uint8_t j = 0; j < scene.stack->depth; ++j) {
-				const auto ip = scene.stack->frames[j];
-				if (const auto *m = FindMod(modsRef, ip)) {
-					_snprintf_s(line, sizeof(line), _TRUNCATE, " %s%s+0x%X", j ? "<- " : "", m->name,
-					            static_cast<unsigned>(ip - m->base));
-					out += line;
-				} else {
-					out += j ? " <- unknown" : " unknown";
-				}
-			}
-		}
-		out += "\n";
+		appendStack(scene);
 	}
 
 	// --- [7f] Process-wide per-thread & per-plugin CPU usage (exact OS kernel+user times) ---

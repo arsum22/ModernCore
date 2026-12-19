@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "core/debug_activity.h"
 
 namespace mc::sim {
 
@@ -127,6 +128,7 @@ bool CanProbePreRenderLists()
 
 void __cdecl FastPreRenderAll()
 {
+	const DebugTimer timer{TickActivity::PreRender};
 	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
 	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u) {
 		uintptr_t liveArr = 0; memcpy(&liveArr, pGet + 3, 4);

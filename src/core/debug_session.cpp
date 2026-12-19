@@ -382,7 +382,7 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 		++flags;
 	}
 	if (dRb > 0) {
-		_snprintf_s(line, sizeof(line), _TRUNCATE, "  [GPU-READBACK] ReadbackSurfaceToCpu=%u during session\n", dRb);
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "  [GPU-READBACK] GPU-to-CPU reads (surface + VB + IB)=%u during session\n", dRb);
 		out += line;
 		++flags;
 	}

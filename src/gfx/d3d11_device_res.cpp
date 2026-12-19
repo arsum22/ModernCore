@@ -1071,7 +1071,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 
 	LARGE_INTEGER finish{};
 	if (times && QueryPerformanceCounter(&finish))
-		m_dbgReads.Record(CurrentFrameId(), start.QuadPart, finish.QuadPart, stamps);
+		m_dbgReads.Record(CurrentFrameId(), start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok);
 	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
 		                 out.CpuBuf().data(), out.CpuPitch(), w, h);

@@ -196,7 +196,8 @@ public:
 	void RecordGenerateMips(D11Texture9 *owner, ID3D11ShaderResourceView *srv);
 	bool ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reason = "unknown", bool frontBuffer = false,
 	                          D11Surface9 *cpuDestination = nullptr);
-	bool ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, const uint64_t *pMainCmdWriteFrame, std::vector<uint8_t> &outCpu);
+	bool ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, const uint64_t *pMainCmdWriteFrame,
+	                         std::vector<uint8_t> &outCpu, ReadbackKind kind);
 
 	void OnWindowResized(UINT w, UINT h);
 	uint32_t OnWindowActivated();
@@ -632,7 +633,7 @@ private:
 	UINT                      m_blitTmpW   = 0;
 	UINT                      m_blitTmpH   = 0;
 	DXGI_FORMAT               m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
-	FrameReadbacks            m_dbgReads{}; // [SimThread] Surface readbacks during a debug session.
+	FrameReadbacks            m_dbgReads{}; // [SimThread] Surface and buffer readbacks during a debug session.
 	int64_t                   m_dbgBeginSceneQpc  = 0;
 	int64_t                   m_dbgEndSceneQpc    = 0;
 	int64_t                   m_dbgPrevPresEndQpc = 0;

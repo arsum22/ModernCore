@@ -57,6 +57,14 @@ public:
 		r.pass = s.pass;
 		r.text = s.worldText;
 		r.capture = s.skin;
+		memcpy(r.op, s.activity.us, sizeof(r.op));
+		r.vb = s.readbacks.vertex;
+		r.ib = s.readbacks.index;
+		r.failed = s.readbacks.failed;
+		r.before = Us(s.readbacks.beforeCopyMs);
+		r.step = s.vehicleStepCm >= 0 && s.vehicleStepCm < 214748364.0f
+			? static_cast<int32_t>(s.vehicleStepCm * 10.0 + 0.5) : -1;
+		r.cuts = (s.vehicleCut ? 1u : 0u) | (s.cameraCut ? 2u : 0u);
 	}
 
 	void Exec(const DebugExecSnapshot &s)
@@ -137,6 +145,33 @@ public:
 		       "alpha_zero,no_indices,geometry_fallback,pose_fallback,texture_fallback,offscreen_native,empty_verts,empty_bones\n";
 		out.append(begin, end);
 		out += "[/MC_TRACE_V1]\n";
+		// Reuse the worker's scratch buffer. A separate table preserves older CSV parsers.
+		char *activity = end;
+		uint32_t rows = 0;
+		while (rows < kept) {
+			const auto &r = m_rows[(m_count - 1 - rows) % kCapacity];
+			char line[320];
+			char *p = line;
+			auto add = [&](auto value) {
+				p = std::to_chars(p, line + sizeof(line), value).ptr;
+				*p++ = ',';
+			};
+			static_assert(21 + (TickActivity::Count + 7) * 12 < sizeof(line));
+			add(r.id); add(r.seq);
+			for (auto us : r.op) add(us);
+			add(r.vb); add(r.ib); add(r.failed); add(r.before); add(r.step); add(r.cuts);
+			p[-1] = '\n';
+			if (end - activity + (p - line) > 160 * 1024) break;
+			activity -= p - line;
+			memcpy(activity, line, p - line);
+			++rows;
+		}
+		sprintf_s(header, "[MC_ACTIVITY_V1 kept=%u omitted=%u times=us]\n", rows, m_count - rows);
+		out += header;
+		out += "frame,seq,world,pre_render,hud,subtick,sync,submit,main_pause,game_event,pads,shader_hit,shader_miss,"
+		       "vb,ib,failed,before_copy,vehicle_step_mm,cut_mask\n";
+		out.append(activity, end);
+		out += "[/MC_ACTIVITY_V1]\n";
 	}
 
 private:
@@ -155,6 +190,8 @@ private:
 		uint32_t direct, prep, replays, cached, aborts;
 		DebugSkinRender render;
 		uint32_t hud, width, height;
+		uint32_t op[TickActivity::Count], vb, ib, failed, before, cuts;
+		int32_t step;
 	};
 	std::unique_ptr<Row[]> m_rows;
 	uint32_t m_count = 0, m_unmatched = 0;

@@ -40,6 +40,7 @@
 
 #include <stdio.h>
 #include <windows.h>
+#include "core/debug_activity.h"
 
 namespace {
 
@@ -122,6 +123,8 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		            tick.gapMs, static_cast<unsigned long long>(frameId), tick.wasFocused, focused, has3DView,
 		            progress.renderAge, progress.attemptAge, progress.acceptedAge, progress.acceptedFrame, progress.replay);
 	}
+	const bool manual = mc::g_manualTrace.load(std::memory_order_relaxed);
+	if (manual && (!tick.ShouldProfile(focused) || !g_activeDev)) mc::g_tickTimers = {};
 	if (tick.ShouldProfile(focused) && g_activeDev) {
 		const float simGapMs = tick.gapMs;
 		if (tick.active && simGapMs > s_maxSimGapMs) s_maxSimGapMs = simGapMs;
@@ -162,6 +165,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 					mc::DebugSessionRecordSimTick(simGapMs, fCr, fUp, fPr, tick.texCrCnt,
 					                              tick.readbacks, tick.fonts, loop.FullTickTargetHz(), paceMs);
 				const auto &motion = mc::retained::MotionTracker::Instance();
+				if (manual) cs.activity = mc::g_tickTimers.Take(s_qpcFreq.QuadPart);
 				cs.frameSeq = g_activeDev->CurrentFrameSeq();
 				cs.readbacks = g_activeDev->DebugReadbacks(frameId, inv);
 				if (has3DView) {
@@ -171,6 +175,8 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 					cs.cameraCut = cam.LastSimSnapped();
 				}
 				if (validScene && qBeg < qEnd) {
+					cs.gameBeginQpc = qPrevEnd;
+					cs.presentBeginQpc = presentStartQpc;
 					cs.sceneBeginQpc = qBeg;
 					cs.sceneEndQpc = qEnd;
 				}

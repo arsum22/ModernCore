@@ -238,6 +238,81 @@ void TestManualTrace()
 	Check(out.size() < mc::DebugFrameTrace::kBodyLimit + 1024u, "Trace exceeds upload budget");
 }
 
+void TestIntervalCosts()
+{
+	using namespace mc;
+	TickTimers timers{};
+	timers.Add(TickActivity::Hud, 10);
+	timers.Add(TickActivity::Hud, 20);
+	const auto elapsed = timers.Take(10000000);
+	Check(elapsed.us[TickActivity::Hud] == 3 && elapsed.calls[TickActivity::Hud] == 2 &&
+	      timers.Take(10000000).us[TickActivity::Hud] == 0, "HUD spans leaked across ticks");
+	FrameReadbacks reads{};
+	for (int i = 0; i < 12; ++i)
+		reads.Record(77, 100, 200, {110, 125, 175},
+		             i < 2 ? ReadbackKind::Surface : i < 7 ? ReadbackKind::Vertex : ReadbackKind::Index, i != 11);
+	const auto r = reads.Sample(77, 0.01);
+	Check(r.count == 12 && r.vertex == 5 && r.index == 5 && r.failed == 1 && r.mapMs == 6 &&
+	      r.totalMs == 12 && !reads.Sample(78, 0.01).count, "Missing or cross-frame GPU readback");
+	DebugSessionExtraReset(true);
+	g_debugSessionActive.store(true);
+	DebugSimCpuSample s{};
+	s.frameId = 77;
+	s.frameSeq = 107;
+	s.targetHz = 100;
+	s.workMs = 14;
+	s.readbacks = r;
+	s.activity.us[TickActivity::Sync] = 12000;
+	s.activity.calls[TickActivity::Sync] = 12;
+	DebugSessionRecordSimCpu(s);
+	g_debugSessionActive.store(false);
+	std::string out;
+	DebugSessionExtraAppendReport(out);
+	Check(out.find("surface=2 vb=5 ib=5 failed=1") != out.npos, "Unclassified buffer reads");
+	Check(out.find("op=sync calls=12 totalUs=12000 worstTickUs=12000 frame=77 seq=107") != out.npos,
+	      "Zero slot time must not hide a blocked sync");
+	Check(out.find("\n77,107,0,0,0,0,12000,") != out.npos, "Missing tick-to-activity link");
+}
+
+void TestTickCoverage()
+{
+	using namespace mc;
+	for (bool manual : {true, false}) {
+		DebugSessionExtraReset(manual);
+		g_debugSessionActive.store(true);
+		DebugSimCpuSample s{};
+		s.frameId = 90;
+		s.frameSeq = 40;
+		s.targetHz = 100;
+		s.workMs = 28;
+		s.gameMs = 25;
+		s.sceneMs = 3;
+		s.sceneBeginQpc = 300;
+		s.sceneEndQpc = 330;
+		s.skin.bones = 450;
+		s.readbacks = {2, 4, 1, 2, 3};
+		DebugSessionRecordSimCpu(s);
+		++s.frameId;
+		++s.frameSeq;
+		s.workMs = 6;
+		s.gameMs = 3;
+		s.paceMs = 4;
+		s.readbacks = {};
+		DebugSessionRecordSimCpu(s);
+		s.longGap = true;
+		s.workMs = 660;
+		DebugSessionRecordSimCpu(s);
+		g_debugSessionActive.store(false);
+		std::string out;
+		DebugSessionExtraAppendReport(out);
+		Check(out.find("[MC_SIM class=over ticks=1 valid=1 workMs=28.000 gameMs=25.000 sceneMs=3.000") != out.npos,
+		      "25ms before scene wrongly hidden by scene-only diagnostics");
+		Check(out.find("[MC_SIM class=within ticks=1 valid=1 workMs=6.000") != out.npos, "Normal tick lost");
+		Check(out.find("[MC_SIM class=gap ticks=1") != out.npos, "Focused gap mixed into ordinary misses");
+		Check((out.find("[MC_ACTIVITY_V1") != out.npos) == manual, "Detailed activity must be manual only");
+	}
+}
+
 void TestActiveForensicsAndAutoFlags()
 {
 	mc::g_cfg = mc::Config{};
@@ -291,6 +366,8 @@ int main()
 	TestTearingEligibility();
 	TestActiveForensicsAndAutoFlags();
 	TestManualTrace();
+	TestTickCoverage();
+	TestIntervalCosts();
 	if (g_fails != 0) {
 		fprintf(stderr, "debug_forensics: FAILED (%d errors)\n", g_fails);
 		return 1;
