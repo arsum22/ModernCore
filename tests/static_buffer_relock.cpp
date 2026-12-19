@@ -15,6 +15,7 @@
 #pragma comment(lib, "winhttp.lib")
 #include "core/debug_diag.h"
 #include "gfx/d3d11_device9.h"
+#include "retained/instance_prelight.h"
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -111,7 +112,19 @@ int main()
 		auto *buf = create();
 		vb[i] = new D11VertexBuffer9(dev, buf, size, 0, 0, D3DPOOL_MANAGED);
 		buf->Release();
-		Check(Fill(vb[i], BYTE(i + 1)), "full VB write");
+		if (i == 0) {
+			mc::rw::RwRGBA live{15, 15, 15, 255}, overridden{108, 108, 108, 255};
+			mc::rw::RpGeometry geom{};
+			geom.preLitLum = &live;
+			mc::retained::InstancePrelightProbe probe(geom);
+			geom.preLitLum = &overridden;
+			Check(Fill(vb[i], BYTE(i + 1)), "external instance upload");
+			geom.preLitLum = &live;
+			Check(probe.Changed(), "lost client override between VB unlock and render");
+		} else {
+			Check(!g_vertexWriteObserver.notify, "probe escaped instance scope");
+			Check(Fill(vb[i], BYTE(i + 1)), "full VB write");
+		}
 	}
 	cmd->Reset(2);
 	for (unsigned i = 0; i < 30; ++i) CheckUpdate(vb[i], BYTE(i + 1));
@@ -129,8 +142,15 @@ int main()
 	auto *other = create();
 	auto *worker = new D11VertexBuffer9(dev, other, size, 0, 0, D3DPOOL_DEFAULT);
 	other->Release();
-	std::thread upload([&] { Check(Fill(worker, 85), "worker VB write"); });
-	upload.join();
+	{
+		mc::rw::RpGeometry geom{};
+		mc::rw::RwRGBA otherSource{};
+		mc::retained::InstancePrelightProbe probe(geom);
+		geom.preLitLum = &otherSource;
+		std::thread upload([&] { Check(Fill(worker, 85), "worker VB write"); });
+		upload.join();
+		Check(!probe.Changed(), "worker upload contaminated the simulation thread probe");
+	}
 	CheckUpdate(worker, 85);
 	Check(mc::Diag().readbackCnt.load() == before, "IB and worker avoid readbacks");
 	const auto *hdr = reinterpret_cast<const CmdHeader *>(cmd->CmdData());

@@ -110,6 +110,7 @@ std::atomic<uint32_t> g_rawMaxGapUs{ 0 };
 std::atomic<uint32_t> g_rawMaxBurst{ 0 };
 std::atomic<uint64_t> g_clSkip[7]{};
 std::atomic<uint64_t> g_leafRej[8]{};
+std::atomic<uint32_t> g_prelight[static_cast<unsigned>(PrelightEvent::Count)]{};
 
 inline void AtomicMaxU32(std::atomic<uint32_t> &dst, uint32_t v)
 {
@@ -133,6 +134,7 @@ void DebugDeepReset()
 	g_rawMaxGapUs.store(0, std::memory_order_relaxed);
 	g_rawMaxBurst.store(0, std::memory_order_relaxed);
 	for (auto &a : g_clSkip) a.store(0, std::memory_order_relaxed);
+	for (auto &a : g_prelight) a.store(0, std::memory_order_relaxed);
 	for (auto &a : g_leafRej) a.store(0, std::memory_order_relaxed);
 }
 
@@ -330,6 +332,11 @@ void DebugDeepRecordClSkip(uint8_t reason)
 	g_clSkip[reason].fetch_add(1u, std::memory_order_relaxed);
 }
 
+void DebugDeepRecordPrelight(PrelightEvent event)
+{
+	g_prelight[static_cast<unsigned>(event)].fetch_add(1u, std::memory_order_relaxed);
+}
+
 void DebugDeepRecordLeafReject(uint8_t reason)
 {
 	if (!IsDebugSessionActive() || reason >= 8u) return;
@@ -435,6 +442,13 @@ void DebugDeepAppendReport(std::string &out)
 	            static_cast<unsigned long long>(g_leafRej[5].load(std::memory_order_relaxed)),
 	            static_cast<unsigned long long>(g_leafRej[6].load(std::memory_order_relaxed)),
 	            static_cast<unsigned long long>(g_leafRej[7].load(std::memory_order_relaxed)));
+	out += ln;
+
+	auto prelight = [](PrelightEvent e) { return g_prelight[static_cast<unsigned>(e)].load(std::memory_order_relaxed); };
+	_snprintf_s(ln, sizeof(ln), _TRUNCATE,
+	            "  MC_PRELIGHT initial=%u verified=%u swapped=%u overrideDraws=%u customDraws=%u unverifiedDraws=%u\n",
+	            prelight(PrelightEvent::Initial), prelight(PrelightEvent::Verified), prelight(PrelightEvent::Swapped),
+	            prelight(PrelightEvent::OverrideDraw), prelight(PrelightEvent::Custom), prelight(PrelightEvent::Unverified));
 	out += ln;
 
 	// 5. 24-Row Traces

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "leaf_capture.h"
+#include "instance_prelight.h"
 #include "capture_policy.h"
 #include "car_envmap.h"
 #include "geometry_cache.h"
@@ -80,6 +81,7 @@ uint32_t       g_pendingStart          = 0u;
 uint32_t       g_pendingCount          = 0u;
 bool           g_pendingHasLit         = false;
 RwLightSnap g_pendingLights{};
+InstancePrelightCache g_instancePrelight; // [SimThread]
 uint32_t    g_sortSeq = 0;
 uint64_t    g_dbgLastSimFrame = 0;
 uint32_t    g_dbgBatchIdx = 0;
@@ -779,10 +781,18 @@ int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodePar
 				return g_origAllInOneNode(self, params);
 			}
 			bool matched = false, isDn = false, isBld = false, isCar = false, isMfx = false;
-			// Once repEntry is instanced, RxD3D9AllInOneNode never invokes icb again - so an external icb
-			// (e.g. Arizona core.asi+0x72DB0) with vanilla ricb/lcb/rcb is 100% safe for RetainedGpu after 1st draw.
+			const auto route = isCarPid ? PrelightRoute::Ordinary :
+				g_instancePrelight.Route(*atomic, !isGtaCb(icb), !isGtaCb(ricb));
+			const bool clientColors = route != PrelightRoute::Ordinary;
+			if (clientColors && g_manualTrace.load(std::memory_order_relaxed)) {
+				auto event = PrelightEvent::Unverified;
+				if (route == PrelightRoute::Observe) event = PrelightEvent::Initial;
+				else if (!isGtaCb(ricb)) event = PrelightEvent::Custom;
+				else if (g_instancePrelight.WasOverridden(*atomic->geometry)) event = PrelightEvent::OverrideDraw;
+				DebugDeepRecordPrelight(event);
+			}
 			const bool icbSafe = isGtaCb(icb) || (atomic && (atomic->repEntry != nullptr || (atomic->geometry && atomic->geometry->repEntry != nullptr)));
-			if (!g_dev->HasCustomShadersBound() && icbSafe && isGtaCb(ricb) && isGtaCb(lcb)) {
+			if (!clientColors && !g_dev->HasCustomShadersBound() && icbSafe && isGtaCb(ricb) && isGtaCb(lcb)) {
 				if (rcb == gta::kBuildingDnRenderCB && g_origBuildingDnCb) { matched = true; isDn = ResolveBuildingAtomicIsDnSeh(atomic); isBld = true; }
 				else if (rcb == gta::kBuildingRenderCB && g_origBuildingCb) { matched = true; isBld = true; }
 				else if (rcb == gta::kCarEnvMapRenderCB && g_cfg.retainedDynamic && g_origCarEnvMapCb &&
@@ -806,14 +816,24 @@ int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodePar
 				pm.TrackAtomicIf(atomic, !isCarPid);
 			} else {
 				LogExtAllInOneCallbacksOnce(icb, ricb, lcb, rcb);
-				// Leaf-Delegation Capture: let external rcb (e.g. arizona.asi) run icb/lcb & its own per-draw shader check;
-				// if it delegates to vanilla FFP (0x5D6480/0x5D77D0/0x756DF0), our leaf hook captures it cleanly with 0 flicker.
-				const bool allowDeleg = isGtaCb(lcb) && !HasGlobalGraphicOverhaulMod(g_dev->CurrentFrameId());
+				// A delegated render callback can still be drawing a client-owned vertex stream.
+				const bool nativeLighting = isGtaCb(lcb) && !HasGlobalGraphicOverhaulMod(g_dev->CurrentFrameId());
+				const bool allowDeleg = !clientColors && nativeLighting;
 				if (!allowDeleg) FlushLeafCaptureIfTransparent();
-				if (!allowDeleg || isCarPid || ShouldTrackBuildingPassthroughSeh(atomic)) pm.TrackAtomicIf(atomic, !isCarPid);
+				if (!nativeLighting || isCarPid || ShouldTrackBuildingPassthroughSeh(atomic)) pm.TrackAtomicIf(atomic, !isCarPid);
 				const bool prevCap = g_leafCapturedInNode; g_leafCapturedInNode = false;
 				g_inAllInOneFallback = !allowDeleg;
-				const int32_t r = g_origAllInOneNode(self, params);
+				int32_t r;
+				if (route == PrelightRoute::Observe) {
+					g_instancePrelight.Evict(atomic->geometry);
+					InstancePrelightProbe probe(*atomic->geometry);
+					r = g_origAllInOneNode(self, params);
+					const bool verified = r && probe.Finish(g_instancePrelight, *atomic);
+					if (g_manualTrace.load(std::memory_order_relaxed) && (verified || probe.Changed()))
+						DebugDeepRecordPrelight(verified ? PrelightEvent::Verified : PrelightEvent::Swapped);
+				} else {
+					r = g_origAllInOneNode(self, params);
+				}
 				const bool didCap = g_leafCapturedInNode; g_leafCapturedInNode = prevCap;
 				g_inAllInOneFallback = prevFb;
 				if (!didCap && IsDebugSessionActive()) DebugDeepRecordLeafReject(3u);
@@ -860,6 +880,7 @@ int32_t __cdecl hkRpGeometryDestroy(rw::RpGeometry *geom)
 {
 	if (geom && geom->refCount <= 1) {
 		FlushLeafCaptureRigidAndSkinned();
+		g_instancePrelight.Evict(geom);
 		if (g_geomCache) g_geomCache->Evict(geom);
 		if (g_skinBatch) g_skinBatch->EvictGeometry(geom);
 	}
@@ -963,6 +984,7 @@ void OnRetainedDeviceReset()
 {
 	g_pendingStart = 0u; g_pendingCount = 0u; g_sortSeq = 0; g_pendingAlphaDraws.clear();
 	g_pendingHasLit = false; g_pendingLights.valid = false;
+	g_instancePrelight.Clear();
 	if (g_geomCache) g_geomCache->Clear();
 	if (g_skinBatch) g_skinBatch->ClearCache();
 	MotionTracker::Instance().ResetAll(); PedAttachLock::Instance().ResetAll();
@@ -1040,6 +1062,7 @@ void ShutdownLeafCapture()
 	ShutdownIm3DCapture();
 	g_pendingStart = 0u; g_pendingCount = 0u;
 	g_pendingAlphaDraws.Release();
+	g_instancePrelight.Clear();
 	if (g_skinBatch) g_skinBatch->ClearCache();
 	g_skinBatch = nullptr; delete g_geomCache; g_geomCache = nullptr;
 	g_dev = nullptr; g_installed = false;

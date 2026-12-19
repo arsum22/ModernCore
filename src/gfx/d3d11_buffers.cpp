@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_resources.h"
+#include "vertex_write.h"
 #include "d3d11_cmd_stream.h"
 #include "d3d11_device9.h"
 #include "../core/debug_diag.h"
@@ -124,6 +125,7 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 		if (!IsDynamic() && !m_keepCpuShadow) std::vector<uint8_t>().swap(m_cpuBuf);
 		return D3D_OK;
 	}
+	NotifyVertexWrite();
 	if (IsDynamic()) {
 		m_cpuDirty = true;
 		const bool isDisc = (lFlags & D3DLOCK_DISCARD) != 0;
