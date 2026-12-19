@@ -260,7 +260,6 @@ private:
 		TransEvalParams tr{};
 	};
 
-	static bool  IsWhitelistedMode(int16_t mode);
 	static bool  IsFirstPersonMode(int16_t mode);
 	void         SeedModeCalibration(int16_t mode, CalibEntry &c) const;
 	bool        ReadSubCamLockFree(SubCamState &out, int64_t latchLivePoseQpc = 0) const;

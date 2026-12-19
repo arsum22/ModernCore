@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include <cstdio>
 #include "sim/replay_frustum.h"
+#include "input/camera_mode.h"
 
 namespace {
 mc::sim::ReplayFrustum g_wide;
@@ -62,6 +63,24 @@ int main()
 	Check(g_wide.sectorRad == 0, "stale turn after interpolation resumed");
 	Scan(-20.0f, 30);
 	Check(g_wide.sectorRad == 1 && g_wide.nearShellR == 42.0f, "low SimHz lost its existing guard");
+	for (int retained = 0; retained < 2; ++retained) {
+		Scan(55.0f, 20, retained != 0, false);
+		Check(g_wide.sectorRad == 0 && g_wide.nearShellR == 0.0f && g_wide.ExpandedRadius(5.0f, 80.0f) == 5.0f,
+		      "inactive 20 Hz replay scanned adjacent sectors or widened the scene");
+		Scan(-55.0f, 100, retained != 0);
+		Check(g_wide.sectorRad == 0, "inactive camera polluted the next replay heading");
+		Scan(25.0f, 20, retained != 0);
+		Check(g_wide.sectorRad == 1 && g_wide.nearShellR >= 42.0f, "20 Hz replay lost its guard on resume");
+	}
+	alignas(4) uint8_t camera[0x174 + 3 * 0x238]{};
+	camera[0x174 + 0x00c] = 4;
+	camera[0x174 + 0x238 + 0x00c] = 15;
+	camera[0x174 + 2 * 0x238 + 0x00c] = 3;
+	for (int slot : {1, 0, 1, 2, 3}) {
+		camera[0x059] = static_cast<uint8_t>(slot);
+		Scan(30.0f, 20, true, mc::input::ActiveCameraSupportsReplay(camera));
+		Check(g_wide.sectorRad == ((slot == 0 || slot == 2) ? 1 : 0), "guard used the wrong active camera");
+	}
 	if (g_failures) return 1;
 	printf("replay_frustum: PASS\n");
 	return 0;

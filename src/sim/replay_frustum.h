@@ -15,13 +15,17 @@ struct ReplayFrustum {
 
 	void Update(uint32_t simHz, bool retained, bool replay, float sinH, float cosH)
 	{
+		if (!replay) {
+			*this = {};
+			return;
+		}
 		// Measured SimHz would feed the extra draw cost back into the next scan.
 		const float hz = simHz ? static_cast<float>(simHz) : 100.0f;
 		const float simMs = 1000.0f / (std::max)(hz, 10.0f);
 		float t = (std::clamp)((simMs - 12.5f) / 17.5f, 0.0f, 1.0f);
 		constexpr float kBaseGuard = 0.22f;
 		constexpr float kGuardRange = 0.85f;
-		const bool track = retained && replay && std::isfinite(sinH) && std::isfinite(cosH);
+		const bool track = retained && std::isfinite(sinH) && std::isfinite(cosH);
 		if (track && m_hasHeading) {
 			// Replay can span the next camera publish plus live input (#63179). Two heading
 			// chords bound that sweep at constant turn rate, including across +/-pi.

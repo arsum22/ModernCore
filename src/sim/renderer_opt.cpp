@@ -4,6 +4,7 @@
 #include "decoupled_loop.h"
 
 #include "../core/config.h"
+#include "../input/camera_mode.h"
 #include "../core/debug_activity.h"
 #include "../core/log.h"
 #include "../core/patch.h"
@@ -437,7 +438,9 @@ void __cdecl HkScanSectorList(int sx, int sy)
 		if (g_cfg.decoupledTick && g_cfg.cameraInterp && SentinelLevel() >= DegradeLevel::kL4UniversalUltra) {
 			float sinH, cosH;
 			GetHeadingSinCos(sinH, cosH);
-			g_wide.Update(g_cfg.simHz, g_retainedReady, IsSubTickInterpActive(), sinH, cosH);
+			const auto *camera = reinterpret_cast<const uint8_t *>(kTheCamera);
+			const bool replay = IsSubTickInterpActive() && input::ActiveCameraSupportsReplay(camera);
+			g_wide.Update(g_cfg.simHz, g_retainedReady, replay, sinH, cosH);
 		} else {
 			g_wide = {};
 		}

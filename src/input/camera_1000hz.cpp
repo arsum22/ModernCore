@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "camera_1000hz.h"
+#include "camera_mode.h"
 #include "camera_debug.h"
 #include "raw_input_thread.h"
 #include "../retained/local_live_pose.h"
@@ -25,9 +26,9 @@ namespace mc::input {
 namespace {
 
 // Verified CCamera (0xB6F028) & CCam (stride 0x238) offsets from gtasa-pc-matching/src/Game/Core/Camera.h.
-constexpr uintptr_t kOffJustSwitched = 0x02Au, kOffWideScreenOn = 0x03Du, kOffTransitionState = 0x058u, kOffActiveCam = 0x059u;
-constexpr uintptr_t kOffCamsArray = 0x174u, kCamStride = 0x238u, kOffVectorTrackScript = 0xC8Cu, kOffVectorMoveScript = 0xCECu;
-constexpr uintptr_t kCamOffMode = 0x00Cu, kCamOffFov = 0x0B4u, kCamOffTargetEntity = 0x21Cu;
+constexpr uintptr_t kOffJustSwitched = 0x02Au, kOffWideScreenOn = 0x03Du, kOffTransitionState = 0x058u;
+constexpr uintptr_t kOffVectorTrackScript = 0xC8Cu, kOffVectorMoveScript = 0xCECu;
+constexpr uintptr_t kCamOffFov = 0x0B4u, kCamOffTargetEntity = 0x21Cu;
 constexpr uintptr_t kPlaceableOffSimplePos = 0x004u, kPlaceableOffMatrixPtr = 0x014u, kEntityOffRwObject = 0x018u, kMatrixOffPos = 0x030u;
 constexpr float kPi = 3.14159265358979323846f, kTwoPi = 6.28318530717958647692f;
 
@@ -320,16 +321,6 @@ void Camera1000Hz::Shutdown()
 void Camera1000Hz::NotifySimTickStarted()
 {
 	InterlockedIncrement(&m_simTickId);
-}
-
-bool Camera1000Hz::IsWhitelistedMode(int16_t mode)
-{
-	switch (mode) {
-	case 4: case 3: case 18: case 22: case 53: case 55: case 65:
-	case 7: case 34: case 45: case 46: case 8: case 51: case 16:
-		return true;
-	default: return false;
-	}
 }
 
 bool Camera1000Hz::IsFirstPersonMode(int16_t mode)
