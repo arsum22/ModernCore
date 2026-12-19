@@ -5,6 +5,17 @@
 
 namespace mc::sim {
 
+// 0x554992 sends occluded entities through the ordinary queue even in a near or forward sector.
+inline bool ShouldRequestSectorModel(bool nearOrFacing, bool loaded, bool occluded,
+                                     uint8_t &loadingPriority, int32_t pending)
+{
+	if (nearOrFacing && (loaded || !occluded)) {
+		if (!loaded) loadingPriority = 1u;
+		return true;
+	}
+	return !loadingPriority || pending < 1;
+}
+
 // Installs SSE2 CCamera::IsSphereVisible, FLA-safe fused CEntity::GetIsOnScreen,
 // prefetched trig-free CRenderer::ScanSectorList / ScanBigBuildingList / SetupBigBuildingVisibility,
 // and finger-indexed CLinkList<AlphaObjectInfo>::InsertSorted (0x733910).

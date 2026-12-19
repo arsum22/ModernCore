@@ -80,8 +80,8 @@ constexpr uintptr_t kCamPos               = 0xB76870u;
 constexpr uintptr_t kCamHeading           = 0xB7684Cu;
 constexpr uintptr_t kNoOfInvisEnts        = 0xB7683Cu;
 constexpr uintptr_t kNoOfVisEnts          = 0xB76844u;
-constexpr uintptr_t kInSectorPoly         = 0xB76850u;
-constexpr uintptr_t kLoadingPriority      = 0xB76851u;
+constexpr uintptr_t kLoadingPriority      = 0xB76850u;
+constexpr uintptr_t kInTheSky             = 0xB76851u;
 constexpr uintptr_t kScanLists            = 0xC8E0C8u;
 constexpr uintptr_t kDisableStreaming     = 0x9654B0u;
 constexpr uintptr_t kNumModelsRequested   = 0x8E4CB8u;
@@ -553,22 +553,17 @@ void __cdecl HkScanSectorList(int sx, int sy)
 					break;
 				if (!g_fnGetIsOnScreenScan(ent, nullptr))
 					break;
-				if (*reinterpret_cast<const uint8_t *>(kLoadingPriority) != 0u)
+				if (*reinterpret_cast<const uint8_t *>(kInTheSky) != 0u)
 					break;
 				const int midS = ReadModelId(ent, g_unsignedIdStream);
 				const uint8_t loadSt = (midS >= 0) ? streamStates[static_cast<size_t>(midS) * 20u] : 1u;
-				if (loadSt != 1u) {
-					const bool occ = (*reinterpret_cast<const int32_t *>(kNumActiveOccluders) != 0) &&
-					                 reinterpret_cast<IsOccludedFn>(kFnIsOccluded)(ent, nullptr);
-					if (!occ && bRequest)
-						*reinterpret_cast<uint8_t *>(kInSectorPoly) = 1u;
-					if (!bRequest && *reinterpret_cast<const uint8_t *>(kInSectorPoly) != 0u &&
-					    *reinterpret_cast<const int32_t *>(kNumModelsRequested) >= 1)
-						break;
-				} else if (!bRequest && *reinterpret_cast<const uint8_t *>(kInSectorPoly) != 0u &&
-				           *reinterpret_cast<const int32_t *>(kNumModelsRequested) >= 1) {
+				const bool loaded = loadSt == 1u;
+				const bool occluded = bRequest && !loaded && *reinterpret_cast<const int32_t *>(kNumActiveOccluders) != 0 &&
+				                      reinterpret_cast<IsOccludedFn>(kFnIsOccluded)(ent, nullptr);
+				if (!ShouldRequestSectorModel(bRequest, loaded, occluded,
+				                              *reinterpret_cast<uint8_t *>(kLoadingPriority),
+				                              *reinterpret_cast<const int32_t *>(kNumModelsRequested)))
 					break;
-				}
 				const int midR = ReadModelId(ent, g_unsignedIdReq);
 				reinterpret_cast<RequestModelFn>(kFnRequestModel)(midR, 0);
 				break;
