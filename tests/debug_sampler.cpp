@@ -116,5 +116,39 @@ int main()
 	if (phases.find("f=44 phase=game samples=2") == phases.npos || phases.find("sceneSamples=1") == phases.npos) return 5;
 	if (phases.find("entries=6 forwarded=2 simOnly=4 nested=0 totalUs=337680") == phases.npos ||
 	    phases.find("peakUserUs=10 peakKernelUs=15 stackSamples=1 ") == phases.npos) return 12;
+	// Arizona #175725 had four different stacks in the worst scene. A single most
+	// frequent stack chose an arbitrary address and lost the order of the reads.
+	std::vector<ProfSample> frozen;
+	for (unsigned i = 0; i < 12; ++i) {
+		ProfSample row{};
+		row.qpc = 350 + i;
+		row.depth = 1;
+		row.frames[0] = 20 - i;
+		row.readQpc = row.qpc + 1;
+		row.readOps = 100 + i;
+		row.readBytes = 5000000000ULL + i * 4096u;
+		frozen.push_back(row);
+	}
+	auto report = [&](bool requested) {
+		g_samples = frozen;
+		g_requested = requested;
+		std::string text;
+		AppendCpuProfilerReport(text, 0, &tick, 1);
+		return text;
+	};
+	tick.sceneEndQpc = tick.presentBeginQpc = 354;
+	const auto four = report(true);
+	if (four.find("[MC_SCENE_SAMPLE frame=44 sample=1/4 ") == four.npos ||
+	    four.find("[MC_SCENE_SAMPLE frame=44 sample=4/4 ") == four.npos ||
+	    four.find("procReadOps=1 procReadBytes=4096]") == four.npos ||
+	    four.find("procReadOps=-1 procReadBytes=-1]") == four.npos) {
+		puts("FAIL scene report dropped distinct samples or attributed reads beyond the scene");
+		return 13;
+	}
+	tick.sceneEndQpc = tick.presentBeginQpc = 380;
+	const auto many = report(true);
+	if (many.find("sample=12/12 ") == many.npos || many.find("sample=8/12 ") != many.npos ||
+	    many.find("procReadOps=5 procReadBytes=20480]") == many.npos) return 14;
+	if (report(false).find("[MC_SCENE_SAMPLE") != std::string::npos) return 15;
 	puts("debug_sampler: PASS early start, stop, repeated sessions, unavailable thread, silent isolation");
 }

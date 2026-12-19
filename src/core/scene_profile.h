@@ -19,6 +19,8 @@ struct ProfSample {
 };
 
 struct SceneProfile {
+	static constexpr uint32_t kTraceLimit = 8;
+	const ProfSample *chronological[kTraceLimit]{};
 	const ProfSample *stack = nullptr;
 	uint32_t total = 0, matching = 0;
 	int64_t readSpan = 0, sampleTicks = 0;
@@ -47,6 +49,9 @@ inline SceneProfile ProfileScene(const std::vector<ProfSample> &samples, int64_t
 		result.readBytes = it->readBytes - first->readBytes;
 	}
 	result.total = static_cast<uint32_t>(rows.size());
+	// Save the beginning and the last sample before the frequency sort destroys temporal order.
+	for (uint32_t i = 0; i < result.total && i < SceneProfile::kTraceLimit; ++i)
+		result.chronological[i] = (i + 1 == SceneProfile::kTraceLimit) ? rows.back() : rows[i];
 	const auto less = [](const ProfSample *a, const ProfSample *b) {
 		return std::lexicographical_compare(a->frames, a->frames + a->depth, b->frames, b->frames + b->depth);
 	};

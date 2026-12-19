@@ -412,10 +412,10 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 	if (count) out += "\n[7e.1 SCENE STACK SAMPLES / VEHICLE STEP (-1 = unavailable)]\n";
 	for (uint32_t i = 0; i < count; ++i) {
 		const auto &t = ticks[i];
-		const auto appendStack = [&](const SceneProfile &scene) {
-			if (scene.stack) {
-				for (uint8_t j = 0; j < scene.stack->depth; ++j) {
-					const auto ip = scene.stack->frames[j];
+		const auto appendStack = [&](const ProfSample *stack) {
+			if (stack) {
+				for (uint8_t j = 0; j < stack->depth; ++j) {
+					const auto ip = stack->frames[j];
 					if (const auto *m = FindMod(modsRef, ip)) {
 						_snprintf_s(line, sizeof(line), _TRUNCATE, " %s%s+0x%X", j ? "<- " : "", m->name,
 						            static_cast<unsigned>(ip - m->base));
@@ -434,7 +434,7 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 				_snprintf_s(line, sizeof(line), _TRUNCATE, "  f=%llu phase=%s samples=%u sameStack=%u",
 				            static_cast<unsigned long long>(t.frameId), phase, window.total, window.matching);
 				out += line;
-				appendStack(window);
+				appendStack(window.stack);
 			};
 			appendWindow("game", t.gameBeginQpc, t.sceneBeginQpc);
 			appendWindow("post", t.sceneEndQpc, t.presentBeginQpc);
@@ -447,7 +447,27 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 		            t.prevStepCm, t.prevTickMs, t.vehicleCut, t.cameraCut, t.readbacks.count, t.readbacks.totalMs,
 		            t.readbacks.beforeCopyMs, t.readbacks.mapMs, t.readbacks.worstMs, scene.total, scene.matching);
 		out += line;
-		appendStack(scene);
+		appendStack(scene.stack);
+		if (scene.total > 1) {
+			const ProfSample *prev = nullptr;
+			for (uint32_t j = 0; j < SceneProfile::kTraceLimit && scene.chronological[j]; ++j) {
+				const auto *row = scene.chronological[j];
+				const bool inside = row->readQpc >= row->qpc && row->readQpc < t.sceneEndQpc;
+				const bool valid = inside && prev && row->readQpc > prev->readQpc &&
+				                   row->readOps >= prev->readOps && row->readBytes >= prev->readBytes;
+				const uint32_t ordinal = (j + 1 == SceneProfile::kTraceLimit) ? scene.total : j + 1;
+				_snprintf_s(line, sizeof(line), _TRUNCATE,
+				            "[MC_SCENE_SAMPLE frame=%llu sample=%u/%u atMs=%.3f readSpanMs=%.3f "
+				            "procReadOps=%lld procReadBytes=%lld]",
+				            t.frameId, ordinal, scene.total, (row->qpc - t.sceneBeginQpc) * costMs,
+				            valid ? (row->readQpc - prev->readQpc) * costMs : 0.0,
+				            valid ? static_cast<int64_t>(row->readOps - prev->readOps) : -1LL,
+				            valid ? static_cast<int64_t>(row->readBytes - prev->readBytes) : -1LL);
+				out += line;
+				appendStack(row);
+				prev = inside ? row : nullptr;
+			}
+		}
 		if (t.activity.calls[TickActivity::GameEvent]) {
 			const auto &ev = t.activity.event;
 			const auto peak = profiled ? ProfileScene(g_samples, ev.begin, ev.end) : SceneProfile{};
