@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
+#include "build_identity.h"
 #include "debug_session_cam_deep.h"
 #include "config.h"
 #include "debug_diag.h"
@@ -330,6 +331,7 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	            "ModernCore 1.3 beta unstable Forensic Debug Session (%.2fs / target %us) | Build %s %s\n",
 	            durSec, snap.targetSec, __DATE__, __TIME__);
 	out += line;
+	out += MC_BUILD_LINE "\n";
 	if (snap.noteAnsi[0]) {
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "User Note: %s\n", snap.noteAnsi);
 		out += line;
@@ -643,6 +645,7 @@ void FinalizeAndUploadSession()
 	auto *fa = new (std::nothrow) FinalizeArgs;
 	AcquireSRWLockExclusive(&g_lock);
 	const bool active = g_debugSessionActive.exchange(false, std::memory_order_acq_rel);
+	g_manualTrace.store(false, std::memory_order_relaxed);
 	if (!fa || !active) {
 		const uint32_t ticket = active ? g_sess.dumpTicket : 0;
 		ReleaseSRWLockExclusive(&g_lock);
@@ -737,8 +740,8 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 			: "-> ModernCore: запись на %u сек в ModernCore.log (офлайн)", seconds);
 #else
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.english
-			? "{FF6EC7}<ModernCore> {FFFFFF}Deep debug started for {A8FFB0}%us {CCCCCC}(all FPS/Present/Sim/Flicker/CF/CL telemetry -> auto-upload)"
-			: "{FF6EC7}<ModernCore> {FFFFFF}Дебаг запущен на {A8FFB0}%u сек {CCCCCC}(FPS/Present/Sim/мерцание/CF/CL -> авто-отправка на сервер)", seconds);
+			? "{FF6EC7}<ModernCore %.8s> {FFFFFF}Debug started for {A8FFB0}%us {CCCCCC}(frame trace -> auto-upload)"
+			: "{FF6EC7}<ModernCore %.8s> {FFFFFF}Дебаг на {A8FFB0}%u сек {CCCCCC}(данные кадров -> авто-отправка на сервер)", MC_BUILD_COMMIT, seconds);
 #endif
 		SendSampChatInfo(msg);
 		LogInfo("DebugSession: started for %us (note='%s')", seconds, noteAnsi ? noteAnsi : "");
@@ -913,6 +916,7 @@ void DebugSessionRecordExecInfo(const DebugExecSnapshot &s)
 {
 	if (!g_debugSessionActive.load(std::memory_order_relaxed))
 		return;
+	DebugSessionTraceExec(s);
 	bool armDumpNow = false;
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {

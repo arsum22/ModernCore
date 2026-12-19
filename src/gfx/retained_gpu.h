@@ -2,6 +2,7 @@
 #pragma once
 
 #include "retained_shaders.h"
+#include "../core/debug_skin.h"
 #include "tex_array_pool.h"
 
 #include <d3d9.h>
@@ -234,6 +235,8 @@ public:
 	                            uint32_t frameSeq = 0u, uint32_t *outMaps = nullptr);
 	void SetAnisoTier(uint8_t tier) { m_anisoTier = tier; }
 	void SetPrepSkipDraw(bool en) { m_prepSkipDraw = en; }
+	void BeginSkinTrace(bool active) { m_traceSkin = active; m_skinTrace = {}; }
+	DebugSkinRender SkinTrace() const { return m_skinTrace; }
 	void FlushPrepSkipUploads();
 	void SetReplayCfMul(float r, float g, float b) { m_cfMul[0] = r; m_cfMul[1] = g; m_cfMul[2] = b; }
 	uint32_t PoolEpoch() const { return m_texPool.Epoch(); }
@@ -273,6 +276,8 @@ public:
 	uint32_t FrameMapCalls() const { return m_frameMapCalls; }
 
 private:
+	bool m_traceSkin = false; // [RenderThread] One execution, excluding cached CL playback.
+	DebugSkinRender m_skinTrace{};
 	struct alignas(16) GpuDrawItem {
 		float    worldRow0[4];
 		float    worldRow1[4];

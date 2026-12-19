@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../core/debug_cpu_profiler.h"
+#include "../core/debug_skin.h"
 #include "async_upload_queue.h"
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
@@ -265,7 +266,9 @@ public:
 		uint32_t im3d        = 0;
 		uint32_t passthrough = 0;
 		uint32_t worldText   = 0;
+		DebugSkinCapture skin{};
 	};
+	DebugSkinCapture &SkinCaptureStats() { return m_curStats.skin; } // [SimThread]
 	void                 SetRetainedCallbacks(RetainedCallbackFn flushFn, RetainedCallbackFn resetFn,
 	                                          RetainedCallbackFn flushIfTransFn = nullptr,
 	                                          RetainedCallbackFn flushIfLitFn   = nullptr);

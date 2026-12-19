@@ -57,6 +57,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	if (TryExecuteReplayCl(buf, isReplay, dumping, liveViewOverride, mainRtv, overrideMainRtv, subTickAlpha, projScale, radarDYaw, clDirectBb))
 		return clDirectBb;
 	const bool keepReplay = (!isReplay && preserveReplay);
+	m_retained.BeginSkinTrace(!keepReplay && g_manualTrace.load(std::memory_order_relaxed));
 	m_preserveReplayActive = keepReplay; m_inReplayExec = isReplay;
 	m_curRepMapCnt = 0u; m_curRepExtraDraws = 0u;
 	m_replayLiveView = liveViewOverride; m_replayProjScale = projScale; m_replayRadarDYaw = radarDYaw;
@@ -970,7 +971,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		m_curRtv = nullptr;
 		if (mainColorRes) mainColorRes->Release();
 		if (IsDebugSessionActive())
-			DebugSessionRecordExecInfo({ buf.FrameSeq(), mtInfo.hudSpanCount, passDrawCnt, m_curRtW, m_curRtH, { mtInfo.cfFold.kRgb[0], mtInfo.cfFold.kRgb[1], mtInfo.cfFold.kRgb[2] }, mtInfo.cfFold.valid ? (useInShaderCf ? 2u : 1u) : 0u, true, mtInfo.cfFold.valid, mtInfo.cfFold.inShaderOk, useInShaderCf, directToBb, effReusesOff, effBindsMain2, mtInfo.overwritesMainFirst, true, clOk, !clOk, m_clAbortReason });
+			DebugSessionRecordExecInfo({ buf.FrameSeq(), mtInfo.hudSpanCount, passDrawCnt, m_curRtW, m_curRtH, { mtInfo.cfFold.kRgb[0], mtInfo.cfFold.kRgb[1], mtInfo.cfFold.kRgb[2] }, mtInfo.cfFold.valid ? (useInShaderCf ? 2u : 1u) : 0u, true, mtInfo.cfFold.valid, mtInfo.cfFold.inShaderOk, useInShaderCf, directToBb, effReusesOff, effBindsMain2, mtInfo.overwritesMainFirst, true, clOk, !clOk, m_clAbortReason, m_retained.SkinTrace() });
 		if (m_activeCfMulOn) ApplyActiveCfMul(false, mtInfo.cfFold);
 		m_preserveReplayActive = false; m_inReplayExec = false;
 		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
@@ -1012,7 +1013,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	}
 	if (mainColorRes) mainColorRes->Release();
 	if (IsDebugSessionActive() && !keepReplay) {
-		DebugSessionRecordExecInfo({ buf.FrameSeq(), mtInfo.hudSpanCount, passDrawCnt, m_curRtW, m_curRtH, { mtInfo.cfFold.kRgb[0], mtInfo.cfFold.kRgb[1], mtInfo.cfFold.kRgb[2] }, mtInfo.cfFold.valid ? (useInShaderCf ? 2u : 1u) : 0u, isReplay, mtInfo.cfFold.valid, mtInfo.cfFold.inShaderOk, useInShaderCf, directToBb, effReusesOff, effBindsMain2, mtInfo.overwritesMainFirst, false, false, false });
+		DebugSessionRecordExecInfo({ buf.FrameSeq(), mtInfo.hudSpanCount, passDrawCnt, m_curRtW, m_curRtH, { mtInfo.cfFold.kRgb[0], mtInfo.cfFold.kRgb[1], mtInfo.cfFold.kRgb[2] }, mtInfo.cfFold.valid ? (useInShaderCf ? 2u : 1u) : 0u, isReplay, mtInfo.cfFold.valid, mtInfo.cfFold.inShaderOk, useInShaderCf, directToBb, effReusesOff, effBindsMain2, mtInfo.overwritesMainFirst, false, false, false, nullptr, m_retained.SkinTrace(), prepSkip });
 		DebugSessionRecordMsaaFrame(dbgMsaaCnt, msaa2dActive, m_curRtW, m_curRtH);
 	}
 	if (m_activeCfMulOn) ApplyActiveCfMul(false, mtInfo.cfFold);

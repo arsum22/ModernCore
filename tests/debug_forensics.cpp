@@ -177,6 +177,63 @@ void TestTearingEligibility()
 	mc::g_debugSessionActive.store(false, std::memory_order_relaxed);
 }
 
+void TestManualTrace()
+{
+	for (bool manual : {true, false}) {
+		mc::DebugSessionExtraReset(manual);
+		mc::g_debugSessionActive.store(true);
+		mc::DebugSimCpuSample s{};
+		s.frameId = 54511;
+		s.frameSeq = 804;
+		s.workMs = 46.76f;
+		s.gameMs = 10.2f;
+		s.sceneMs = 36.24f;
+		s.skin = {49, 3, 2, 7, 333};
+		mc::DebugSessionRecordSimCpu(s);
+		mc::DebugExecSnapshot exec{};
+		exec.frameSeq = 803;
+		mc::DebugSessionTraceExec(exec);
+		exec.frameSeq = 804;
+		exec.prepSkip = true;
+		mc::DebugSessionTraceExec(exec);
+		exec.prepSkip = false;
+		exec.isReplay = true;
+		exec.skin = {78, 9, 4};
+		exec.clAbort = true;
+		mc::DebugSessionTraceExec(exec);
+		exec.clAbort = false;
+		exec.clRecord = exec.clExec = true;
+		mc::DebugSessionTraceExec(exec);
+		exec.clRecord = false;
+		mc::DebugSessionTraceExec(exec);
+		mc::g_debugSessionActive.store(false);
+		std::string out;
+		mc::DebugSessionExtraAppendReport(out);
+		Check((out.find("[MC_TRACE_V1 ") != std::string::npos) == manual, "Trace must be manual-only");
+		Check((out.find(",54511,804,46760,10200,36240,") != std::string::npos) == manual,
+		      "Missing per-tick timings linked to frame and submission");
+		if (manual) {
+			Check(out.find("kept=1 omitted=0 unmatchedExec=1]") != std::string::npos, "Old replay joined to wrong tick");
+			Check(out.find(",49,3,2,7,333,0,1,1,1,1,78,9,4,0,0,0\n") != std::string::npos,
+			      "Incorrect capture, replay or CL reuse attribution");
+		}
+	}
+	mc::DebugFrameTrace ring;
+	ring.Reset(true);
+	for (uint32_t i = 0; i < mc::DebugFrameTrace::kCapacity + 2; ++i) {
+		mc::DebugSimCpuSample s{};
+		s.frameId = i;
+		s.frameSeq = i;
+		ring.Sim(s, i);
+	}
+	std::string out;
+	ring.Append(out);
+	Check(out.find("total=8194 kept=8192 omitted=2") != std::string::npos, "Ring loss not reported");
+	Check(out.find("\n2,2,2,") < out.find("\n8193,8193,8193,") && out.find("\n1,1,1,") == std::string::npos,
+	      "Trace is not chronological after wrapping");
+	Check(out.size() < mc::DebugFrameTrace::kBodyLimit + 1024u, "Trace exceeds upload budget");
+}
+
 void TestActiveForensicsAndAutoFlags()
 {
 	mc::g_cfg = mc::Config{};
@@ -229,6 +286,7 @@ int main()
 	TestFullTickBudget();
 	TestTearingEligibility();
 	TestActiveForensicsAndAutoFlags();
+	TestManualTrace();
 	if (g_fails != 0) {
 		fprintf(stderr, "debug_forensics: FAILED (%d errors)\n", g_fails);
 		return 1;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "core/config.h"
+#include "core/build_identity.h"
 #include "core/frame_spikes.h"
 #include "core/debug_diag.h"
 #include "core/sim_tick_diagnostics.h"
@@ -175,6 +176,11 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				}
 				const auto ds = g_activeDev->LastFrameDrawStats();
 				cs.rigid = ds.rigid;
+				cs.skinned = ds.skinned;
+				cs.im3d = ds.im3d;
+				cs.worldText = ds.worldText;
+				cs.skin = ds.skin;
+				cs.targetHz = tick.active ? loop.FullTickTargetHz() : 0u;
 				cs.pass  = ds.passthrough;
 				mc::DebugSessionRecordSimCpu(cs);
 			}
@@ -381,6 +387,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 			return TRUE;
 		}
 		mc::LogInit();
+		mc::LogInfo(MC_BUILD_LINE);
 		if (mc::StartupDiagnosticsEnabled())
 			mc::LogInfo("DIAG: startup build=%s %s pid=%lu", __DATE__, __TIME__, GetCurrentProcessId());
 		mc::LogInfo("Config: En=%d Tear=%d Async=%d Bdl=%d Font=%d D3dxCopy=%d Ret=%d/%d/%d HiZ=%d Decoupled=%d Raw1000=%d SimHz=%u PedTick=%u MaxFps=%u",

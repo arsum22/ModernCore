@@ -336,11 +336,15 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 	float bf[4] = {};
 
 	for (const SkinnedInstRun &r : runs) {
-		if (r.indexCount == 0 || r.instanceCount == 0)
+		if (r.indexCount == 0 || r.instanceCount == 0) {
+			if (m_traceSkin) m_skinTrace.rejected += r.instanceCount;
 			continue;
+		}
 		const bool useLocalLive = hasLiveLocalPed && (r.isLocalPed != 0u);
-		if (!useLocalLive && !SphereInFrustumSk(r.boundSphere, cb.frustumPlanes))
+		if (!useLocalLive && !SphereInFrustumSk(r.boundSphere, cb.frustumPlanes)) {
+			if (m_traceSkin) m_skinTrace.culled += r.instanceCount;
 			continue;
+		}
 		if (r.alphaBlend != curAlphaBlend) {
 			curAlphaBlend = r.alphaBlend;
 			m_ctx->OMSetBlendState(curAlphaBlend ? m_bsAlpha : m_bsOpaque, bf, 0xFFFFFFFFu);
@@ -410,6 +414,7 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 			m_ctx->DrawIndexedInstanced(r.indexCount, r.instanceCount, r.indexStart,
 			                            static_cast<INT>(r.baseVertex), r.startInstance);
 		}
+		if (m_traceSkin) m_skinTrace.submitted += r.instanceCount;
 		++m_lastDrawCalls;
 		++m_frameDrawCalls;
 	}
@@ -424,6 +429,7 @@ void RetainedGpuRenderer::ExecuteSkinnedBatch(const RetainedFrameEnv &env, const
 {
 	if (!m_dev || !m_ctx || !m_skinVb || !m_skinIb || !m_boneBuf[m_ringIdx] || !m_drawBuf[m_ringIdx] || !m_frameCbSlots[0] || !m_identIdsVb ||
 	    !items || count == 0 || !boneFloat4s || float4Count == 0) {
+		if (m_traceSkin) m_skinTrace.rejected += count;
 		m_hasPendingRawEnv = false;
 		return;
 	}
@@ -455,6 +461,7 @@ void RetainedGpuRenderer::ExecuteSkinnedBatch(const RetainedFrameEnv &env, const
 	}
 
 	const uint32_t nItems = (std::min)(count, kMaxDrawsPerBatch);
+	if (m_traceSkin) m_skinTrace.rejected += count - nItems;
 	const uint32_t nF4    = (std::min)(float4Count, kMaxBoneFloat4s);
 	const bool canCache   = !isReplay && m_frameCacheValid;
 

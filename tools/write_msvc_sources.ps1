@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 param(
     [Parameter(Mandatory = $true)][string]$RepoRoot,
-    [Parameter(Mandatory = $true)][string]$OutputPath
+    [Parameter(Mandatory = $true)][string]$OutputPath,
+    [string]$BuildInfoPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,3 +19,28 @@ if ($duplicates) {
 
 $paths = $units | ForEach-Object { '"src\' + $_.FullName.Substring($src.Length + 1) + '"' }
 Set-Content -LiteralPath $OutputPath -Value $paths -Encoding Unicode
+
+if ($BuildInfoPath) {
+    $commit = "unknown"
+    $state = "unknown"
+    $channel = "local"
+    # Archives must never inherit an unrelated parent repository's identity.
+    if ((Test-Path -LiteralPath (Join-Path $RepoRoot ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        $head = git -C $RepoRoot rev-parse --verify HEAD
+        if ($LASTEXITCODE -eq 0 -and $head -cmatch '^[0-9a-f]{40}$') {
+            $commit = $head
+            $changes = git -C $RepoRoot status --porcelain --untracked-files=normal -- src tools build.bat
+            if ($LASTEXITCODE -eq 0) {
+                $state = if ($changes) { "modified" } else { "clean" }
+            }
+        }
+    }
+    if ($env:GITHUB_ACTIONS -eq "true" -and $env:GITHUB_SHA -eq $commit -and $state -eq "clean") {
+        $channel = "ci"
+    }
+    Set-Content -LiteralPath $BuildInfoPath -Encoding Ascii -Value @(
+        "#define MC_BUILD_COMMIT ""$commit"""
+        "#define MC_BUILD_STATE ""$state"""
+        "#define MC_BUILD_CHANNEL ""$channel"""
+    )
+}

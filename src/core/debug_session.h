@@ -2,6 +2,7 @@
 #pragma once
 
 #include "readback_profile.h"
+#include "debug_skin.h"
 
 #include <atomic>
 #include <stdint.h>
@@ -79,8 +80,11 @@ struct DebugExecSnapshot {
 	bool     clExec              = false;
 	bool     clAbort             = false;
 	const char *clAbortReason    = nullptr;
+	DebugSkinRender skin{};
+	bool prepSkip = false;
 };
 
+void DebugSessionTraceExec(const DebugExecSnapshot &snap);
 void DebugSessionRecordExecInfo(const DebugExecSnapshot &snap);
 void DebugSessionRecordClInvalidation(uint32_t frameSeq, const char *reason);
 void DebugSessionRecordCfReject(uint32_t frameSeq, const char *reason);
@@ -123,6 +127,8 @@ struct DebugSimCpuSample {
 	float    texUpMs    = 0.0f;
 	uint32_t rigid      = 0;
 	uint32_t pass       = 0;
+	uint32_t skinned = 0, im3d = 0, worldText = 0, targetHz = 0;
+	DebugSkinCapture skin{};
 };
 void DebugSessionRecordSimCpu(const DebugSimCpuSample &s);
 void DebugSessionRecordMotionFrame(uint32_t movingCnt, uint32_t wheelFb, uint32_t snaps,

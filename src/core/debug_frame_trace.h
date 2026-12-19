@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#pragma once
+
+#include "debug_session.h"
+
+#include <charconv>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <new>
+
+namespace mc {
+
+// [SimThread, RenderThread] The caller serializes writes with g_extraLock.
+// A row is published before SubmitSlot. Replays refer to the same sequence.
+class DebugFrameTrace {
+public:
+	static constexpr uint32_t kCapacity = 8192;
+	static constexpr size_t kBodyLimit = 1024u * 1024u;
+
+	void Reset(bool manual)
+	{
+		*this = {};
+		m_manual = manual;
+		if (manual) m_rows.reset(new (std::nothrow) Row[kCapacity]);
+	}
+
+	bool Enabled() const { return m_rows != nullptr; }
+
+	void Sim(const DebugSimCpuSample &s, uint32_t elapsedUs)
+	{
+		if (!m_rows) return;
+		auto &r = m_rows[m_count++ % kCapacity];
+		r = {};
+		r.us = elapsedUs;
+		r.id = s.frameId;
+		r.seq = s.frameSeq;
+		r.work = Us(s.workMs);
+		r.game = Us(s.gameMs);
+		r.scene = Us(s.sceneMs);
+		r.post = Us(s.endToPreMs);
+		r.pace = Us(s.paceMs);
+		r.wait = Us(s.waitSlotMs);
+		r.present = Us(s.presentMs);
+		r.create = Us(s.texCrMs);
+		r.upload = Us(s.texUpMs);
+		r.rb = s.readbacks.count;
+		r.rbUs = Us(s.readbacks.totalMs);
+		r.mapUs = Us(s.readbacks.mapMs);
+		r.target = s.targetHz;
+		r.camera = s.cameraMode;
+		r.gap = s.longGap;
+		r.valid = s.sceneEndQpc > s.sceneBeginQpc;
+		r.rigid = s.rigid;
+		r.skin = s.skinned;
+		r.im3d = s.im3d;
+		r.pass = s.pass;
+		r.text = s.worldText;
+		r.capture = s.skin;
+	}
+
+	void Exec(const DebugExecSnapshot &s)
+	{
+		if (!m_rows) return;
+		// Bound lookup even on an old pinned replay. Never associate by nearest time.
+		for (uint32_t i = 0; i < m_count && i < 16; ++i) {
+			auto &r = m_rows[(m_count - 1 - i) % kCapacity];
+			if (r.seq != s.frameSeq) continue;
+			if (s.clAbort) { ++r.aborts; return; }
+			if (s.clExec && !s.clRecord) { ++r.cached; return; }
+			if (s.prepSkip) { ++r.prep; return; }
+			if (s.isReplay) ++r.replays;
+			else ++r.direct;
+			r.render.submitted += s.skin.submitted;
+			r.render.culled += s.skin.culled;
+			r.render.rejected += s.skin.rejected;
+			r.hud += s.hudSpans;
+			r.width = s.rtW;
+			r.height = s.rtH;
+			return;
+		}
+		++m_unmatched;
+	}
+
+	// [Report worker] Keep a contiguous suffix and leave room for the other sections
+	// in the uploader's 2 MiB tail. Report both ring and byte-budget losses.
+	void Append(std::string &out) const
+	{
+		if (!m_manual) return;
+		if (!m_rows) {
+			out += "[MC_TRACE_V1 error=allocation]\n";
+			return;
+		}
+		std::unique_ptr<char[]> body(new (std::nothrow) char[kBodyLimit]);
+		if (!body) {
+			out += "[MC_TRACE_V1 error=allocation]\n";
+			return;
+		}
+		char *end = body.get() + kBodyLimit;
+		char *begin = end;
+		uint32_t kept = 0;
+		while (kept < kCapacity && kept < m_count) {
+			const auto &r = m_rows[(m_count - kept - 1) % kCapacity];
+			char line[640];
+			char *p = line;
+			auto add = [&](auto value) {
+				if (line + sizeof(line) - p < 22) return;
+				p = std::to_chars(p, line + sizeof(line), value).ptr;
+				*p++ = ',';
+			};
+			add(r.us); add(r.id); add(r.seq); add(r.work); add(r.game); add(r.scene);
+			add(r.post); add(r.pace); add(r.wait); add(r.present); add(r.create); add(r.upload);
+			add(r.rb); add(r.rbUs); add(r.mapUs); add(r.target); add(r.camera); add(r.gap); add(r.valid);
+			add(r.rigid); add(r.skin); add(r.im3d); add(r.pass); add(r.text);
+			add(r.capture.accepted); add(r.capture.native); add(r.capture.empty);
+			add(r.capture.failedItems); add(r.capture.bones);
+			add(r.direct); add(r.prep); add(r.replays); add(r.cached); add(r.aborts);
+			add(r.render.submitted); add(r.render.culled); add(r.render.rejected);
+			add(r.hud); add(r.width); add(r.height);
+			p[-1] = '\n';
+			if (p - line > begin - body.get()) break;
+			begin -= p - line;
+			memcpy(begin, line, p - line);
+			++kept;
+		}
+		char header[160];
+		sprintf_s(header, "[MC_TRACE_V1 total=%u kept=%u omitted=%u unmatchedExec=%u]\n",
+		          m_count, kept, m_count - kept, m_unmatched);
+		out += header;
+		out += "elapsed_us,frame,seq,work_us,game_us,scene_us,post_us,pace_us,slot_us,present_us,create_us,upload_us,"
+		       "readbacks,readback_us,map_us,target_hz,camera,gap,scene_valid,rigid,skin_items,im3d,pass,world_text,"
+		       "skin_accepted,skin_native,skin_empty,skin_failed_items,bones,direct,prep,replay,cl_reuse,cl_abort,"
+		       "skin_submitted,skin_culled,skin_rejected,hud_spans,rt_w,rt_h\n";
+		out.append(begin, end);
+		out += "[/MC_TRACE_V1]\n";
+	}
+
+private:
+	static uint32_t Us(float ms)
+	{
+		if (!(ms > 0.0f)) return 0;
+		return ms < 4294967.0f ? static_cast<uint32_t>(ms * 1000.0 + 0.5) : UINT32_MAX;
+	}
+
+	struct Row {
+		uint64_t id;
+		uint32_t us, seq, work, game, scene, post, pace, wait, present, create, upload;
+		uint32_t rb, rbUs, mapUs, target, gap, valid, rigid, skin, im3d, pass, text;
+		int camera;
+		DebugSkinCapture capture;
+		uint32_t direct, prep, replays, cached, aborts;
+		DebugSkinRender render;
+		uint32_t hud, width, height;
+	};
+	std::unique_ptr<Row[]> m_rows;
+	uint32_t m_count = 0, m_unmatched = 0;
+	bool m_manual = false;
+};
+
+} // namespace mc

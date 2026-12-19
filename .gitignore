@@ -20,6 +20,8 @@ tools/*
 !tools/gen_shaders.cpp
 !tools/check_pipeline.ps1
 !tools/write_msvc_sources.ps1
+!tools/inspect_report.py
+!tools/test_inspect_report.py
 !tools/mc_bench.cpp
 !tools/visual_audit/
 tools/visual_audit/*

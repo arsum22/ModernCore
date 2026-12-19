@@ -830,7 +830,15 @@ int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodePar
 int32_t __cdecl hkSkinD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodeParam *params)
 {
 	auto *atomic = (params && params->dataParam) ? static_cast<rw::RpAtomic *>(params->dataParam) : nullptr;
-	if (atomic && TryCaptureSkinnedSeh(atomic)) return 1;
+	if (atomic) {
+		const bool captured = TryCaptureSkinnedSeh(atomic);
+		if (g_manualTrace.load(std::memory_order_relaxed) && g_dev) {
+			auto &stats = g_dev->SkinCaptureStats();
+			if (captured) ++stats.accepted;
+			else ++stats.native;
+		}
+		if (captured) return 1;
+	}
 	FlushLeafCaptureBatch(); ScopedPassthroughMotion pm;
 	if (atomic) {
 		pm.TrackAtomicIf(atomic, false);

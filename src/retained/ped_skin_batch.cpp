@@ -704,6 +704,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 	}
 
 	if (m_draws.size() == drawStart) {
+		if (g_manualTrace.load(std::memory_order_relaxed)) ++dev->SkinCaptureStats().empty;
 		m_snapMats.resize(srcMatOff);
 		return true;
 	}
@@ -957,6 +958,11 @@ void PedSkinBatcher::Flush(mc::gfx::ProxyD3D11Device9 *dev)
 		                                          boneArenaOff, totalBonesUploaded * 3u)
 		: dev->SubmitRetainedSkinnedBatch(env, m_draws.data(), static_cast<uint32_t>(m_draws.size()),
 		                                  m_solveBonesDst, totalBonesUploaded * 3u);
+	if (g_manualTrace.load(std::memory_order_relaxed)) {
+		auto &stats = dev->SkinCaptureStats();
+		if (sliceIdx == UINT32_MAX) stats.failedItems += static_cast<uint32_t>(m_draws.size());
+		else stats.bones += totalBonesUploaded;
+	}
 	m_solveBonesDst = nullptr;
 	if (subTick) {
 		if (sliceIdx != UINT32_MAX) {

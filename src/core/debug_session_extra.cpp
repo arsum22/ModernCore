@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
+#include "debug_frame_trace.h"
 #include "../retained/local_live_pose.h"
 #include "config.h"
 #include "debug_cpu_profiler.h"
@@ -70,6 +71,8 @@ struct SimCpuAgg {
 	uint32_t topCnt = 0;
 };
 SimCpuAgg g_simCpu{};
+DebugFrameTrace g_trace; // [SimThread/RenderThread] protected by g_extraLock
+double g_usPerCounter = 0.0;
 LARGE_INTEGER g_extraOrigin{}; // [SimThread/Report worker] protected by g_extraLock
 
 struct MotionAgg {
@@ -212,6 +215,11 @@ void DebugSessionExtraReset(bool enableSampler)
 	g_execSpikeCnt  = 0;
 	g_execSpikeTot  = 0;
 	g_simCpu        = {};
+	g_trace.Reset(enableSampler);
+	g_manualTrace.store(g_trace.Enabled(), std::memory_order_relaxed);
+	LARGE_INTEGER freq{};
+	QueryPerformanceFrequency(&freq);
+	g_usPerCounter = 1000000.0 / static_cast<double>(freq.QuadPart);
 	QueryPerformanceCounter(&g_extraOrigin);
 	g_motionAgg     = {};
 	g_wtiAgg        = {};
@@ -427,11 +435,24 @@ void DebugSessionRecordExecSlow(uint32_t frameSeq, bool isReplay, float totMs, f
 	ReleaseSRWLockExclusive(&g_extraLock);
 }
 
+void DebugSessionTraceExec(const DebugExecSnapshot &s)
+{
+	if (!g_manualTrace.load(std::memory_order_relaxed)) return;
+	AcquireSRWLockExclusive(&g_extraLock);
+	if (IsDebugSessionActive()) g_trace.Exec(s);
+	ReleaseSRWLockExclusive(&g_extraLock);
+}
+
 void DebugSessionRecordSimCpu(const DebugSimCpuSample &s)
 {
 	if (!IsDebugSessionActive()) return;
 	AcquireSRWLockExclusive(&g_extraLock);
 	auto &a = g_simCpu;
+	if (g_trace.Enabled()) {
+		LARGE_INTEGER now{};
+		QueryPerformanceCounter(&now);
+		g_trace.Sim(s, static_cast<uint32_t>((now.QuadPart - g_extraOrigin.QuadPart) * g_usPerCounter));
+	}
 	// Focused freezes belong in the worst-tick list but not in the normal tick statistics.
 	if (!s.longGap) {
 		++a.n;
@@ -699,7 +720,10 @@ void DebugSessionExtraAppendReport(std::string &out)
 	WorldTexIntegrityAgg wti{};
 	PoseW2dAgg pw{};
 	WeaponScrollAgg sc{};
-	AcquireSRWLockShared(&g_extraLock);
+	DebugFrameTrace trace;
+	AcquireSRWLockExclusive(&g_extraLock);
+	trace = std::move(g_trace);
+	g_manualTrace.store(false, std::memory_order_relaxed);
 	fntCnt = g_fontBucketCnt; memcpy(fnt, g_fontBuckets, sizeof(BucketEntry) * fntCnt);
 	texCnt = g_texBucketCnt;  memcpy(tex, g_texBuckets,  sizeof(BucketEntry) * texCnt);
 	texTot = g_texTotalCnt; texTotMs = g_texTotalMs; texMaxMs = g_texMaxMs;
@@ -710,7 +734,8 @@ void DebugSessionExtraAppendReport(std::string &out)
 	wti    = g_wtiAgg;
 	pw     = g_pwAgg;
 	sc     = g_scrollAgg;
-	ReleaseSRWLockShared(&g_extraLock);
+	ReleaseSRWLockExclusive(&g_extraLock);
+	trace.Append(out);
 
 	LARGE_INTEGER freq{};
 	QueryPerformanceFrequency(&freq);
