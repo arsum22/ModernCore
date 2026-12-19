@@ -397,16 +397,16 @@ void RetainedGpuRenderer::EnsureFrameCbUploaded(const RetainedFrameEnv &env, Fra
 	outCb                  = cb;
 }
 
-void RetainedGpuRenderer::UploadCsCb(const RetainedCsCB &csCb)
+bool RetainedGpuRenderer::UploadCsCb(const RetainedCsCB &csCb)
 {
-	if (m_recordingReplayCl) { AbortCl("retStaticSb"); return; }
-	if (!m_ctx || !m_csCb) return;
+	if (m_recordingReplayCl) { AbortCl("retStaticSb"); return false; }
+	if (!m_ctx || !m_csCb) return false;
 	D3D11_MAPPED_SUBRESOURCE ms{};
-	if (SUCCEEDED(m_ctx->Map(m_csCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-		if (ms.pData) memcpy(ms.pData, &csCb, sizeof(csCb));
-		m_ctx->Unmap(m_csCb, 0);
-		++m_frameMapCalls;
-	}
+	if (FAILED(m_ctx->Map(m_csCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return false;
+	if (ms.pData) memcpy(ms.pData, &csCb, sizeof(csCb));
+	m_ctx->Unmap(m_csCb, 0);
+	++m_frameMapCalls;
+	return ms.pData != nullptr;
 }
 
 bool RetainedGpuRenderer::IsCpuHiZUsableFor(const RetainedFrameEnv &env, float &outDCam) const

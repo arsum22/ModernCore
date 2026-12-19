@@ -491,7 +491,7 @@ private:
 	bool InitMotionResources();
 	void ShutdownMotionResources();
 	void EnsureFrameCbUploaded(const RetainedFrameEnv &env, FrameCB &outCb, bool wideGpuFrustum = false);
-	void UploadCsCb(const RetainedCsCB &csCb);
+	bool UploadCsCb(const RetainedCsCB &csCb);
 	bool IsCpuHiZUsableFor(const RetainedFrameEnv &env, float &outDCam) const;
 	bool TestCpuHiZSphereCut(const float sph[4], float dCam) const;
 	bool BuildCutoutStaticChunks(CompiledRigidBatch &b, const RetainedFrameEnv &env,
@@ -667,9 +667,6 @@ private:
 	// 7-level Hi-Z pyramid
 	ID3D11Texture2D            *m_hiZTex       = nullptr;
 	ID3D11ShaderResourceView   *m_hiZFullSrv   = nullptr;
-	ID3D11Texture2D            *m_hiZMip3Copy  = nullptr;
-	ID3D11ShaderResourceView   *m_hiZMip3CopySrv = nullptr;
-	ID3D11ShaderResourceView   *m_hiZMipSrv[kHiZMips] = {};
 	ID3D11UnorderedAccessView  *m_hiZMipUav[kHiZMips] = {};
 	uint32_t                    m_hiZW         = 0;
 	uint32_t                    m_hiZH         = 0;

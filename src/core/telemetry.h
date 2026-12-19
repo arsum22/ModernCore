@@ -35,6 +35,10 @@ struct UiOverlayState {
 void TelemetrySetRenderMetrics(float fps, float low1, float low01, float renderMs, float gpuMs);
 void TelemetrySetSimMetrics(float simHz, float simMs);
 void TelemetrySetHiZCullPct(float cullPct);
+void TelemetryRecordHiZBuild(bool msaa);
+uint32_t TelemetryTakeHiZBuilds(bool msaa);
+void TelemetryRecordHiZOcclusionPct(float pct);
+float TelemetryTakeHiZOcclusionPct();
 void TelemetrySetDrawsAndVa(uint32_t rigid, uint32_t skin, uint32_t im3d, uint32_t pass,
                             uint32_t worldText, uint32_t level, uint32_t freeVaMB);
 void TelemetryRead(TelemetrySnapshot &out);

@@ -30,6 +30,8 @@ std::atomic<float>    g_gpuMs{ 0.0f };
 std::atomic<float>    g_simHz{ 0.0f };
 std::atomic<float>    g_simMs{ 0.0f };
 std::atomic<float>    g_hiZCullPct{ 0.0f };
+alignas(64) std::atomic<uint32_t> g_hiZBuilds[2]{}; // [Atomic: RenderThread->SimThread]
+std::atomic<float>    g_hiZOcclusionPct{ -1.0f };
 std::atomic<uint32_t> g_level{ 1u };
 std::atomic<uint32_t> g_freeVaMB{ 0u };
 std::atomic<uint32_t> g_dRigid{ 0u };
@@ -61,6 +63,26 @@ void TelemetrySetSimMetrics(float simHz, float simMs)
 void TelemetrySetHiZCullPct(float cullPct)
 {
 	g_hiZCullPct.store(cullPct, std::memory_order_relaxed);
+}
+
+void TelemetryRecordHiZBuild(bool msaa)
+{
+	g_hiZBuilds[msaa].fetch_add(1u, std::memory_order_relaxed);
+}
+
+uint32_t TelemetryTakeHiZBuilds(bool msaa)
+{
+	return g_hiZBuilds[msaa].exchange(0u, std::memory_order_relaxed);
+}
+
+void TelemetryRecordHiZOcclusionPct(float pct)
+{
+	g_hiZOcclusionPct.store(pct, std::memory_order_relaxed);
+}
+
+float TelemetryTakeHiZOcclusionPct()
+{
+	return g_hiZOcclusionPct.exchange(-1.0f, std::memory_order_relaxed);
 }
 
 void TelemetrySetDrawsAndVa(uint32_t rigid, uint32_t skin, uint32_t im3d, uint32_t pass,

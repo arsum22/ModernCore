@@ -36,12 +36,12 @@ bool RetainedGpuRenderer::EnsureHiZResources(uint32_t rtW, uint32_t rtH)
 	// cuts CsHiZInit4Mips depth loads 3.2x (avg 4.2 vs 13.5 loads/thread) while keeping all 7 mips exact /2!
 	const uint32_t w = AlignDown64HiZ(rtW / 2u);
 	const uint32_t h = AlignDown64HiZ(rtH / 2u);
-	if (m_hiZTex && m_hiZW == w && m_hiZH == h)
+	if (m_hiZFullSrv && m_hiZW == w && m_hiZH == h)
 		return true;
 
+	m_hiZW = m_hiZH = 0u;
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
-	for (uint32_t m = 0; m < kHiZMips; ++m) { rel(m_hiZMipSrv[m]); rel(m_hiZMipUav[m]); }
-	rel(m_hiZMip3CopySrv); rel(m_hiZMip3Copy);
+	for (auto &uav : m_hiZMipUav) rel(uav);
 	rel(m_hiZFullSrv); rel(m_hiZTex);
 
 	D3D11_TEXTURE2D_DESC td{};
@@ -64,34 +64,11 @@ bool RetainedGpuRenderer::EnsureHiZResources(uint32_t rtW, uint32_t rtH)
 		return false;
 
 	for (uint32_t m = 0; m < kHiZMips; ++m) {
-		D3D11_SHADER_RESOURCE_VIEW_DESC ms{};
-		ms.Format                    = DXGI_FORMAT_R32_FLOAT;
-		ms.ViewDimension             = D3D11_SRV_DIMENSION_TEXTURE2D;
-		ms.Texture2D.MostDetailedMip = m;
-		ms.Texture2D.MipLevels       = 1;
-		m_dev->CreateShaderResourceView(m_hiZTex, &ms, &m_hiZMipSrv[m]);
-
 		D3D11_UNORDERED_ACCESS_VIEW_DESC mu{};
 		mu.Format             = DXGI_FORMAT_R32_FLOAT;
 		mu.ViewDimension      = D3D11_UAV_DIMENSION_TEXTURE2D;
 		mu.Texture2D.MipSlice = m;
-		m_dev->CreateUnorderedAccessView(m_hiZTex, &mu, &m_hiZMipUav[m]);
-	}
-	D3D11_TEXTURE2D_DESC ctd{};
-	ctd.Width      = (std::max)(1u, w >> 3u);
-	ctd.Height     = (std::max)(1u, h >> 3u);
-	ctd.MipLevels  = 1;
-	ctd.ArraySize  = 1;
-	ctd.Format     = DXGI_FORMAT_R32_FLOAT;
-	ctd.SampleDesc = { 1, 0 };
-	ctd.Usage      = D3D11_USAGE_DEFAULT;
-	ctd.BindFlags  = D3D11_BIND_SHADER_RESOURCE;
-	if (SUCCEEDED(m_dev->CreateTexture2D(&ctd, nullptr, &m_hiZMip3Copy)) && m_hiZMip3Copy) {
-		D3D11_SHADER_RESOURCE_VIEW_DESC csrv{};
-		csrv.Format              = DXGI_FORMAT_R32_FLOAT;
-		csrv.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE2D;
-		csrv.Texture2D.MipLevels = 1;
-		m_dev->CreateShaderResourceView(m_hiZMip3Copy, &csrv, &m_hiZMip3CopySrv);
+		if (FAILED(m_dev->CreateUnorderedAccessView(m_hiZTex, &mu, &m_hiZMipUav[m]))) return false;
 	}
 	m_hiZW     = w;
 	m_hiZH     = h;
@@ -113,62 +90,49 @@ bool RetainedGpuRenderer::IsSameHiZView(const RetainedFrameEnv &env, ID3D11Shade
 void RetainedGpuRenderer::BuildHiZ(ID3D11ShaderResourceView *depthSrv, uint32_t rtW, uint32_t rtH,
                                    const RetainedFrameEnv &env)
 {
-	if (!depthSrv || !m_csCb || !m_shaders.csHiZInit4 || !m_shaders.csHiZDown3 || !EnsureHiZResources(rtW, rtH))
+	m_hiZValid = false;
+	if (!depthSrv || !m_csCb || !m_shaders.csHiZDown3 || rtW < 128u || rtH < 128u)
 		return;
 	D3D11_SHADER_RESOURCE_VIEW_DESC dsd{};
 	depthSrv->GetDesc(&dsd);
-	if (dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS) {
-		m_hiZValid = false;
+	ID3D11ComputeShader *init = nullptr;
+	if (dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) init = m_shaders.csHiZInit4;
+	if (dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS) init = m_shaders.csHiZInit4Msaa;
+	if (!init || !EnsureHiZResources(rtW, rtH))
 		return;
-	}
 
 	ID3D11ShaderResourceView *nullSrv = nullptr;
 	ID3D11UnorderedAccessView *nullUavs[4] = {};
 
-	auto uploadDims = [&](uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH) {
-		RetainedCsCB cb{};
-		cb.csCounts[0] = srcW;
-		cb.csCounts[3] = srcH;
-		cb.csParams[0] = static_cast<float>(srcW) / static_cast<float>(dstW ? dstW : 1u);
-		cb.csParams[1] = static_cast<float>(srcH) / static_cast<float>(dstH ? dstH : 1u);
-		cb.csParams[2] = 1.0f / static_cast<float>(dstW ? dstW : 1u);
-		cb.csParams[3] = 1.0f / static_cast<float>(dstH ? dstH : 1u);
-		cb.csDims[0]   = static_cast<float>(dstW);
-		cb.csDims[1]   = static_cast<float>(dstH);
-		UploadCsCb(cb);
-		m_ctx->CSSetConstantBuffers(1, 1, &m_csCb);
-	};
+	RetainedCsCB cb{};
+	cb.csCounts[0] = rtW;
+	cb.csCounts[3] = rtH;
+	cb.csDims[0]   = static_cast<float>(m_hiZW);
+	cb.csDims[1]   = static_cast<float>(m_hiZH);
+	cb.csParams[0] = static_cast<float>(rtW) / cb.csDims[0];
+	cb.csParams[1] = static_cast<float>(rtH) / cb.csDims[1];
+	if (!UploadCsCb(cb)) return;
+	m_ctx->CSSetConstantBuffers(1, 1, &m_csCb);
 
 	// Pass 1 (LDS): Hardware depth -> Mips 0, 1, 2, 3 in 1 dispatch (zero SRV/UAV overlap).
-	uploadDims(rtW, rtH, m_hiZW, m_hiZH);
 	ID3D11UnorderedAccessView *uavsP1[4] = {
 		m_hiZMipUav[0], m_hiZMipUav[1], m_hiZMipUav[2], m_hiZMipUav[3]
 	};
-	m_ctx->CSSetShader(m_shaders.csHiZInit4, nullptr, 0);
+	m_ctx->CSSetShader(init, nullptr, 0);
 	m_ctx->CSSetShaderResources(0, 1, &depthSrv);
 	m_ctx->CSSetUnorderedAccessViews(0, 4, uavsP1, nullptr);
 	m_ctx->Dispatch((m_hiZW + 7u) / 8u, (m_hiZH + 7u) / 8u, 1u);
 	m_ctx->CSSetShaderResources(0, 1, &nullSrv);
-	m_ctx->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
-
-	// Pass 2 (LDS): Copy Mip 3 -> scratch SRV so m_hiZTex is never bound as SRV+UAV simultaneously (Intel UHD hazard).
-	const uint32_t w3 = (std::max)(1u, m_hiZW >> 3u);
-	const uint32_t h3 = (std::max)(1u, m_hiZH >> 3u);
-	ID3D11ShaderResourceView *p2Srv = m_hiZMipSrv[3];
-	if (m_hiZMip3Copy && m_hiZMip3CopySrv) {
-		m_ctx->CopySubresourceRegion(m_hiZMip3Copy, 0, 0, 0, 0, m_hiZTex, 3, nullptr);
-		p2Srv = m_hiZMip3CopySrv;
-	}
-	uploadDims(w3, h3, (std::max)(1u, w3 >> 1u), (std::max)(1u, h3 >> 1u));
-	ID3D11UnorderedAccessView *uavsP2[3] = {
-		m_hiZMipUav[4], m_hiZMipUav[5], m_hiZMipUav[6]
+	// Reading mip 3 as a UAV avoids simultaneous SRV/UAV binding of the pyramid on Intel UHD.
+	const uint32_t w3 = m_hiZW >> 3u;
+	const uint32_t h3 = m_hiZH >> 3u;
+	ID3D11UnorderedAccessView *uavsP2[4] = {
+		m_hiZMipUav[4], m_hiZMipUav[5], m_hiZMipUav[6], m_hiZMipUav[3]
 	};
 	m_ctx->CSSetShader(m_shaders.csHiZDown3, nullptr, 0);
-	m_ctx->CSSetShaderResources(0, 1, &p2Srv);
-	m_ctx->CSSetUnorderedAccessViews(0, 3, uavsP2, nullptr);
+	m_ctx->CSSetUnorderedAccessViews(0, 4, uavsP2, nullptr);
 	m_ctx->Dispatch((w3 + 7u) / 8u, (h3 + 7u) / 8u, 1u);
-	m_ctx->CSSetShaderResources(0, 1, &nullSrv);
-	m_ctx->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
+	m_ctx->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
 
 	m_hiZValid    = true;
 	m_hiZFrameSeq = m_curFrameSeq;
@@ -177,6 +141,7 @@ void RetainedGpuRenderer::BuildHiZ(ID3D11ShaderResourceView *depthSrv, uint32_t 
 	m_hiZRtW      = rtW;
 	m_hiZRtH      = rtH;
 	m_hiZDepthSrv = depthSrv;
+	TelemetryRecordHiZBuild(dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS);
 	if (!m_curIsReplay && !m_useDefaultSrvRing)
 		EnqueueCpuHiZReadback(env);
 }
@@ -357,13 +322,16 @@ void RetainedGpuRenderer::PollHiZCullStats()
 	if (m_ctx->Map(m_cullStage[0], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr0) != S_OK)
 		return;
 	uint32_t drawn = 0;
+	uint32_t occluded = 0;
 	if (m_cullUsedSbStats) {
 		drawn += *static_cast<const uint32_t *>(mr0.pData);
 		m_ctx->Unmap(m_cullStage[0], 0);
 		if (m_cullGroups[1] > 0) {
 			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK)
 				return;
-			drawn += *static_cast<const uint32_t *>(mr1.pData);
+			const auto *counts = static_cast<const uint32_t *>(mr1.pData);
+			drawn += counts[0];
+			occluded = counts[3];
 			m_ctx->Unmap(m_cullStage[1], 0);
 		}
 	} else {
@@ -382,9 +350,15 @@ void RetainedGpuRenderer::PollHiZCullStats()
 
 	const uint32_t clamped = (std::min)(drawn, m_cullSubmitted);
 	const float cullPct = 100.0f * (1.0f - static_cast<float>(clamped) / static_cast<float>(m_cullSubmitted));
-	if (m_cullGroups[1] > 0u) {
-		m_hiZCullEmaPct = (m_hiZCullSamples == 0u) ? cullPct : (m_hiZCullEmaPct * 0.5f + cullPct * 0.5f);
-		++m_hiZCullSamples;
+	if (m_cullUsedSbStats && m_cullGroups[1] > 0u) {
+		occluded = (std::min)(occluded, m_cullSubmitted - clamped);
+		const uint32_t inFrustum = clamped + occluded;
+		if (inFrustum > 0u) {
+			const float occlusionPct = 100.0f * static_cast<float>(occluded) / static_cast<float>(inFrustum);
+			m_hiZCullEmaPct = (m_hiZCullSamples == 0u) ? occlusionPct : (m_hiZCullEmaPct * 0.5f + occlusionPct * 0.5f);
+			++m_hiZCullSamples;
+			TelemetryRecordHiZOcclusionPct(occlusionPct);
+		}
 	}
 	TelemetrySetHiZCullPct(cullPct);
 	mc::DebugSessionRecordHiZCullSample(m_cullSubmitted, clamped, cullPct, m_cullGroups[1] > 0u);
@@ -405,14 +379,18 @@ bool RetainedGpuRenderer::ShouldRunTwoPhaseHiZ(uint32_t drawCount, bool &inOutSn
 	}
 	if (!m_hiZProbePending && m_hiZCullSamples > 0u &&
 	    (m_hiZCullEmaPct < 15.0f || (m_hiZCullEmaPct < 25.0f && drawCount < 220u))) {
+		if (m_cullPending && m_cullUsedSbStats && m_cullGroups[1] > 0u) return false;
 		m_hiZSkipRem     = 60u;
 		m_hiZLastProbeDr = drawCount;
 		return false;
 	}
 	if (m_hiZProbePending) {
-		if (!m_useDefaultSrvRing && !m_cullPending && m_cullStage[0] && m_cullStage[1])
+		if (!m_useDefaultSrvRing && m_cullStage[0] && m_cullStage[1]) {
+			if (m_cullPending) return false;
 			inOutSnapNow = true;
-		m_hiZProbePending = false;
+		} else {
+			m_hiZProbePending = false;
+		}
 	}
 	m_hiZLastProbeDr = drawCount;
 	return true;

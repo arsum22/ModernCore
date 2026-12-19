@@ -597,10 +597,11 @@ float4 PsRetainedIm3DOpaque(Im3DVsOut inp) : SV_TARGET
 
 static const char kRetainedHlslPart2[] = R"HLSL(
 // -----------------------------------------------------------------------------
-// 7-level Conservative MAX Hi-Z Pyramid in 2 LDS Passes (CS 5.0: Mips 0..3 + Mips 4..6)
+// 7-level conservative reversed-Z Hi-Z pyramid in 2 LDS passes.
 // Never early-return before GroupMemoryBarrierWithGroupSync() so all 64 lanes reach barriers.
 // -----------------------------------------------------------------------------
 Texture2D<float>   g_depthSrc  : register(t0);
+Texture2DMS<float> g_depthSrcMs : register(t0);
 RWTexture2D<float> g_hiZDst0   : register(u0);
 RWTexture2D<float> g_hiZDst1   : register(u1);
 RWTexture2D<float> g_hiZDst2   : register(u2);
@@ -610,8 +611,7 @@ groupshared float gs_hiz0[8][8];
 groupshared float gs_hiz1[4][4];
 groupshared float gs_hiz2[2][2];
 
-[numthreads(8, 8, 1)]
-void CsHiZInit4Mips(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+void InitHiZ4(uint3 tid, uint3 gtid, uint3 gid, bool multisampled)
 {
 	uint dstW = (uint)csDims.x;
 	uint dstH = (uint)csDims.y;
@@ -624,9 +624,20 @@ void CsHiZInit4Mips(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThread
 		uint x1 = min(max(x0 + 1u, (uint)ceil((float)(tid.x + 1u) * csParams.x)), srcW);
 		uint y1 = min(max(y0 + 1u, (uint)ceil((float)(tid.y + 1u) * csParams.y)), srcH);
 		d = 1.0f;
-		for (uint y = y0; y < y1; ++y) {
-			for (uint x = x0; x < x1; ++x) {
-				d = min(d, g_depthSrc.Load(int3(x, y, 0)));
+		if (multisampled) {
+			uint width, height, samples;
+			g_depthSrcMs.GetDimensions(width, height, samples);
+			// One uncovered sample (reversed-Z clear 0) makes the tile unsafe to occlude.
+			for (uint y = y0; y < y1 && d > 0.0f; ++y) {
+				for (uint x = x0; x < x1 && d > 0.0f; ++x) {
+					for (uint s = 0; s < samples && d > 0.0f; ++s)
+						d = min(d, g_depthSrcMs.Load(int2(x, y), s));
+				}
+			}
+		} else {
+			for (uint y = y0; y < y1; ++y) {
+				for (uint x = x0; x < x1; ++x)
+					d = min(d, g_depthSrc.Load(int3(x, y, 0)));
 			}
 		}
 		g_hiZDst0[tid.xy] = d;
@@ -667,13 +678,25 @@ void CsHiZInit4Mips(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThread
 }
 
 [numthreads(8, 8, 1)]
+void CsHiZInit4Mips(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+	InitHiZ4(tid, gtid, gid, false);
+}
+
+[numthreads(8, 8, 1)]
+void CsHiZInit4MipsMsaa(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+	InitHiZ4(tid, gtid, gid, true);
+}
+
+[numthreads(8, 8, 1)]
 void CsHiZDown3Mips(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
-	uint srcW = csCounts.x;
-	uint srcH = csCounts.w;
+	uint srcW = (uint)csDims.x >> 3u;
+	uint srcH = (uint)csDims.y >> 3u;
 	float d = 0.0f;
 	if (tid.x < srcW && tid.y < srcH)
-		d = g_depthSrc.Load(int3(tid.xy, 0));
+		d = g_hiZDst3.Load(tid.xy);
 	gs_hiz0[gtid.y][gtid.x] = d;
 	GroupMemoryBarrierWithGroupSync();
 
@@ -780,8 +803,9 @@ bool SphereOccludedHiZ(float3 c, float r)
 	return (maxRevDepth + 0.003f < hiZ);
 }
 
-bool EvalDrawVisibility(GpuDrawItem d, uint localIdx)
+bool EvalDrawVisibility(GpuDrawItem d, uint localIdx, out bool rejectedByHiZ)
 {
+	rejectedByHiZ = false;
 	uint phase = csCounts.y;
 	uint pSlot = d.persistSlot & 65535u;
 	uint prevV = g_visPrev[pSlot];
@@ -797,6 +821,7 @@ bool EvalDrawVisibility(GpuDrawItem d, uint localIdx)
 		else if (wasDrawn == 0u) {
 			bool occ = canHiZ && SphereOccludedHiZ(d.boundSphere.xyz, d.boundSphere.w);
 			if (!occ) g_visPrev[pSlot] = 1u;
+			rejectedByHiZ = occ;
 			res = !occ;
 		} else if (canHiZ && SphereOccludedHiZ(d.boundSphere.xyz, d.boundSphere.w)) {
 			g_visPrev[pSlot] = 0u;
@@ -814,7 +839,8 @@ void CsCullDraws(uint3 tid : SV_DispatchThreadID)
 	if (localIdx >= csCounts.x) return;
 	uint drawIdx = csCounts.w + localIdx;
 	GpuDrawItem d = g_draws[drawIdx];
-	if (EvalDrawVisibility(d, localIdx)) {
+	bool rejectedByHiZ;
+	if (EvalDrawVisibility(d, localIdx, rejectedByHiZ)) {
 		uint localSlot = 0u;
 		InterlockedAdd(g_indirect[d.groupId * 5u + 1u], 1u, localSlot);
 		g_visIds.Store((d.groupBase + localSlot) * 4u, drawIdx);
@@ -825,7 +851,7 @@ void CsCullDraws(uint3 tid : SV_DispatchThreadID)
 ByteAddressBuffer   g_megaIbRaw    : register(t5);
 ByteAddressBuffer   g_visDrawsSrv  : register(t6);
 RWByteAddressBuffer g_visDrawsRaw  : register(u4); // 5 uints (20B) per visible draw
-RWBuffer<uint>      g_packArgs     : register(u5); // DispatchIndirect { visCount, 1, 1 }
+RWBuffer<uint>      g_packArgs     : register(u5); // DispatchIndirect { visCount, 1, 1 } plus sampled Hi-Z rejects
 RWByteAddressBuffer g_mergedRefs   : register(u6); // 2 uints (8B) per compacted vertex ref
 
 [numthreads(64, 1, 1)]
@@ -835,7 +861,8 @@ void CsCullSuperBuckets(uint3 tid : SV_DispatchThreadID)
 	if (localIdx >= csCounts.x) return;
 	uint drawIdx = csCounts.w + localIdx;
 	GpuDrawItem d = g_draws[drawIdx];
-	if (EvalDrawVisibility(d, localIdx)) {
+	bool rejectedByHiZ;
+	if (EvalDrawVisibility(d, localIdx, rejectedByHiZ)) {
 		uint sbArgBase      = asuint(csDims.z);
 		uint mergedPassBase = asuint(csDims.w);
 		uint p0End = (csCounts.y == 1u) ? g_indirect[(asuint(csParams.y) + d.groupId) * 4u] : 0u;
@@ -848,6 +875,8 @@ void CsCullSuperBuckets(uint3 tid : SV_DispatchThreadID)
 		uint outByte = visIdx * 20u;
 		g_visDrawsRaw.Store4(outByte, uint4(d.indexStart, d.indexCount, d.baseVertex, drawIdx));
 		g_visDrawsRaw.Store(outByte + 16u, mergedPassBase + d.groupBase + p0End + dstOff);
+	} else if (csParams.w > 0.5f && rejectedByHiZ) {
+		InterlockedAdd(g_packArgs[3u], 1u);
 	}
 }
 
@@ -926,7 +955,8 @@ bool RetainedShaders::Init(ID3D11Device *dev)
 	    !makePS("PsRetainedArrayMergedCutout", psArrayMergedCutout) || !makePS("PsRetainedArrayMergedCutoutMsaa", psArrayMergedCutoutMsaa) || !makePS("PsRetainedSingleOpaque", psSingleOpaque) ||
 	    !makePS("PsRetainedArrayCar", psArrayCar) || !makePS("PsRetainedSingleCar", psSingleCar) ||
 	    !makePS("PsRetainedIm3D", psIm3D) || !makePS("PsRetainedIm3DOpaque", psIm3DOpaque) ||
-	    !makeCS("CsHiZInit4Mips", csHiZInit4) || !makeCS("CsHiZDown3Mips", csHiZDown3) ||
+	    !makeCS("CsHiZInit4Mips", csHiZInit4) || !makeCS("CsHiZInit4MipsMsaa", csHiZInit4Msaa) ||
+	    !makeCS("CsHiZDown3Mips", csHiZDown3) ||
 	    !makeCS("CsCullDraws", csCull) || !makeCS("CsCullSuperBuckets", csCullSB) ||
 	    !makeCS("CsPackMergedRefs", csPackRefs) || !makeCS("CsPackStaticRefs", csPackStatic)) {
 		Shutdown();
@@ -979,7 +1009,7 @@ void RetainedShaders::Shutdown()
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
 	rel(vsRigid); rel(vsMerged); rel(vsMergedOpaque); rel(vsMergedCutout); rel(vsSkinned); rel(vsIm3D);
 	rel(psArray); rel(psArrayMsaa); rel(psSingle); rel(psSingleMsaa); rel(psArrayOpaque); rel(psArrayMergedOpaque); rel(psArrayMergedCutout); rel(psArrayMergedCutoutMsaa); rel(psSingleOpaque); rel(psArrayCar); rel(psSingleCar); rel(psIm3D); rel(psIm3DOpaque);
-	rel(csHiZInit4); rel(csHiZDown3); rel(csCull); rel(csCullSB); rel(csPackRefs); rel(csPackStatic);
+	rel(csHiZInit4); rel(csHiZInit4Msaa); rel(csHiZDown3); rel(csCull); rel(csCullSB); rel(csPackRefs); rel(csPackStatic);
 	rel(ilRigid); rel(ilMerged); rel(ilSkinned); rel(ilIm3D);
 }
 
