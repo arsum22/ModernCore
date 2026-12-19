@@ -2,6 +2,7 @@
 #include "leaf_capture.h"
 #include "instance_prelight.h"
 #include "capture_policy.h"
+#include "day_night_batch.h"
 #include "car_envmap.h"
 #include "geometry_cache.h"
 #include "im3d_capture.h"
@@ -81,6 +82,7 @@ uint32_t       g_pendingStart          = 0u;
 uint32_t       g_pendingCount          = 0u;
 bool           g_pendingHasLit         = false;
 RwLightSnap g_pendingLights{};
+DayNightBatch g_pendingDn; // [SimThread]
 InstancePrelightCache g_instancePrelight; // [SimThread]
 uint32_t    g_sortSeq = 0;
 uint64_t    g_dbgLastSimFrame = 0;
@@ -254,6 +256,12 @@ mc::gfx::D11Texture9 *ExtractProxyTexture(const rw::RwTexture *rwTex, bool &outH
 	return pTex;
 }
 
+float ReadDayNightBalance()
+{
+	const float dn = *reinterpret_cast<const float *>(gta::kDnBalanceParam);
+	return (std::max)(0.0f, (std::min)(1.0f, dn));
+}
+
 bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isDnPipe, bool isBuildingPipe,
                               bool isCarPipe = false, bool isMatFxPipe = false, const CachedGeometry *preCg = nullptr)
 {
@@ -321,6 +329,13 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	}
 	if (g_pendingCount + numMeshes >= mc::gfx::RetainedGpuRenderer::kMaxDrawsPerBatch)
 		FlushLeafCaptureBatch();
+
+	const bool usesDn = isDnPipe && cg->hasDayNight && (geomFlags & rw::kRpGeomPrelit);
+	const float dn = usesDn ? ReadDayNightBalance() : 0.0f;
+	if (usesDn && g_pendingDn.NeedsFlush(dn)) {
+		if (g_manualTrace.load(std::memory_order_relaxed)) DebugDeepRecordPrelight(PrelightEvent::BalanceSplit);
+		FlushLeafCaptureRigidAndSkinned();
+	}
 
 	const bool atomicWillBeLit = (geomFlags & rw::kRpGeomLight) != 0;
 	RwLightSnap curLights{};
@@ -452,7 +467,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		if (pTex) flags |= 1u;
 		if (hasPrelit) {
 			flags |= 32u;
-			if (isDnPipe && cg->hasDayNight) flags |= 2u;
+			if (usesDn) flags |= 2u;
 		}
 		if (isLit) { flags |= 4u; if (usePackedLight) flags |= 262144u; }
 		if (rwAlphaTest) flags |= 8u;
@@ -502,6 +517,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			mc::RenderDebugRecordCaptured(dc);
 		}
 	}
+	if (usesDn && draws.size() > startCount) g_pendingDn.Capture(dn);
 	g_pendingCount = static_cast<uint32_t>(draws.size()) - g_pendingStart;
 	if (atomicHasLit && curLights.valid && !g_pendingHasLit) {
 		g_pendingHasLit = true;
@@ -905,8 +921,7 @@ void ReadLiveRwEnvLights(mc::gfx::RetainedFrameEnv &env)
 				}
 			}
 		}
-		const float dn = *reinterpret_cast<const float *>(gta::kDnBalanceParam);
-		env.dnBalance = (std::max)(0.0f, (std::min)(1.0f, dn));
+		env.dnBalance = ReadDayNightBalance();
 		mc::sim::RefreshBuildingDnExternalMod();
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 	}
@@ -934,6 +949,9 @@ void FlushLeafCaptureRigidAndSkinned()
 		if (cnt > 0u) {
 			g_dev->FillRetainedFrameEnv(env);
 			ReadLiveRwEnvLights(env);
+			if (g_manualTrace.load(std::memory_order_relaxed) && g_pendingDn.NeedsFlush(env.dnBalance))
+				DebugDeepRecordPrelight(PrelightEvent::LateBalance);
+			env.dnBalance = g_pendingDn.ForFlush(env.dnBalance);
 			if (g_pendingHasLit && g_pendingLights.valid) {
 				memcpy(env.ambientColor, g_pendingLights.amb, 12);
 				memcpy(env.sunColor,     g_pendingLights.sun, 12);
@@ -961,6 +979,7 @@ void FlushLeafCaptureRigidAndSkinned()
 			}
 			flushedAny = true;
 		}
+		g_pendingDn = {};
 		g_pendingHasLit = false; g_pendingLights.valid = false;
 	}
 	if (hasSkin) { g_skinBatch->Flush(g_dev); flushedAny = true; }
@@ -984,6 +1003,7 @@ void OnRetainedDeviceReset()
 {
 	g_pendingStart = 0u; g_pendingCount = 0u; g_sortSeq = 0; g_pendingAlphaDraws.clear();
 	g_pendingHasLit = false; g_pendingLights.valid = false;
+	g_pendingDn = {};
 	g_instancePrelight.Clear();
 	if (g_geomCache) g_geomCache->Clear();
 	if (g_skinBatch) g_skinBatch->ClearCache();
@@ -1062,6 +1082,7 @@ void ShutdownLeafCapture()
 	ShutdownIm3DCapture();
 	g_pendingStart = 0u; g_pendingCount = 0u;
 	g_pendingAlphaDraws.Release();
+	g_pendingDn = {};
 	g_instancePrelight.Clear();
 	if (g_skinBatch) g_skinBatch->ClearCache();
 	g_skinBatch = nullptr; delete g_geomCache; g_geomCache = nullptr;

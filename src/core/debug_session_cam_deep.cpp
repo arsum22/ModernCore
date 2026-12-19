@@ -446,9 +446,10 @@ void DebugDeepAppendReport(std::string &out)
 
 	auto prelight = [](PrelightEvent e) { return g_prelight[static_cast<unsigned>(e)].load(std::memory_order_relaxed); };
 	_snprintf_s(ln, sizeof(ln), _TRUNCATE,
-	            "  MC_PRELIGHT initial=%u verified=%u swapped=%u overrideDraws=%u customDraws=%u unverifiedDraws=%u\n",
+	            "  MC_PRELIGHT initial=%u verified=%u swapped=%u overrideDraws=%u customDraws=%u unverifiedDraws=%u dnSplits=%u lateDn=%u\n",
 	            prelight(PrelightEvent::Initial), prelight(PrelightEvent::Verified), prelight(PrelightEvent::Swapped),
-	            prelight(PrelightEvent::OverrideDraw), prelight(PrelightEvent::Custom), prelight(PrelightEvent::Unverified));
+	            prelight(PrelightEvent::OverrideDraw), prelight(PrelightEvent::Custom), prelight(PrelightEvent::Unverified),
+	            prelight(PrelightEvent::BalanceSplit), prelight(PrelightEvent::LateBalance));
 	out += ln;
 
 	// 5. 24-Row Traces

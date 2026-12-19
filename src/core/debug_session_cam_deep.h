@@ -68,7 +68,7 @@ void DebugDeepRecordRenderCam(const DebugDeepRenderCamSample &r);
 void DebugDeepRecordPresent(const DebugDeepPresentSample &p);
 void DebugDeepRecordRawPacket(int64_t qpcNow, int32_t dx, int32_t dy);
 void DebugDeepRecordClSkip(uint8_t reason);   // 0=noDef,1=seq0,2=failed,3=noRtv,4=dump/rdbg,5=hudCap,6=wideGuard
-enum class PrelightEvent : uint8_t { Initial, Verified, Swapped, OverrideDraw, Custom, Unverified, Count };
+enum class PrelightEvent : uint8_t { Initial, Verified, Swapped, OverrideDraw, Custom, Unverified, BalanceSplit, LateBalance, Count };
 void DebugDeepRecordPrelight(PrelightEvent event);
 void DebugDeepRecordLeafReject(uint8_t reason); // 0=noPrelit,1=geomCache,2=rsGate,3=unmatchedPipe,4=geomFlags
 void DebugDeepAppendReport(std::string &out);

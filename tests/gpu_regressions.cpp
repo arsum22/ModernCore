@@ -36,6 +36,7 @@
 #include "gfx/d3d11_shaders.h"
 #include "gfx/retained_gpu.h"
 #include "gfx/retained_shaders.h"
+#include "retained/day_night_batch.h"
 #include "gfx/shader_cache.h"
 
 namespace mc {
@@ -413,6 +414,20 @@ void TestSuiteBC_RetainedPrelightFogAndMsaa(ID3D11Device *dev, ID3D11DeviceConte
 	Check(ReadbackTex2D(dev, ctx, rtTex, W, H, px), "Readback Night prelight");
 	Check(NearCol(px[32 * W + 32], 40, 50, 90),
 	      "Night prelight expected ~(40,50,90), got (%u,%u,%u)", px[32 * W + 32].r, px[32 * W + 32].g, px[32 * W + 32].b);
+
+	// A later pass can change GTA's day/night balance before the first draw is flushed.
+	mc::retained::DayNightBatch pending;
+	pending.Capture(1.0f);
+	Check(!pending.NeedsFlush(1.0f), "same night balance must stay batched");
+	Check(pending.NeedsFlush(0.0f), "different light balances cannot share a frame constant");
+	renderOne(pending.ForFlush(0.0f), 30.0f, 2u | 32u, rsh.psSingle, rtv, kBlack);
+	Check(ReadbackTex2D(dev, ctx, rtTex, W, H, px), "Readback deferred night prelight");
+	Check(NearCol(px[32 * W + 32], 40, 50, 90),
+	      "Deferred night draw inherited another pass (%u,%u,%u)", px[32 * W + 32].r, px[32 * W + 32].g, px[32 * W + 32].b);
+	pending = {};
+	Check(!pending.NeedsFlush(0.0f) && pending.ForFlush(0.25f) == 0.25f, "stale day/night state across batches");
+	pending.Capture(0.0f);
+	Check(pending.ForFlush(1.0f) == 0.0f, "day captured as an empty batch");
 
 	// B3: Fog at z=30m (before fogStart=50 -> 0% fog)
 	renderOne(0.0f, 30.0f, 2u | 16u | 32u, rsh.psSingle, rtv, kBlack);
