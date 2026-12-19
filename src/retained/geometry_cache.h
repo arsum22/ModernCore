@@ -37,6 +37,7 @@ struct CachedGeometry {
 	bool                       isDynamicBypass  = false;
 	bool                       hasDayNight      = false;
 	PrelightMode               prelightMode     = PrelightMode::Standard;
+	bool                       pendingPrelight  = false;
 	bool                       hasNormals       = false;
 	std::vector<CachedSubmesh> submeshes;
 };
@@ -48,6 +49,7 @@ public:
 
 	const CachedGeometry *PeekCached(const rw::RpGeometry *geom, uint64_t curFid, bool allowDayNight);
 	const CachedGeometry *GetOrExtract(mc::gfx::ProxyD3D11Device9 *dev, const rw::RpGeometry *geom, bool allowDayNight = true);
+	void                  BeforeNativeInstance(const rw::RpGeometry *geom);
 	void                  Evict(const rw::RpGeometry *geom);
 	void                  Clear();
 

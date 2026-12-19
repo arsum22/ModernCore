@@ -2,6 +2,8 @@
 #include "geometry_cache.h"
 #include "leaf_capture.h"
 #include "../core/gta_addrs.h"
+#include "../core/debug_skin.h"
+#include "../core/debug_session_cam_deep.h"
 #include "../core/job_system.h"
 #include "../core/patch.h"
 #include "../sim/cpu_opt_gta.h"
@@ -28,7 +30,7 @@ bool CanReuse(const CachedGeometry &cg, const rw::RpGeometry *geom, uint64_t cur
 	// The native dirty bit covers preLitLum. A two-table upload does not sample it.
 	const auto dirty = geom->lockedSinceLastInst;
 	return (!dirty || (dirty == rw::kPrelightLock && cg.hasDayNight)) &&
-	       !cg.isDynamicBypass && cg.meshSerial == geom->mesh->serialNum &&
+	       !cg.isDynamicBypass && !cg.pendingPrelight && cg.meshSerial == geom->mesh->serialNum &&
 	       cg.prelightMode == mode && (mode != PrelightMode::Live || curFid < cg.lastPrelitCheckFid + 4u);
 }
 
@@ -156,10 +158,23 @@ uint64_t ComputeFastGeomHash(const rw::RwV3d *verts, const rw::RwRGBA *dayCols,
 	auto rgbaBits = [](const rw::RwRGBA &c) -> uint32_t {
 		uint32_t u = 0; memcpy(&u, &c, 4); return u;
 	};
+	// A single prelight table can change on just one branch. Fold every color on
+	// extraction or revalidation, keeping the normal clean cache hit constant-time.
+	if (dayCols && !nightCols) {
+		uint32_t even = 2166136261u, odd = 2166136261u;
+		for (uint32_t i = 1; i < nVerts; i += 2u) {
+			even = (even ^ rgbaBits(dayCols[i - 1])) * 16777619u;
+			odd  = (odd  ^ rgbaBits(dayCols[i])) * 16777619u;
+		}
+		mix(even);
+		mix(odd);
+	}
 	for (uint32_t i = 0; i < nVerts; i += step) {
 		mix(fbits(verts[i].x)); mix(fbits(verts[i].y)); mix(fbits(verts[i].z));
-		if (dayCols)   mix(rgbaBits(dayCols[i]));
-		if (nightCols) mix(rgbaBits(nightCols[i]));
+		if (nightCols) {
+			mix(rgbaBits(dayCols[i]));
+			mix(rgbaBits(nightCols[i]));
+		}
 		if (uv0)       { mix(fbits(uv0[i].u)); mix(fbits(uv0[i].v)); }
 	}
 	const uint32_t last = nVerts - 1u;
@@ -383,6 +398,16 @@ void GeometryCache::Evict(const rw::RpGeometry *geom)
 	--m_count;
 }
 
+void GeometryCache::BeforeNativeInstance(const rw::RpGeometry *geom)
+{
+	// RenderWare clears the lock before calling the render callback, even for a delegated draw.
+	if (!geom || !(geom->lockedSinceLastInst & rw::kPrelightLock)) return;
+	if (const Slot *s = FindSlot(geom)) {
+		auto &cg = m_entries[s->entryIdx];
+		if (!cg.hasDayNight && !cg.isDynamicBypass) cg.pendingPrelight = true;
+	}
+}
+
 const CachedGeometry *GeometryCache::PeekCached(const rw::RpGeometry *geom, uint64_t curFid, bool allowDayNight)
 {
 	if (!geom || !geom->mesh) return nullptr;
@@ -480,7 +505,10 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 			// Fast sample hash: RpGeometryUnlock bumps mesh->serialNum even when vertices/colors/UVs didn't change!
 			curHash = ComputeFastGeomHash(geom->morphTarget[0].verts, dayCols, nightCols, geom->texCoords[0], nVerts);
 			haveCurHash = true;
+			if (cg.pendingPrelight && !lockBits && cg.meshSerial == mh->serialNum && g_manualTrace.load(std::memory_order_relaxed))
+				DebugDeepRecordPrelight(curHash == cg.dataHash ? PrelightEvent::NativeUnchanged : PrelightEvent::NativeChanged);
 			if (curHash == cg.dataHash) {
+				cg.pendingPrelight    = false;
 				cg.meshSerial         = mh->serialNum;
 				cg.lastPrelitCheckFid = curFid;
 				cg.lastUsedFid        = curFid;
@@ -499,6 +527,7 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 				JobSystem::Instance().ParallelFor(nVerts, 4096u, &PackVertRange, &vctxInPlace);
 				FlushLeafCaptureBatch();
 				if (dev->RecordRetainedUploadMesh(cg.baseVertex, m_scratchVerts.data(), nVerts, 0u, nullptr, 0u)) {
+					cg.pendingPrelight    = false;
 					cg.dataHash           = curHash;
 					cg.meshSerial         = mh->serialNum;
 					cg.lastPrelitCheckFid = curFid;

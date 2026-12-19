@@ -13,13 +13,14 @@ class MeshRecorder {
 public:
 	uint64_t frame = 1;
 	uint32_t uploads = 0;
-	CanonicalRigidVertex vertex{};
+	CanonicalRigidVertex vertex{}, second{};
 
 	uint64_t CurrentFrameId() const { return frame; }
 	bool RecordRetainedUploadMesh(uint32_t, const CanonicalRigidVertex *data, uint32_t count,
 	                              uint32_t, const uint32_t *, uint32_t)
 	{
-		assert(data && count == 3);
+		assert(data && count >= 3);
+		second = data[1];
 		vertex = data[0];
 		++uploads;
 		return true;
@@ -39,6 +40,12 @@ struct Building {
 };
 
 bool externalLighting = false;
+int changed = 0, unchanged = 0;
+void DebugDeepRecordPrelight(PrelightEvent e)
+{
+	if (e == PrelightEvent::NativeChanged) ++changed;
+	if (e == PrelightEvent::NativeUnchanged) ++unchanged;
+}
 
 bool SafeReadBytes(const void *src, void *dst, size_t size)
 {
@@ -103,6 +110,7 @@ int main()
 	check(true, true, 224);
 	const auto before = dev.uploads;
 	geom.lockedSinceLastInst = rw::kPrelightLock;
+	cache.BeforeNativeInstance(&geom);
 	if (!cache.PeekCached(&geom, dev.frame, true)) {
 		printf("FAIL pending native prelight forces a retained cache miss\n");
 		return 1;
@@ -126,4 +134,43 @@ int main()
 	dev.frame += 3;
 	assert(!cache.PeekCached(&geom, dev.frame, true));
 	check(true, false, 192);
+
+	// A client pass can consume the prelight lock before a delegated render callback.
+	// No mesh serial change is required, and a partial update may miss every sampled vertex.
+	static constexpr int kVerts = 967;
+	static rw::RwV3d treePositions[kVerts]{};
+	static rw::RwRGBA colors[kVerts]{};
+	morph.verts = treePositions;
+	geom.preLitLum = colors;
+	geom.numVertices = kVerts;
+	geom.flags |= rw::kRpGeomTextured;
+	cache.Clear();
+	colors[0] = colors[1] = {110, 110, 110, 255};
+	check(false, false, 110);
+	g_manualTrace = true;
+	auto nativePass = [&] {
+		geom.lockedSinceLastInst = rw::kPrelightLock;
+		cache.BeforeNativeInstance(&geom);
+		assert(geom.lockedSinceLastInst == rw::kPrelightLock);
+		geom.lockedSinceLastInst = 0;
+	};
+	colors[0] = {15, 15, 15, 255};
+	nativePass();
+	if (cache.PeekCached(&geom, dev.frame, false)) {
+		printf("FAIL retained color after native update is %u instead of 15\n", dev.vertex.dayCol & 255u);
+		return 1;
+	}
+	check(false, false, 15);
+	const auto nightUploads = dev.uploads;
+	nativePass();
+	check(false, false, 15);
+	assert(dev.uploads == nightUploads && cache.PeekCached(&geom, dev.frame, false));
+	colors[1] = colors[0];
+	nativePass();
+	check(false, false, 15);
+	assert(changed == 2 && unchanged == 1);
+	if ((dev.second.dayCol & 255u) != 15u) {
+		printf("FAIL sparse color update lost after native pass\n");
+		return 1;
+	}
 }

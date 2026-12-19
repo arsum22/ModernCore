@@ -771,6 +771,9 @@ bool TryCaptureSkinnedSeh(rw::RpAtomic *atomic)
 
 int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodeParam *params)
 {
+	if (self && g_geomCache && params && params->dataParam)
+		g_geomCache->BeforeNativeInstance(static_cast<const rw::RpAtomic *>(params->dataParam)->geometry);
+
 	// Early-intercept rigid Retained atomics when RetainedStatic=1; when RetainedStatic=0,
 	// still wrap external (non-vanilla) rcb pipelines with ScopedPassthroughMotion at SimHz > 1:1.
 	if (self && params && params->dataParam && g_dev &&
