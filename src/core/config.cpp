@@ -496,8 +496,11 @@ void LoadConfig()
 	}
 	g_cfg.autoDumpFrame     = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AutoDumpFrame", 0, g_iniPath));
 	g_cfg.logEnabled        = getBool("LogEnabled", 1);
-	g_cfg.autoHitchReport   = getBool("AutoHitchReport", 1);
-	g_cfg.telemetry         = getBool("Telemetry", g_cfg.autoHitchReport ? 1 : 0);
+	// GetPrivateProfileInt accepts numeric prefixes such as "1oops" as enabled.
+	char legacy[16]{}, reporting[16]{};
+	GetPrivateProfileStringA("ModernCore", "AutoHitchReport", "1", legacy, sizeof(legacy), g_iniPath);
+	GetPrivateProfileStringA("ModernCore", "Telemetry", legacy, reporting, sizeof(reporting), g_iniPath);
+	g_cfg.telemetry = strcmp(reporting, "1") == 0;
 	g_cfg.autoHitchReport   = g_cfg.telemetry;
 	g_cfg.english           = getBool("English", 0);
 	{
@@ -589,10 +592,11 @@ void SaveConfig()
 
 void ResetConfigDefaults()
 {
-	const bool prevLog = g_cfg.logEnabled;
+	const bool prevLog = g_cfg.logEnabled, prevTelemetry = g_cfg.telemetry;
 	g_cfg = Config{};
 	g_cfg.simHz = DetectDefaultSimHz();
 	g_cfg.logEnabled = prevLog;
+	g_cfg.telemetry = g_cfg.autoHitchReport = prevTelemetry;
 	g_maxFpsAtomic.store(g_cfg.maxFps, std::memory_order_relaxed);
 	SaveConfig();
 }
