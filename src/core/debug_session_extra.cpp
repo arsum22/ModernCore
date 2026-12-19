@@ -1144,8 +1144,8 @@ void DebugSessionExtraAppendReport(std::string &out)
 	{
 		out += "\n[7q. LOADED MODS / ASI / GAME DLL INVENTORY]\n";
 		char winDir[MAX_PATH]{};
-		GetWindowsDirectoryA(winDir, MAX_PATH);
-		const size_t winLen = strlen(winDir);
+		const UINT length = GetWindowsDirectoryA(winDir, MAX_PATH);
+		const UINT winLen = length < MAX_PATH ? length : 0u;
 		HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
 		if (snap != INVALID_HANDLE_VALUE) {
 			MODULEENTRY32 me{}; me.dwSize = sizeof(me);

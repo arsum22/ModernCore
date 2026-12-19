@@ -91,7 +91,8 @@ std::vector<ModuleSpan> SnapshotModules()
 {
 	std::vector<ModuleSpan> out;
 	char winDir[MAX_PATH]{};
-	const UINT winLen = GetWindowsDirectoryA(winDir, MAX_PATH);
+	const UINT length = GetWindowsDirectoryA(winDir, MAX_PATH);
+	const UINT winLen = length < MAX_PATH ? length : 0u;
 	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
 	if (snap == INVALID_HANDLE_VALUE) return out;
 	MODULEENTRY32 me{};

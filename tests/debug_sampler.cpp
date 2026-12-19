@@ -1,5 +1,15 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include <windows.h>
+
+UINT OversizedDirectory(char *buffer, UINT size)
+{
+	GetModuleFileNameA(nullptr, buffer, size);
+	return size + 1;
+}
+
+#define GetWindowsDirectoryA OversizedDirectory
 #include "core/debug_cpu_profiler.cpp"
+#undef GetWindowsDirectoryA
 
 namespace mc {
 std::atomic<bool> g_debugSessionActive{false};
@@ -10,6 +20,12 @@ bool IsGta10US() { return false; }
 int main()
 {
 	using namespace mc;
+	const auto modules = SnapshotModules();
+	const auto *self = FindMod(modules, reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)));
+	if (!self || self->isSystem) {
+		puts("FAIL oversized Windows path hid the application from the CPU profile");
+		return 6;
+	}
 	// The worker can run before SessionStart publishes active. Keep the test on the idle branch.
 	for (int i = 0; i < 2; ++i) {
 		g_debugSessionActive.store(false);
