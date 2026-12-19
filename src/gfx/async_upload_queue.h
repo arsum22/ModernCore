@@ -17,19 +17,23 @@ public:
 
 	bool Push(Op &&op, size_t textureBytes = 0)
 	{
+		bool accepted = false;
 		AcquireSRWLockExclusive(&m_lock);
-		// When recording stalls, do not buffer more than one additional mid-frame flush.
-		if (m_retryActive && textureBytes && (m_pendingBytes >= kMidFrameUploadBytes ||
-		    textureBytes > kMidFrameUploadBytes - m_pendingBytes ||
-		    sizeof(Op) > kMidFrameUploadBytes - m_pendingBytes - textureBytes)) {
+		// MSVC's runtime flags do not unwind C++ guards on an SEH fault.
+		__try {
+			// When recording stalls, do not buffer more than one additional mid-frame flush.
+			if (m_retryActive && textureBytes && (m_pendingBytes >= kMidFrameUploadBytes ||
+			    textureBytes > kMidFrameUploadBytes - m_pendingBytes ||
+			    sizeof(Op) > kMidFrameUploadBytes - m_pendingBytes - textureBytes))
+				__leave;
+			m_pending.push_back(std::move(op));
+			m_pendingBytes += sizeof(Op) + textureBytes;
+			m_hasPending.store(true, std::memory_order_release);
+			accepted = true;
+		} __finally {
 			ReleaseSRWLockExclusive(&m_lock);
-			return false;
 		}
-		m_pendingBytes += sizeof(Op) + textureBytes;
-		m_pending.push_back(std::move(op));
-		m_hasPending.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&m_lock);
-		return true;
+		return accepted;
 	}
 
 	std::vector<Op> Take(bool *retried = nullptr, bool allowRetry = true)
