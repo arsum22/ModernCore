@@ -88,6 +88,20 @@ inline uint32_t SanitizeBorderlessExStyle(uint32_t exStyleNew, bool keepDxgiFse)
 	return (exStyleNew & ~(kWinExStyleTopMost | kWinExStyleToolWin)) | kWinExStyleAppWin;
 }
 
+// Deactivation of a fullscreen window posts one deferred message that releases the display mode and minimizes.
+// The taskbar button and Win+D minimize first, so an iconic window must still release a switched mode.
+inline bool ShouldPostFullscreenDeactivation(bool fullscreenWindow, bool visible, bool iconic, bool captioned, bool needsDisplayRelease)
+{
+	return fullscreenWindow && !captioned && (needsDisplayRelease || (visible && !iconic));
+}
+
+// Win / Alt+Tab: releasing the emulated display mode before SW_MINIMIZE makes Windows restore the game window
+// 20-40 ms later, unfocused and over the desktop. True FSE must still leave DXGI fullscreen before minimizing.
+inline bool ShouldMinimizeBeforeDisplayRelease(bool needsDisplayRelease, bool exclusiveFullscreen)
+{
+	return needsDisplayRelease && !exclusiveFullscreen;
+}
+
 // Explicit user FSE toggles (/mc fse or F12 menu) take effect immediately rather than stalling 500 ms
 // behind focus-loss bounce cooldown (#76964), while focus-loss bounces & failed FSE retries stay throttled.
 inline bool ShouldThrottleFseEnter(bool want, bool curFs, bool forceCheck, bool cfgToggledOn,

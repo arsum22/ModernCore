@@ -151,10 +151,42 @@ void TestRadmirUnfocusedBootAndNormalFseExitInvariants()
 	      "Active FSE with want=false must request kExitFse");
 }
 
+void TestIconicWindowReleasesDisplayMode()
+{
+	using mc::gfx::ShouldPostFullscreenDeactivation;
+
+	// The taskbar button / Win+D minimize the window before WM_ACTIVATEAPP(FALSE). A switched display mode
+	// (1280x720 on a 1920x1200 panel) must still be released, or the desktop stays at the game resolution.
+	Check(ShouldPostFullscreenDeactivation(true, true, /*iconic=*/true, false, /*needsDisplayRelease=*/true),
+	      "Already minimized window must still release a switched display mode");
+	Check(!ShouldPostFullscreenDeactivation(true, true, true, false, false),
+	      "Minimized window without a switched mode has nothing to do");
+
+	// Alt+Tab and launcher-hidden windows keep their existing behavior.
+	Check(ShouldPostFullscreenDeactivation(true, true, false, false, false), "Alt+Tab must minimize fullscreen");
+	Check(ShouldPostFullscreenDeactivation(true, false, false, false, true), "Hidden window must release the mode");
+	Check(!ShouldPostFullscreenDeactivation(true, false, false, false, false), "Hidden window must stay hidden");
+	Check(!ShouldPostFullscreenDeactivation(true, true, false, true, true), "Captioned window must be left alone");
+	Check(!ShouldPostFullscreenDeactivation(false, true, true, false, true), "Windowed mode must be left alone");
+}
+
+void TestMinimizeBeforeModeRelease()
+{
+	using mc::gfx::ShouldMinimizeBeforeDisplayRelease;
+
+	// The Win key at 1280x720 on a 1920x1200 panel: mode release first left the game window on the desktop.
+	Check(ShouldMinimizeBeforeDisplayRelease(/*needsDisplayRelease=*/true, /*exclusiveFullscreen=*/false),
+	      "Switched mode must be released after the window is minimized");
+	Check(!ShouldMinimizeBeforeDisplayRelease(true, true), "True FSE must leave DXGI fullscreen before minimizing");
+	Check(!ShouldMinimizeBeforeDisplayRelease(false, false), "Native mode keeps the existing order");
+}
+
 } // namespace
 
 int main()
 {
+	TestIconicWindowReleasesDisplayMode();
+	TestMinimizeBeforeModeRelease();
 	TestAntiAfkSpoofedForegroundAltTabOutFse();
 	TestCancelledAltTabAndRapidBounceInvariants();
 	TestHiddenLauncherWindow();
