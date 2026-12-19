@@ -30,6 +30,7 @@ std::atomic<uint32_t>  g_ringHead{0}; // [Atomic: Any->CrashObserver]
 SRWLOCK g_logLock = SRWLOCK_INIT; // Lock order #3 (leaf lock)
 HANDLE  g_logFile = INVALID_HANDLE_VALUE;
 DWORD   g_startMs = 0;
+std::atomic<bool> g_startupDiagnostics{false}; // [Atomic: Init->Any] Fixed until restart.
 
 const char *EventName(LifecycleEvent ev)
 {
@@ -252,61 +253,68 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	if (IsProcessShuttingDown())
 		return;
 
-	const DWORD code = ep->ExceptionRecord->ExceptionCode;
+	const EXCEPTION_RECORD &exception = *ep->ExceptionRecord;
+	const DWORD code = exception.ExceptionCode;
 	if (g_sehProbeDepth > 0u && code == EXCEPTION_ACCESS_VIOLATION)
 		return;
-	if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
-	    code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
-	    code != EXCEPTION_STACK_OVERFLOW) {
-		return;
-	}
-
-	static std::atomic<int> s_logged{0};
-	if (s_logged.fetch_add(1, std::memory_order_relaxed) > 0)
+	const bool reportable = code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
+	                        code == EXCEPTION_PRIV_INSTRUCTION || code == EXCEPTION_INT_DIVIDE_BY_ZERO ||
+	                        code == EXCEPTION_STACK_OVERFLOW;
+	if (!reportable && !StartupDiagnosticsEnabled())
 		return;
 
-	static char s_summary[256];
-	s_summary[0] = '\0';
+	struct CrashBuffer {
+		std::atomic<bool> written{false};
+		char summary[256]{};
+		char location[320]{};
+		char header[1024]{};
+	};
+	// A delegated filter can recover from an exception. Keep the ordinary crash report slot available.
+	static constinit CrashBuffer s_report, s_local;
+	CrashBuffer &buffer = reportable ? s_report : s_local;
+	if (buffer.written.exchange(true, std::memory_order_relaxed))
+		return;
 
 	HANDLE hf = CreateFileA(CrashLogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
 	                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (hf != INVALID_HANDLE_VALUE) {
 		SetFilePointer(hf, 0, nullptr, FILE_END);
 		const CONTEXT &c = *ep->ContextRecord;
-		static char loc[320];
-		AppendModForAddr(loc, sizeof(loc), c.Eip);
-		_snprintf_s(s_summary, sizeof(s_summary), _TRUNCATE,
-		            "[AUTO-CRASH] Code=0x%08X EIP=%s Addr=0x%08X",
-		            static_cast<unsigned>(code), loc,
-		            static_cast<unsigned>(ep->ExceptionRecord->ExceptionInformation[1]));
+		const unsigned faultAddress = exception.NumberParameters >= 2u &&
+			(code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
+			? static_cast<unsigned>(exception.ExceptionInformation[1]) : 0u;
+		AppendModForAddr(buffer.location, sizeof(buffer.location), c.Eip);
+		if (reportable) {
+			_snprintf_s(buffer.summary, sizeof(buffer.summary), _TRUNCATE,
+			            "[AUTO-CRASH] Code=0x%08X EIP=%s Addr=0x%08X",
+			            static_cast<unsigned>(code), buffer.location, faultAddress);
+		}
 
-		static char out[1024];
-		const int len = _snprintf_s(out, sizeof(out), _TRUNCATE,
+		const int len = _snprintf_s(buffer.header, sizeof(buffer.header), _TRUNCATE,
 		                            "ModernCore 1.3 beta unstable by Softik Inquisitor | tg: @softik_inquisitor - Crash Observer\r\n"
 		                            "Build=%s %s\r\n"
-		                            "Code=0x%08X EIP=%s Addr=0x%08X TID=%lu\r\n",
-		                            __DATE__, __TIME__,
-		                            static_cast<unsigned>(code), loc,
-		                            static_cast<unsigned>(ep->ExceptionRecord->ExceptionInformation[1]),
-		                            static_cast<unsigned long>(GetCurrentThreadId()));
+		                            "Code=0x%08X EIP=%s Addr=0x%08X TID=%lu Flags=0x%08X Params=%lu\r\n",
+		                            __DATE__, __TIME__, static_cast<unsigned>(code), buffer.location, faultAddress,
+		                            static_cast<unsigned long>(GetCurrentThreadId()),
+		                            static_cast<unsigned>(exception.ExceptionFlags), exception.NumberParameters);
 		// PrevLogPath rotates on every boot. Keep this trace with its title through offline retries.
 		CrashFiles files{hf};
-		if (g_cfg.telemetry) {
+		if (reportable && g_cfg.telemetry) {
 			files.pending = CreateFileA(PendingCrashPath(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
 			                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 			if (files.pending != INVALID_HANDLE_VALUE) {
-				WriteCrashStr({files.pending}, s_summary, static_cast<int>(strlen(s_summary)));
+				WriteCrashStr({files.pending}, buffer.summary, static_cast<int>(strlen(buffer.summary)));
 				WriteCrashStr({files.pending}, "\r\n", 2);
 			}
 		}
-		WriteCrashStr(files, out, len);
+		WriteCrashStr(files, buffer.header, len);
 		WriteContextStackTrace(files, c);
 		WriteLifecycleRing(files);
 		if (files.pending != INVALID_HANDLE_VALUE) CloseHandle(files.pending);
 		CloseHandle(hf);
 
 		// Best-effort immediate upload on a fresh thread (1 MB clean stack, safe even on 0xC00000FD).
-		IssueReportNotifyCrashImmediate(s_summary);
+		if (reportable) IssueReportNotifyCrashImmediate(buffer.summary);
 	}
 }
 
@@ -430,6 +438,7 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 void LogInit()
 {
 	g_startMs = GetTickCount();
+	g_startupDiagnostics.store(false, std::memory_order_relaxed);
 	if (!g_cfg.logEnabled)
 		return;
 	AcquireSRWLockExclusive(&g_logLock);
@@ -445,6 +454,7 @@ void LogInit()
 			"========================================================================\r\n";
 		DWORD wr = 0;
 		WriteFile(g_logFile, kBanner, static_cast<DWORD>(sizeof(kBanner) - 1u), &wr, nullptr);
+		g_startupDiagnostics.store(g_cfg.startupDiagnostics, std::memory_order_relaxed);
 	}
 	ReleaseSRWLockExclusive(&g_logLock);
 }
@@ -452,6 +462,24 @@ void LogInit()
 void LogMarkShutdown() noexcept
 {
 	g_processShuttingDown.store(true, std::memory_order_release);
+}
+
+bool StartupDiagnosticsEnabled() noexcept
+{
+	return g_startupDiagnostics.load(std::memory_order_relaxed);
+}
+
+void LogDiagnosticProcessExit() noexcept
+{
+	// ExitProcess may have stopped the log lock owner.
+	if (!StartupDiagnosticsEnabled() || !TryAcquireSRWLockExclusive(&g_logLock))
+		return;
+	if (g_logFile != INVALID_HANDLE_VALUE) {
+		static constexpr char kExit[] = "[DIAG] DLL_PROCESS_DETACH process exit\r\n";
+		DWORD written = 0;
+		WriteFile(g_logFile, kExit, static_cast<DWORD>(sizeof(kExit) - 1u), &written, nullptr);
+	}
+	ReleaseSRWLockExclusive(&g_logLock);
 }
 
 void LogShutdown()
@@ -527,6 +555,8 @@ void InstallPassiveCrashObserver()
 	}
 	if (!hooked)
 		g_prevTopLevelFilter = SetUnhandledExceptionFilter(&FallbackTopLevelFilter);
+	if (StartupDiagnosticsEnabled())
+		LogInfo("DIAG: unhandled crash observer=%s", hooked ? "system delegate" : "fallback");
 }
 
 void SehProbeEnter() noexcept { ++g_sehProbeDepth; }

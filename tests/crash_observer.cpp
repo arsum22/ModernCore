@@ -133,9 +133,15 @@ DWORD WINAPI RealUnhandledAvThread(LPVOID)
 	return 0;
 }
 
-DWORD RunRealUnhandledAvOnWorkerThread()
+DWORD WINAPI RealUnhandledFloatThread(LPVOID)
 {
-	HANDLE h = CreateThread(nullptr, 0, &RealUnhandledAvThread, nullptr, 0, nullptr);
+	RaiseException(EXCEPTION_FLT_DIVIDE_BY_ZERO, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+	return 0;
+}
+
+DWORD RunUnhandledOnWorkerThread(LPTHREAD_START_ROUTINE fn)
+{
+	HANDLE h = CreateThread(nullptr, 0, fn, nullptr, 0, nullptr);
 	if (!h) return 0;
 	WaitForSingleObject(h, 5000);
 	DWORD code = 0;
@@ -154,7 +160,7 @@ int RunShutdownChild()
 	SetUnhandledExceptionFilter(&MockDownstreamUnhandledFilter);
 	mc::LogMarkShutdown();
 
-	const DWORD exitCode = RunRealUnhandledAvOnWorkerThread();
+	const DWORD exitCode = RunUnhandledOnWorkerThread(&RealUnhandledAvThread);
 	Check(exitCode == 0x1337u, "Shutdown child: downstream UEF did not run (exit=0x%lX)",
 	      static_cast<unsigned long>(exitCode));
 	Check(g_downstreamFilterCalls.load(std::memory_order_acquire) == 1,
@@ -170,12 +176,85 @@ int RunShutdownChild()
 	return g_fails == 0 ? 0 : 1;
 }
 
+int RunOtherExceptionChild(bool diagnostic)
+{
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+	InitTempPaths(diagnostic ? "other_diag" : "other_normal");
+	mc::g_cfg.startupDiagnostics = diagnostic;
+	mc::LogInit();
+	mc::InstallPassiveCrashObserver();
+	SetUnhandledExceptionFilter(&MockDownstreamUnhandledFilter);
+
+	const DWORD exitCode = RunUnhandledOnWorkerThread(&RealUnhandledFloatThread);
+	const std::string log = ReadWholeFile(mc::g_testLogPath);
+	const bool logged = log.find("Code=0xC000008E") != std::string::npos &&
+	                    log.find("Addr=0x00000000") != std::string::npos &&
+	                    log.find("Flags=0x00000001 Params=0") != std::string::npos &&
+	                    log.find("StackTrace (EBP walk)") != std::string::npos;
+	Check(logged == diagnostic, "Unexpected local crash trace in diagnostic=%d: %s", diagnostic, log.c_str());
+	Check(exitCode == 0x1337u && g_downstreamFilterCalls.load() == 1,
+	      "Unhandled floating-point exception was not forwarded");
+	Check(mc::g_crashNotifyCount.load() == 0 &&
+	      GetFileAttributesA(mc::g_testPendingPath) == INVALID_FILE_ATTRIBUTES,
+	      "An extra diagnostic exception queued a crash report");
+
+	CleanupTempPaths();
+	return g_fails == 0 ? 0 : 1;
+}
+
+void CheckProcessExitMarker()
+{
+	InitTempPaths("exit_marker");
+	mc::LogInit();
+	mc::LogDiagnosticProcessExit();
+	Check(ReadWholeFile(mc::g_testLogPath).find("DLL_PROCESS_DETACH") == std::string::npos,
+	      "Process exit diagnostic was logged by default");
+	CleanupTempPaths();
+
+	mc::g_cfg.startupDiagnostics = true;
+	mc::g_cfg.logEnabled = false;
+	mc::LogInit();
+	Check(!mc::StartupDiagnosticsEnabled(), "Startup diagnostics bypassed LogEnabled=0");
+	mc::g_cfg.logEnabled = true;
+	mc::LogInit();
+	mc::LogDiagnosticProcessExit();
+	Check(ReadWholeFile(mc::g_testLogPath).find("[DIAG] DLL_PROCESS_DETACH process exit") != std::string::npos,
+	      "Diagnostic process exit marker is missing");
+	CleanupTempPaths();
+}
+
+void CheckChild(const char *mode)
+{
+	char selfPath[MAX_PATH] = {};
+	GetModuleFileNameA(nullptr, selfPath, MAX_PATH);
+	char cmdLine[MAX_PATH + 64] = {};
+	_snprintf_s(cmdLine, sizeof(cmdLine), _TRUNCATE, "\"%s\" %s", selfPath, mode);
+	STARTUPINFOA si{};
+	si.cb = sizeof(si);
+	PROCESS_INFORMATION pi{};
+	if (!CreateProcessA(selfPath, cmdLine, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+		Check(false, "Failed to spawn %s (err=%lu)", mode, static_cast<unsigned long>(GetLastError()));
+		return;
+	}
+	const DWORD wait = WaitForSingleObject(pi.hProcess, 10000);
+	DWORD childExit = 1;
+	GetExitCodeProcess(pi.hProcess, &childExit);
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	Check(wait == WAIT_OBJECT_0 && childExit == 0u, "%s child failed (exit=%lu)",
+	      mode, static_cast<unsigned long>(childExit));
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
 	if (argc >= 2 && strcmp(argv[1], "--child-shutdown") == 0)
 		return RunShutdownChild();
+	if (argc >= 2 && strcmp(argv[1], "--child-other-normal") == 0)
+		return RunOtherExceptionChild(false);
+	if (argc >= 2 && strcmp(argv[1], "--child-other-diag") == 0)
+		return RunOtherExceptionChild(true);
 
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 	InitTempPaths("main");
@@ -196,7 +275,7 @@ int main(int argc, char **argv)
 	// 2) Another mod (samp.dll / CrashInfo.SA.asi) installs SetUnhandledExceptionFilter AFTER ModernCore.
 	//    A real unhandled AV MUST still be captured by ModernCore AND chain to the downstream filter.
 	SetUnhandledExceptionFilter(&MockDownstreamUnhandledFilter);
-	const DWORD exitCode = RunRealUnhandledAvOnWorkerThread();
+	const DWORD exitCode = RunUnhandledOnWorkerThread(&RealUnhandledAvThread);
 	Check(exitCode == 0x1337u, "Real unhandled AV: downstream UEF did not run (exit=0x%lX)",
 	      static_cast<unsigned long>(exitCode));
 	Check(g_downstreamFilterCalls.load(std::memory_order_acquire) == 1,
@@ -251,31 +330,15 @@ int main(int argc, char **argv)
 
 	CleanupTempPaths();
 
-	// 3) Spawn isolated child process to verify LogMarkShutdown() suppresses exit-time crashes.
-	char selfPath[MAX_PATH] = {};
-	GetModuleFileNameA(nullptr, selfPath, MAX_PATH);
-	char cmdLine[MAX_PATH + 64] = {};
-	_snprintf_s(cmdLine, sizeof(cmdLine), _TRUNCATE, "\"%s\" --child-shutdown", selfPath);
-	STARTUPINFOA si{};
-	si.cb = sizeof(si);
-	PROCESS_INFORMATION pi{};
-	if (CreateProcessA(selfPath, cmdLine, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-		WaitForSingleObject(pi.hProcess, 10000);
-		DWORD childExit = 1;
-		GetExitCodeProcess(pi.hProcess, &childExit);
-		CloseHandle(pi.hThread);
-		CloseHandle(pi.hProcess);
-		Check(childExit == 0u, "Shutdown suppression child process failed (exit=%lu)",
-		      static_cast<unsigned long>(childExit));
-	} else {
-		Check(false, "Failed to spawn --child-shutdown process (err=%lu)",
-		      static_cast<unsigned long>(GetLastError()));
-	}
+	CheckProcessExitMarker();
+	CheckChild("--child-shutdown");
+	CheckChild("--child-other-normal");
+	CheckChild("--child-other-diag");
 
 	if (g_fails != 0) {
 		fprintf(stderr, "crash_observer: %d FAILURE(S)\n", g_fails);
 		return 1;
 	}
-	printf("crash_observer: PASS (caught SEH ignored, unhandled AV captured + chained, shutdown suppressed)\n");
+	printf("crash_observer: PASS (caught SEH ignored, unhandled AV chained, opt-in crash and exit diagnostics)\n");
 	return 0;
 }

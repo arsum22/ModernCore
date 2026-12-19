@@ -63,6 +63,15 @@ int main()
 		if (!LoadSettings(bad)) return 2;
 		Check(!g_cfg.telemetry && !g_cfg.autoHitchReport, bad);
 	}
+	if (!LoadSettings("StartupDiagnostics=1\r\nTelemetry=0\r\n")) return 2;
+	Check(g_cfg.startupDiagnostics && !g_cfg.telemetry, "startup diagnostics did not preserve opt-out");
+	SaveConfig();
+	LoadConfig();
+	Check(g_cfg.startupDiagnostics, "startup diagnostics lost when saving");
+	for (const char *setting : { "", "StartupDiagnostics=0\r\n", "StartupDiagnostics=1oops\r\n" }) {
+		if (!LoadSettings(setting)) return 2;
+		Check(!g_cfg.startupDiagnostics, "startup diagnostics must be explicit");
+	}
 	printf("Report settings failures=%d\n", failures);
 	return failures != 0;
 }

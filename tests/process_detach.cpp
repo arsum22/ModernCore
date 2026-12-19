@@ -29,6 +29,9 @@ int main()
 	mc::InitPaths(nullptr);
 	mc::SentinelSetPhase("INIT_D3D11");
 	if (GetFileAttributesA(mc::StatePath()) == INVALID_FILE_ATTRIBUTES) return 2;
+	mc::g_startupDiagnostics.store(true, std::memory_order_relaxed);
+	mc::g_logFile = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+	if (mc::g_logFile == INVALID_HANDLE_VALUE) return 7;
 
 	// Model an SRW owner stopped by ExitProcess. Keep the owner alive so a regression can unwind.
 	HANDLE started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -51,8 +54,6 @@ int main()
 	    GetFileAttributesA(mc::StatePath()) != INVALID_FILE_ATTRIBUTES) return 6;
 
 	// FreeLibrary still has to close the file while the process stays up.
-	mc::g_logFile = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-	if (mc::g_logFile == INVALID_HANDLE_VALUE) return 7;
 	if (!DllMain(nullptr, DLL_PROCESS_DETACH, nullptr) || mc::g_logFile != INVALID_HANDLE_VALUE) return 8;
 	puts("PASS process exit avoids stranded log lock, clears boot state and preserves explicit unload");
 	return 0;

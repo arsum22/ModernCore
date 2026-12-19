@@ -146,6 +146,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Write diagnostic log to ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
+			"StartupDiagnostics=%u\r\n"
 			"\r\n"
 			"; Telemetry & auto-diagnostics (1 = on [default], 0 = completely off)\r\n"
 			"; Sends ONLY performance metrics, FPS stats & crash logs to fix bugs faster.\r\n"
@@ -186,6 +187,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.pedTickHz,
 			g_cfg.serverFps,
 			g_cfg.logEnabled ? 1u : 0u,
+			g_cfg.startupDiagnostics ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language),
 			g_cfg.english ? 1u : 0u);
@@ -291,6 +293,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Писать подробный лог работы в ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
+			"StartupDiagnostics=%u\r\n"
 			"\r\n"
 			"; Телеметрия и авто-диагностика (1 = вкл [по умолчанию], 0 = полностью выкл)\r\n"
 			"; На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги.\r\n"
@@ -331,6 +334,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.pedTickHz,
 			g_cfg.serverFps,
 			g_cfg.logEnabled ? 1u : 0u,
+			g_cfg.startupDiagnostics ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language),
 			g_cfg.english ? 1u : 0u);
@@ -497,7 +501,9 @@ void LoadConfig()
 	g_cfg.autoDumpFrame     = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AutoDumpFrame", 0, g_iniPath));
 	g_cfg.logEnabled        = getBool("LogEnabled", 1);
 	// GetPrivateProfileInt accepts numeric prefixes such as "1oops" as enabled.
-	char legacy[16]{}, reporting[16]{};
+	char startup[16]{}, legacy[16]{}, reporting[16]{};
+	GetPrivateProfileStringA("ModernCore", "StartupDiagnostics", "0", startup, sizeof(startup), g_iniPath);
+	g_cfg.startupDiagnostics = strcmp(startup, "1") == 0;
 	GetPrivateProfileStringA("ModernCore", "AutoHitchReport", "1", legacy, sizeof(legacy), g_iniPath);
 	GetPrivateProfileStringA("ModernCore", "Telemetry", legacy, reporting, sizeof(reporting), g_iniPath);
 	g_cfg.telemetry = strcmp(reporting, "1") == 0;

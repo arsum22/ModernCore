@@ -634,17 +634,25 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndScene()
 {
+	static std::atomic<bool> s_started{false};
+	const bool trace = !s_started.load(std::memory_order_relaxed) &&
+	                   !s_started.exchange(true, std::memory_order_relaxed) && StartupDiagnosticsEnabled();
+	if (trace) LogInfo("DIAG: first EndScene entered detour=%d", m_detourEndScene != nullptr);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
 	static thread_local bool t_inEndScene = false;
 	if (m_detourEndScene && !t_inEndScene && !IsExternalCaptureD3D9Detour(m_detourEndScene)) {
 		t_inEndScene = true;
 		HRESULT hr = D3D_OK; const uint32_t seq0 = m_endSceneInternalSeq;
 		const bool ok = InvokeD3D9EndSceneDetourSafe(m_detourEndScene, this, hr);
+		if (trace) LogInfo("DIAG: first EndScene detour returned ok=%d hr=0x%08X internal=%d",
+		                   ok, static_cast<unsigned>(hr), m_endSceneInternalSeq != seq0);
 		t_inEndScene = false;
 		if (!ok) m_detourEndScene = nullptr;
 		if (ok || m_endSceneInternalSeq != seq0) return hr;
 	}
-	return EndSceneInternal();
+	const HRESULT hr = EndSceneInternal();
+	if (trace) LogInfo("DIAG: first EndScene internal returned hr=0x%08X", static_cast<unsigned>(hr));
+	return hr;
 }
 
 HRESULT ProxyD3D11Device9::EndSceneInternal()
@@ -656,16 +664,24 @@ HRESULT ProxyD3D11Device9::EndSceneInternal()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST RECT *pDst, HWND hWnd, CONST RGNDATA *pDirty)
 {
+	static std::atomic<bool> s_started{false};
+	const bool trace = !s_started.load(std::memory_order_relaxed) &&
+	                   !s_started.exchange(true, std::memory_order_relaxed) && StartupDiagnosticsEnabled();
+	if (trace) LogInfo("DIAG: first Present entered detour=%d", m_detourPresent != nullptr);
 	static thread_local bool t_inPresent = false;
 	if (m_detourPresent && !t_inPresent && !IsExternalCaptureD3D9Detour(m_detourPresent)) {
 		t_inPresent = true;
 		HRESULT hr = D3DERR_DEVICELOST; const uint32_t seq0 = m_presentDispatch.sequence;
 		const bool ok = InvokeD3D9PresentDetourSafe(m_detourPresent, this, pSrc, pDst, hWnd, pDirty, hr);
+		if (trace) LogInfo("DIAG: first Present detour returned ok=%d hr=0x%08X internal=%d",
+		                   ok, static_cast<unsigned>(hr), m_presentDispatch.sequence != seq0);
 		t_inPresent = false;
 		if (!ok) m_detourPresent = nullptr;
 		if (m_presentDispatch.Resolve(seq0, ok, hr)) return hr;
 	}
-	return PresentInternal();
+	const HRESULT hr = PresentInternal();
+	if (trace) LogInfo("DIAG: first Present internal returned hr=0x%08X", static_cast<unsigned>(hr));
+	return hr;
 }
 
 HRESULT ProxyD3D11Device9::PresentInternal()

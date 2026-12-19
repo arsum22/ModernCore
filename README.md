@@ -158,6 +158,7 @@ No. No speedhack, no aimbot, no animation speedup. Character movement and physic
 
 **Found a bug or crash?**  
 Run `/mc debug 30` in-game and drop the report number or `ModernCore.log` in our [Discord server](https://discord.gg/a9tQ66UfpX).
+If the game closes before you can run the command, set `StartupDiagnostics=1` and `LogEnabled=1` under `[ModernCore]` in `ModernCore.ini`. Reproduce the problem and save `ModernCore.log` before restarting.
 
 ---
 

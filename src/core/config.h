@@ -38,6 +38,7 @@ struct Config {
 	int32_t  serverFps            = 0;     // INI-only SA-MP DrunkLevel FPS reporter: 0 = SimHz (vanilla) [default], -1 = real RenderFPS (<=250), 1..10000 = custom FPS
 	uint32_t autoDumpFrame        = 0;     // optional INI developer key: auto-trigger 1-frame dump at frame N
 	bool     logEnabled           = true;
+	bool     startupDiagnostics   = false;
 	bool     telemetry            = true;  // Anonymous crashes, FPS & 3-min background diagnostics (0 = completely off)
 	bool     autoHitchReport      = true;
 	bool     english              = false; // legacy mirror of language == 1

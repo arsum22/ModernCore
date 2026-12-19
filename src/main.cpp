@@ -382,6 +382,8 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 			return TRUE;
 		}
 		mc::LogInit();
+		if (mc::StartupDiagnosticsEnabled())
+			mc::LogInfo("DIAG: startup build=%s %s pid=%lu", __DATE__, __TIME__, GetCurrentProcessId());
 		mc::LogInfo("Config: En=%d Tear=%d Async=%d Bdl=%d Font=%d D3dxCopy=%d Ret=%d/%d/%d HiZ=%d Decoupled=%d Raw1000=%d SimHz=%u PedTick=%u MaxFps=%u",
 		            mc::g_cfg.enabled ? 1 : 0, mc::g_cfg.allowTearing ? 1 : 0, mc::g_cfg.asyncPresent ? 1 : 0,
 		            mc::g_cfg.borderless ? 1 : 0, mc::g_cfg.fontAtlas ? 1 : 0, mc::g_cfg.d3dxGpuCopy ? 1 : 0,
@@ -402,6 +404,8 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 			mc::gfx::SetDeviceReadyCallback(&OnMainDeviceReady);
 			mc::gfx::InstallD3D9Bridge();
 		}
+		if (mc::StartupDiagnosticsEnabled())
+			mc::LogInfo("DIAG: DLL_PROCESS_ATTACH complete sentinel=L%u", static_cast<unsigned>(mc::SentinelLevel()));
 	} else if (reason == DLL_PROCESS_DETACH) {
 		if (g_inactive)
 			return TRUE;
@@ -409,6 +413,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		// ExitProcess may have stopped the log lock owner. Clear the boot marker before any logging or joins.
 		if (reserved) {
 			mc::SentinelShutdown();
+			mc::LogDiagnosticProcessExit();
 			return TRUE;
 		}
 		mc::LogInfo("DLL_PROCESS_DETACH: shutting down");

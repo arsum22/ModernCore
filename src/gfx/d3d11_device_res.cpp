@@ -29,6 +29,15 @@ UINT ComputeMipLevels(UINT w, UINT h, UINT req)
 	return req;
 }
 
+unsigned ReserveStartupShaderTrace(std::atomic<unsigned> &count)
+{
+	constexpr unsigned kMaxStartupTraces = 12u;
+	if (!StartupDiagnosticsEnabled() || count.load(std::memory_order_relaxed) >= kMaxStartupTraces)
+		return 0u;
+	const unsigned id = count.fetch_add(1, std::memory_order_relaxed) + 1u;
+	return id <= kMaxStartupTraces ? id : 0u;
+}
+
 size_t CountShaderDwords(const DWORD *func)
 {
 	if (!func) return 0;
@@ -462,20 +471,32 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexDeclaration(CONST D3DVE
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexShader(CONST DWORD *func, IDirect3DVertexShader9 **pp)
 {
 	if (!pp || !func) return D3DERR_INVALIDCALL;
+	static std::atomic<unsigned> s_traces{0};
+	const unsigned trace = ReserveStartupShaderTrace(s_traces);
+	if (trace) LogInfo("DIAG: VS%u reading D3D9 bytecode", trace);
 	const size_t n = CountShaderDwords(func);
 	TranspiledShader ts{};
-	TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
+	if (trace) LogInfo("DIAG: VS%u transpile begin dwords=%zu", trace, n);
+	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
+	if (trace) LogInfo("DIAG: VS%u transpile returned ok=%d", trace, transpiled);
 	*pp = new D11VertexShader9(this, func, n, std::move(ts));
+	if (trace) LogInfo("DIAG: VS%u CreateVertexShader returned", trace);
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreatePixelShader(CONST DWORD *func, IDirect3DPixelShader9 **pp)
 {
 	if (!pp || !func) return D3DERR_INVALIDCALL;
+	static std::atomic<unsigned> s_traces{0};
+	const unsigned trace = ReserveStartupShaderTrace(s_traces);
+	if (trace) LogInfo("DIAG: PS%u reading D3D9 bytecode", trace);
 	const size_t n = CountShaderDwords(func);
 	TranspiledShader ts{};
-	TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
+	if (trace) LogInfo("DIAG: PS%u transpile begin dwords=%zu", trace, n);
+	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
+	if (trace) LogInfo("DIAG: PS%u transpile returned ok=%d", trace, transpiled);
 	*pp = new D11PixelShader9(this, func, n, std::move(ts));
+	if (trace) LogInfo("DIAG: PS%u CreatePixelShader returned", trace);
 	return D3D_OK;
 }
 
