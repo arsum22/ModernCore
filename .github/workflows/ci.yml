@@ -93,16 +93,12 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  publish-nightly:
+  prepare-nightly:
     needs: build-and-test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
     steps:
       - name: Download built ASI artifact
         uses: actions/download-artifact@v4
@@ -133,14 +129,33 @@ jobs:
           </html>
           EOF
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+      - name: Name the Pages artifact
+        id: artifact
+        shell: bash
+        # A preparation retry can leave an artifact from an earlier attempt.
+        run: printf 'name=moderncore-pages-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
+          name: ${{ steps.artifact.outputs.name }}
           path: _site
+
+  publish-nightly:
+    needs: prepare-nightly
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.prepare-nightly.outputs.artifact }}
