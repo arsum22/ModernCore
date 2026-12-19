@@ -36,6 +36,20 @@ public:
 		return accepted;
 	}
 
+	template<class Owner>
+	bool PushRetainingOwner(Op &&op, Owner &owner, size_t textureBytes = 0)
+	{
+		owner.AddRefPrivate();
+		bool accepted = false;
+		// The consumer owns the reference only after the insertion succeeds.
+		__try {
+			accepted = Push(std::move(op), textureBytes);
+		} __finally {
+			if (!accepted) owner.ReleasePrivate();
+		}
+		return accepted;
+	}
+
 	std::vector<Op> Take(bool *retried = nullptr, bool allowRetry = true)
 	{
 		std::vector<Op> batch;

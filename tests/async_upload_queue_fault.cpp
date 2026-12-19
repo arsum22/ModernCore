@@ -50,6 +50,59 @@ bool PushWithStructuredFault(Queue &queue, Upload &upload, size_t bytes)
 	return false;
 }
 
+struct Owner {
+	unsigned references = 0;
+	void AddRefPrivate() { ++references; }
+	void ReleasePrivate() { --references; }
+};
+
+
+bool PushOwnedWithStructuredFault(Queue &queue, Upload &upload, Owner &owner)
+{
+	__try {
+		queue.PushRetainingOwner(std::move(upload), owner);
+	} __except (GetExceptionCode() == kTestFault ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+		return true;
+	}
+	return false;
+}
+
+bool CheckOwnership()
+{
+	Queue queue;
+	Owner owner;
+	Upload cpp{1, Fault::Cpp};
+	Upload seh{2, Fault::Structured};
+	Upload success{3};
+	Upload oversized{4};
+	bool ok = true;
+	const auto check = [&](bool valid, const char *label) {
+		if (!valid) { std::printf("FAIL %s\n", label); ok = false; }
+	};
+	bool caught = false;
+	try {
+		queue.PushRetainingOwner(std::move(cpp), owner);
+	} catch (const std::runtime_error &) {
+		caught = true;
+	}
+	check(caught && owner.references == 0 && !queue.HasPending(), "C++ unwind releases the private owner reference");
+	owner.references = 0;
+	caught = PushOwnedWithStructuredFault(queue, seh, owner);
+	check(caught && owner.references == 0 && !queue.HasPending(), "SEH unwind releases the private owner reference");
+	owner.references = 0;
+
+	check(queue.PushRetainingOwner(std::move(success), owner) && owner.references == 1u, "a queued upload retains exactly one private reference");
+	auto pinned = queue.Take();
+	queue.Retry(pinned);
+	check(!queue.PushRetainingOwner(std::move(oversized), owner, mc::gfx::kMidFrameUploadBytes) && owner.references == 1u,
+		  "budget rejection releases only the rejected upload reference");
+	pinned = queue.Take();
+	check(pinned.size() == 1 && pinned.front().value == 3, "retry preserves the accepted upload");
+	owner.ReleasePrivate();
+	queue.Recycle(pinned, true);
+	check(owner.references == 0u && !queue.HasPending(), "drain releases the accepted reference once");
+	return ok;
+}
 bool Check(Fault fault, bool retry)
 {
 	Queue queue;
@@ -94,12 +147,12 @@ bool Check(Fault fault, bool retry)
 
 int main()
 {
-	bool ok = true;
+	bool ok = CheckOwnership();
 	for (Fault fault : {Fault::Cpp, Fault::Structured}) {
 		for (bool retry : {false, true}) {
 			ok = Check(fault, retry) && ok;
 		}
 	}
-	if (ok) puts("Async upload queue: lock, retry order and budget preserved across C++ and SEH unwind");
+	if (ok) puts("Async upload queue: owner references, lock, retry order and budget preserved across C++ and SEH unwind");
 	return ok ? 0 : 1;
 }

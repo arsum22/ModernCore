@@ -518,8 +518,7 @@ void ProxyD3D11Device9::RecordUploadBuffer(D11VertexBuffer9 *owner, ID3D11Buffer
 		op.kind = AsyncUploadKind::Vb; op.owner = owner; op.buf = buf;
 		op.a = off; op.e = size; op.f0 = isDyn ? 1u : 0u; op.f1 = discard ? 1u : 0u;
 		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
-		owner->AddRefPrivate();
-		m_asyncUploads.Push(std::move(op));
+		m_asyncUploads.PushRetainingOwner(std::move(op), *owner);
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
@@ -541,8 +540,7 @@ void ProxyD3D11Device9::RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer 
 		op.kind = AsyncUploadKind::Ib; op.owner = owner; op.buf = buf;
 		op.a = off; op.e = size; op.f0 = isDyn ? 1u : 0u; op.f1 = discard ? 1u : 0u;
 		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
-		owner->AddRefPrivate();
-		m_asyncUploads.Push(std::move(op));
+		m_asyncUploads.PushRetainingOwner(std::move(op), *owner);
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
@@ -571,10 +569,7 @@ bool ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
 		op.f0 = texFl;
 		if (!op.texData.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return false; }
 		memcpy(op.texData.data(), data, bytes);
-		owner->AddRefPrivate();
-		if (m_asyncUploads.Push(std::move(op), bytes)) return true;
-		owner->ReleasePrivate();
-		return false;
+		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
 	return SubmitTextureUpload(owner, tex, subres, x, y, w, h, data, rowPitch, bytes, texFl, nullptr);
@@ -641,10 +636,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch; op.f0 = texFl;
 		if (!op.texData.allocate(bytes, false)) { LogWarn("Async conversion allocation failed (%u bytes)", bytes); return false; }
 		ConvertToBgra8(srcFmt, src, srcPitch, op.texData.data(), static_cast<int>(rowPitch), w, h);
-		owner->AddRefPrivate();
-		if (m_asyncUploads.Push(std::move(op), bytes)) return true;
-		owner->ReleasePrivate();
-		return false;
+		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
@@ -681,10 +673,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowBytes; op.f0 = texFl;
 		if (!op.texData.allocate(bytes, false)) { LogWarn("Async row allocation failed (%u bytes)", bytes); return false; }
 		for (uint32_t row = 0; row < h; ++row) memcpy(op.texData.data() + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes);
-		owner->AddRefPrivate();
-		if (m_asyncUploads.Push(std::move(op), bytes)) return true;
-		owner->ReleasePrivate();
-		return false;
+		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
@@ -712,8 +701,7 @@ void ProxyD3D11Device9::RecordGenerateMips(D11Texture9 *owner, ID3D11ShaderResou
 		if (!owner || !srv) return;
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::GenMips; op.owner = owner; op.srv = srv;
-		owner->AddRefPrivate();
-		m_asyncUploads.Push(std::move(op));
+		m_asyncUploads.PushRetainingOwner(std::move(op), *owner);
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
@@ -866,8 +854,7 @@ void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 	if (__readfsdword(0x24u) != m_simThreadId) {
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::TrimCpu; op.owner = surf; op.e = bytes;
-		surf->AddRefPrivate();
-		m_asyncUploads.Push(std::move(op));
+		m_asyncUploads.PushRetainingOwner(std::move(op), *surf);
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
