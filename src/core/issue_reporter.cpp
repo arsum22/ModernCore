@@ -30,6 +30,7 @@ void IssueReportNotifyBootOrDegradeAsync(const char *, const char *) {}
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -728,6 +729,41 @@ void BuildPendingCrashPath(char *out, size_t cap)
 	_snprintf_s(out, cap, _TRUNCATE, "%s", PendingCrashPath());
 }
 
+struct PendingCrashUpload {
+	HANDLE mutex = nullptr;
+	bool acquired = true;
+
+	explicit PendingCrashUpload(const char *path)
+	{
+		if (!path || !path[0]) return;
+		// The same pending file can be seen by an exiting process and a new instance.
+		uint64_t hash = 14695981039346656037ull;
+		for (; *path; ++path) {
+			hash ^= static_cast<uint8_t>(tolower(static_cast<unsigned char>(*path)));
+			hash *= 1099511628211ull;
+		}
+		char name[64]{};
+		snprintf(name, sizeof(name), "Local\\ModernCore_PendingCrash_%016llX", static_cast<unsigned long long>(hash));
+		mutex = CreateMutexA(nullptr, FALSE, name);
+		if (!mutex) {
+			acquired = false;
+			LogWarn("IssueReporter: pending crash mutex unavailable (%lu)", GetLastError());
+			return;
+		}
+		const DWORD result = WaitForSingleObject(mutex, 0);
+		acquired = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+		if (result == WAIT_FAILED)
+			LogWarn("IssueReporter: pending crash mutex wait failed (%lu)", GetLastError());
+	}
+
+	~PendingCrashUpload()
+	{
+		if (!mutex) return;
+		if (acquired) ReleaseMutex(mutex);
+		CloseHandle(mutex);
+	}
+};
+
 DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 {
 	CrashUploadArgs args{};
@@ -740,12 +776,16 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 
 	char pendingPath[MAX_PATH] = {};
 	BuildPendingCrashPath(pendingPath, sizeof(pendingPath));
+	const std::string_view summary(args.summary);
+	const bool usePending = !args.bootDiagOnly && !summary.starts_with("[AUTO-HANG] ");
+	const PendingCrashUpload upload(usePending ? pendingPath : nullptr);
+	if (!upload.acquired) return 0;
 
 	const bool usePrevLog = args.fromNextBoot && PrevLogPath()[0] != '\0' &&
 	                        GetFileAttributesA(PrevLogPath()) != INVALID_FILE_ATTRIBUTES;
 	constexpr size_t kMaxTrace = 128u * 1024u;
 	const auto log = ReadFileTail(usePrevLog ? PrevLogPath() : LogPath(), kMaxTrace);
-	const auto pending = args.bootDiagOnly ? std::vector<uint8_t>{} : ReadFileTail(pendingPath, kMaxTrace);
+	const auto pending = usePending ? ReadFileTail(pendingPath, kMaxTrace) : std::vector<uint8_t>{};
 	auto view = [](const std::vector<uint8_t> &data) {
 		return data.empty() ? std::string_view{} : std::string_view(reinterpret_cast<const char *>(data.data()), data.size());
 	};

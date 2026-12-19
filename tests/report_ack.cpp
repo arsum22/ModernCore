@@ -19,6 +19,8 @@ bool readError = false;
 char g_pendingPath[MAX_PATH]{}, currentIni[MAX_PATH]{}, currentLog[MAX_PATH]{};
 std::string multipart;
 int errors = 0;
+HANDLE retryEntered{}, retryRelease{};
+LONG retryPosts = 0;
 
 void Check(bool ok, const char *what)
 {
@@ -47,6 +49,11 @@ BOOL FakeRead(void *, void *out, DWORD size, DWORD *got)
 
 BOOL FakeSend(void *, const wchar_t *, DWORD, void *data, DWORD size, DWORD, DWORD_PTR)
 {
+	if (retryEntered) {
+		if (InterlockedIncrement(&retryPosts) != 1) return FALSE;
+		SetEvent(retryEntered);
+		if (WaitForSingleObject(retryRelease, 10000) != WAIT_OBJECT_0) return FALSE;
+	}
 	multipart.assign(static_cast<const char *>(data), size);
 	return TRUE;
 }
@@ -173,6 +180,32 @@ int main()
 	Check(GetFileAttributesA(g_pendingPath) != INVALID_FILE_ATTRIBUTES, "truncated response deleted pending crash");
 	Crash(R"({"ok":true,"id":78})");
 	Check(GetFileAttributesA(g_pendingPath) == INVALID_FILE_ATTRIBUTES, "stored crash did not clear pending file");
+	if (fopen_s(&f, g_pendingPath, "wb") || !f) return 2;
+	fputs("[AUTO-CRASH] Code=0xC0000005\r\nConcurrent boot replay\r\n", f);
+	fclose(f);
+	retryEntered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	retryRelease = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	if (!retryEntered || !retryRelease) return 2;
+	response = R"({"ok":true,"id":79})";
+	auto pendingRetry = [] {
+		auto *args = new mc::CrashUploadArgs{};
+		args->fromNextBoot = true;
+		return args;
+	};
+	auto *first = pendingRetry();
+	HANDLE worker = CreateThread(nullptr, 0, &mc::CrashReportWorkerProc, first, 0, nullptr);
+	if (!worker) { delete first; return 2; }
+	const bool entered = WaitForSingleObject(retryEntered, 10000) == WAIT_OBJECT_0;
+	if (entered) mc::CrashReportWorkerProc(pendingRetry());
+	SetEvent(retryRelease);
+	if (WaitForSingleObject(worker, 15000) != WAIT_OBJECT_0) return 2;
+	CloseHandle(worker);
+	CloseHandle(retryRelease);
+	CloseHandle(retryEntered);
+	retryEntered = retryRelease = nullptr;
+	Check(entered, "first pending retry reached the network");
+	Check(InterlockedCompareExchange(&retryPosts, 0, 0) == 1, "concurrent boots uploaded one crash twice");
+	Check(GetFileAttributesA(g_pendingPath) == INVALID_FILE_ATTRIBUTES, "winning pending retry did not clear the file");
 	DeleteFileA(g_pendingPath);
 	printf("report acknowledgements: %d failures\n", errors);
 	return errors ? 1 : 0;
