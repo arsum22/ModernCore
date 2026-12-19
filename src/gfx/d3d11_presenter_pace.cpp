@@ -291,7 +291,8 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	}
 
 	const bool isFsPres = m_isExclusiveFs.load(std::memory_order_acquire);
-	const UINT syncInt = (isFsPres && !g_cfg.allowTearing) ? 1u : 0u;
+	UINT syncInt = (isFsPres && !g_cfg.allowTearing) ? 1u : 0u;
+	bool retried = false;
 	LARGE_INTEGER tp0{}, tp1{};
 	QueryPerformanceCounter(&tp0);
 	m_inPresent.store(true, std::memory_order_release);
@@ -307,8 +308,12 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 			LogWarn("D3D11Presenter: Present(flags=0x%X) INVALID_CALL%s",
 			        flags, (flags != 0u) ? " -> fallback Present(0,0)" : " -> sync FSE");
 		}
-		if (flags != 0u)
-			hr = m_swapChain->Present(0, 0);
+		if (flags != 0u) {
+			// The rejected flags must not be attributed to the fallback frame.
+			flags = syncInt = 0u;
+			retried = true;
+			hr = m_swapChain->Present(syncInt, flags);
+		}
 	}
 	if (m_isExclusiveFs.load(std::memory_order_acquire)) {
 		if (hr == DXGI_STATUS_OCCLUDED) {
@@ -341,6 +346,7 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	QueryPerformanceCounter(&tp1);
 	outEndQpc = tp1.QuadPart;
 	outPresMs = static_cast<float>(static_cast<double>(tp1.QuadPart - tp0.QuadPart) * m_qpcToMs);
+	m_presentFps.RecordMode(hr, syncInt, (flags & DXGI_PRESENT_ALLOW_TEARING) != 0, retried);
 	if (IsDebugSessionActive()) {
 		const bool gAct = m_gammaState.IsActive();
 		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct,
@@ -542,6 +548,11 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		vs.cameraInterp          = g_cfg.cameraInterp;
 		vs.externalOverlayActive = m_fseOverlayActive.load(std::memory_order_acquire) || m_fseExternalDrop.load(std::memory_order_acquire);
 		const VsyncRecoverAction vAct = m_vsyncRecover.Evaluate(vs);
+		if (vAct != VsyncRecoverAction::kNone) {
+			LogInfo("D3D11Presenter: last FPS window cap=%u accepted=%u sync1=%u tearOn=%u fallback=%u depth=%u",
+			        curCap, m_presentFps.submitted, m_presentFps.synced, m_presentFps.tearing,
+			        m_presentFps.retried, static_cast<unsigned>(m_paceDepthState));
+		}
 		if (vAct == VsyncRecoverAction::kRefreshSwapChain) {
 			m_vsyncRecoverReq.store(1u, std::memory_order_release);
 			m_fseSyncDue.store(true, std::memory_order_release);
@@ -553,7 +564,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			LogWarn("D3D11Presenter: sustained %u Hz VSync lock persisted (FPS=%.1f Pres=%.1fms PaceWait=%.1fms Gpu=%.1fms) -> recreating swapchain (stage 2)",
 			        m_displayRefreshHz, fps, m_localEmaPresMs, m_localEmaPaceWaitMs, m_lastGpuMs);
 		} else if (vAct == VsyncRecoverAction::kExhausted) {
-			LogWarn("D3D11Presenter: %u Hz VSync lock persisted after swapchain recovery (likely driver/OS forced VSync) -> halting retries", m_displayRefreshHz);
+			LogWarn("D3D11Presenter: %u Hz VSync lock persisted after swapchain recovery -> halting retries", m_displayRefreshHz);
 		}
 		m_fpsWindowQpc = nowQpc;
 		m_presentFps.ResetWindow();

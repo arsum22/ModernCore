@@ -15,7 +15,16 @@ inline bool IsSubmittedPresent(HRESULT result)
 struct PresentFpsAccounting {
 	uint32_t attempts = 0;
 	uint32_t submitted = 0;
+	uint32_t tearing = 0, synced = 0, retried = 0;
 	int64_t lastSubmittedQpc = 0;
+
+	void RecordMode(HRESULT result, uint32_t syncInterval, bool allowTearing, bool retry)
+	{
+		if (!IsSubmittedPresent(result)) return;
+		tearing += allowTearing;
+		synced += syncInterval != 0;
+		retried += retry;
+	}
 
 	bool IsFirstSubmission(HRESULT result) const
 	{
@@ -36,6 +45,7 @@ struct PresentFpsAccounting {
 	{
 		attempts = 0;
 		submitted = 0;
+		tearing = synced = retried = 0;
 	}
 };
 
