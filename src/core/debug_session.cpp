@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
 #include "debug_cpu_profiler.h"
+#include "debug_latency.h"
 #include "build_identity.h"
 #include "debug_session_cam_deep.h"
 #include "config.h"
@@ -93,6 +94,7 @@ struct SimSpikeEntry {
 };
 
 struct RtSpikeEntry {
+	DebugDisplayFrame display{};
 	uint32_t elapsedMs = 0;
 	bool     isReplay  = false;
 	float    dtMs      = 0.0f;
@@ -141,6 +143,12 @@ void HistAdd(Hist8 &h, float v, const float edges[8])
 }
 
 struct SessionState {
+	DebugLatency simLatency{}, renderLatency{};
+	DebugGpuSpans gpuSpans{};
+	double gpuPaceMs = 0;
+	float peakGpuPaceMs = 0;
+	uint64_t peakGpuPaceFrame = 0;
+	uint32_t focusedFrames = 0;
 	uint32_t dumpTicket = 0;
 	ULONGLONG startMs      = 0;
 	ULONGLONG lastSecMs    = 0;
@@ -333,6 +341,15 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	            durSec, snap.targetSec, __DATE__, __TIME__);
 	out += line;
 	out += MC_BUILD_LINE "\n";
+	sprintf_s(line, "[MC_CAPTURE version=2 mode=%s elapsedMs=%.0f targetMs=%u percentile=upper_bin_1.6pct lowMissing=-1]\n",
+	          snap.silent ? "auto" : "manual", durSec * 1000.0, snap.targetSec * 1000u);
+	out += line;
+	snap.renderLatency.Append(out, "render");
+	snap.simLatency.Append(out, "sim");
+	sprintf_s(line, "[MC_PRESENT focused=%u gpuPaceMs=%.3f peakGpuPaceMs=%.3f peakFrame=%llu]\n",
+	          snap.focusedFrames, snap.gpuPaceMs, snap.peakGpuPaceMs, static_cast<unsigned long long>(snap.peakGpuPaceFrame));
+	out += line;
+	snap.gpuSpans.Append(out);
 	if (snap.noteAnsi[0]) {
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "User Note: %s\n", snap.noteAnsi);
 		out += line;
@@ -369,7 +386,7 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 		const auto &budget = snap.simBudget;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  [%s] SimHz=%.1f (full tick target=%.1f Hz), work=%.2fms avgSimDt=%.2fms max=%.2fms spikes(>=15ms)=%u\n",
-		            budget.CpuBound() ? "SIM-CPU-BOUND" : "SIM-BELOW-TARGET",
+		            budget.CpuBound() ? "SIM-WORK-OVER-BUDGET" : "SIM-BELOW-TARGET",
 		            1000.0 * budget.ticks / budget.elapsedMs, budget.TargetHz(), budget.workMs / budget.ticks,
 		            budget.elapsedMs / budget.ticks, snap.hSimDtMs.maxV, snap.simSpikeTotal);
 		out += line;
@@ -564,17 +581,18 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	out += line;
 	for (uint32_t i = 0; i < snap.simSpikeCount; ++i) {
 		const auto &s = snap.simSpikes[i];
-		const float gtaMs = (std::max)(0.0f, s.simDtMs - s.texCrMs - s.texUpMs - s.presMs);
+		const float otherMs = (std::max)(0.0f, s.simDtMs - s.texCrMs - s.texUpMs - s.presMs);
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  SIM +%6ums dt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms gta=%.1fms] dRB=%u dFnt=%u\n",
-		            s.elapsedMs, s.simDtMs, s.texCrMs, s.texCrCnt, s.texUpMs, s.presMs, gtaMs, s.dRb, s.dFnt);
+		            "  SIM +%6ums dt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms other=%.1fms] dRB=%u dFnt=%u\n",
+		            s.elapsedMs, s.simDtMs, s.texCrMs, s.texCrCnt, s.texUpMs, s.presMs, otherMs, s.dRb, s.dFnt);
 		out += line;
 	}
 	for (uint32_t i = 0; i < snap.rtSpikeCount; ++i) {
 		const auto &r = snap.rtSpikes[i];
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "  RT  +%6ums rep=%d dt=%.1fms exec=%.1fms pres=%.1fms gpu=%.1fms cmd=%uKB\n",
-		            r.elapsedMs, r.isReplay ? 1 : 0, r.dtMs, r.execMs, r.presMs, r.gpuMs, r.cmdBytes / 1024u);
+		            "  RT  +%6ums rep=%d dt=%.1fms exec=%.1fms pres=%.1fms gpuEstimate=%.1fms cmd=%uKB frame=%llu gpuPace=%.3fms focused=%u\n",
+		            r.elapsedMs, r.isReplay ? 1 : 0, r.dtMs, r.execMs, r.presMs, r.gpuMs, r.cmdBytes / 1024u,
+		            static_cast<unsigned long long>(r.display.frameId), r.display.gpuPaceMs, static_cast<unsigned>(r.display.focused));
 		out += line;
 	}
 	out += "\n";
@@ -646,6 +664,7 @@ void FinalizeAndUploadSession()
 	auto *fa = new (std::nothrow) FinalizeArgs;
 	AcquireSRWLockExclusive(&g_lock);
 	const bool active = g_debugSessionActive.exchange(false, std::memory_order_acq_rel);
+	g_debugCaptureId.store(0, std::memory_order_release);
 	g_manualTrace.store(false, std::memory_order_relaxed);
 	if (active) RequestCpuProfilerStop();
 	if (!fa || !active) {
@@ -731,6 +750,9 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 	g_sess.prevCamApp = g_sess.startCamApp; g_sess.prevCamSnap = g_sess.startCamSnap; g_sess.prevCamMis = g_sess.startCamMis;
 
 	if (!silent) g_sess.dumpTicket = RequestReportFrameDump();
+	static uint32_t nextCaptureId = 0; // [SimThread] zero belongs to samples outside sessions
+	if (++nextCaptureId == 0) ++nextCaptureId;
+	g_debugCaptureId.store(nextCaptureId, std::memory_order_release);
 	g_debugSessionActive.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&g_lock);
 
@@ -854,6 +876,7 @@ void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, floa
 		return;
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
+		g_sess.simLatency.Record(simDtMs);
 		HistAdd(g_sess.hSimDtMs, simDtMs, kSimDtEdges);
 		g_sess.simBudget.Add(targetHz, simDtMs, paceMs, presMs);
 		if (IsFrameSpike(simDtMs, 15.0f, targetHz)) {
@@ -876,8 +899,17 @@ void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, floa
 	ReleaseSRWLockExclusive(&g_lock);
 }
 
+void DebugSessionRecordGpu(uint32_t captureId, uint32_t seq, const double *ms, bool saturated)
+{
+	if (!captureId) return;
+	AcquireSRWLockExclusive(&g_lock);
+	if (IsDebugSessionActive() && captureId == g_debugCaptureId.load(std::memory_order_acquire))
+		g_sess.gpuSpans.Record(seq, ms, saturated);
+	ReleaseSRWLockExclusive(&g_lock);
+}
+
 void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs, float presMs,
-                                   float gpuMs, bool wsd, uint32_t cmdBytes)
+                                   float gpuMs, bool wsd, uint32_t cmdBytes, DebugDisplayFrame display)
 {
 	if (!g_debugSessionActive.load(std::memory_order_relaxed))
 		return;
@@ -888,6 +920,15 @@ void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs,
 			ReleaseSRWLockExclusive(&g_lock);
 			return;
 		}
+		if (display.focused) {
+			g_sess.renderLatency.Record(frameDtMs);
+			++g_sess.focusedFrames;
+			g_sess.gpuPaceMs += display.gpuPaceMs;
+			if (display.gpuPaceMs > g_sess.peakGpuPaceMs) {
+				g_sess.peakGpuPaceMs = display.gpuPaceMs;
+				g_sess.peakGpuPaceFrame = display.frameId;
+			}
+		} else ++g_sess.renderLatency.dropped;
 		if (isReplay) ++g_sess.repFrames;
 		else          ++g_sess.simFrames;
 		if (frameDtMs > 0.0f) HistAdd(g_sess.hRenderDt, frameDtMs, kRenderDtEdges);
@@ -908,6 +949,7 @@ void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs,
 				r.presMs    = presMs;
 				r.gpuMs     = gpuMs;
 				r.cmdBytes  = cmdBytes;
+				r.display = display;
 			}
 		}
 	}

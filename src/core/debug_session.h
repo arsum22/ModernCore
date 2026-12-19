@@ -57,8 +57,16 @@ struct DebugSimBudget {
 void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, float presMs,
                                uint32_t texCrCnt, uint32_t dRb, uint32_t dFnt, uint32_t targetHz, float paceMs);
 
+struct DebugDisplayFrame {
+	uint64_t frameId = 0;
+	float gpuPaceMs = 0;
+	bool focused = true;
+};
+
+inline std::atomic<uint32_t> g_debugCaptureId{0}; // [Atomic: SimThread -> RenderThread] isolate delayed timestamp results
+void DebugSessionRecordGpu(uint32_t captureId, uint32_t seq, const double *ms, bool saturated);
 void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs, float presMs,
-                                   float gpuMs, bool wsd, uint32_t cmdBytes);
+                                   float gpuMs, bool wsd, uint32_t cmdBytes, DebugDisplayFrame display = {});
 
 struct DebugExecSnapshot {
 	uint32_t frameSeq            = 0;

@@ -456,7 +456,9 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		}
 		if (IsDebugSessionActive()) {
 			const float gMs = fromReplay ? m_repGpuMs.load(std::memory_order_relaxed) : m_lastGpuMs;
-			DebugSessionRecordRenderFrame(fromReplay, dtMs, frameExecMs, presMs, gMs, false, m_lastCmdBytes);
+			DebugSessionRecordRenderFrame(fromReplay, dtMs, frameExecMs, presMs, gMs, false, m_lastCmdBytes,
+			                              {m_lastFrameId, static_cast<float>(m_framePaceWaitQpc * m_qpcToMs),
+			                               wasFocused && m_cachedFocused});
 			DebugDeepRecordPresent({ !fromReplay, m_presentSchedule.lastEvalQpc, nowQpc, frameExecMs, presMs, gMs });
 		}
 		if (!fromReplay || dtMs >= 4.0f || windowElapsed) {

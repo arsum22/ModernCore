@@ -72,6 +72,39 @@ void IssueReportSubmitWithDumpAsync(const char *, const char *path, bool silent)
 }
 }
 
+void RecordIntervals()
+{
+	using namespace mc;
+	static uint32_t previous = 0;
+	const uint32_t id = g_debugCaptureId.load();
+	const double costs[5] = {0.2, 0.3, 2.7, 0.05, 0.0};
+	DebugSessionRecordGpu(previous, 9, costs, false);
+	DebugSessionRecordGpu(id, 801, costs, false);
+	DebugSessionRecordGpu(id, 802, costs, true);
+	DebugSessionRecordGpu(id, 803, nullptr, false);
+	previous = id;
+	DebugSessionRecordRenderFrame(false, 900, 1, 2, 3, false, 0, {3, 100, false});
+	for (uint32_t i = 0; i < 1000; ++i) {
+		const float dt = i < 990 ? 4.0f : i < 999 ? 20.0f : 100.0f;
+		DebugSessionRecordRenderFrame(i % 2 != 0, dt, 1, 2, 3, false, 0, {i, i == 99 ? 2.25f : 0.0f, true});
+		DebugSessionRecordSimTick(10, 0, 0, 1, 0, 0, 0, 100, 2);
+	}
+	DebugSessionRecordRenderFrame(true, 401, 0, 0, 0, true, 0);
+}
+
+void CheckIntervals(bool silent)
+{
+	Check(attached.find("[MC_GPU samples=1 invalid=1 saturated=1") != attached.npos, "Invalid or foreign GPU timings");
+	Check(attached.find("pass=custom meanMs=2.7000 peakMs=2.7000 peakSeq=801") != attached.npos, "Query origin lost");
+	Check(attached.find("peakGpuPaceMs=2.250 peakFrame=99") != attached.npos, "Unfocused wait included");
+	Check(attached.find("[MC_LATENCY stream=render n=1000") != attached.npos, "Missing accepted frame distribution");
+	Check(attached.find("p99Us=4000 p999Us=20000") != attached.npos, "Bad percentile rank or WSD counted");
+	Check(attached.find("low1=250.00 low01=50.00") != attached.npos, "Missing session lows");
+	Check(attached.find("[MC_LATENCY stream=sim n=1000") != attached.npos, "Missing SIM distribution");
+	Check((attached.find("[MC_ACTIVITY_V1") == attached.npos) == silent, "Wrong attachment mode");
+	Check(attached.find(silent ? "mode=auto" : "mode=manual") != attached.npos, "Missing session mode");
+}
+
 int main()
 {
 	using namespace mc;
@@ -86,10 +119,14 @@ int main()
 	if (!finished) return 2;
 
 	DebugSessionStart(3, "auto", true);
+	RecordIntervals();
 	if (!EndSession()) return 3;
+	CheckIntervals(true);
 	Check(attached.find("STALE_CAPTURE_FROM_ANOTHER_PROCESS") == std::string::npos, "silent session attached stale capture");
 	Check(GetFileAttributesA(stale.c_str()) != INVALID_FILE_ATTRIBUTES, "silent session deleted foreign capture");
+	DebugSessionStart(3, "auto-interrupted", true);
 	DebugSessionStart(3, "manual", false);
+	RecordIntervals();
 	Capture(9, "OWNED_CAPTURE");
 	RequestFrameDump();
 	DebugDumpOnSimFrameStart(10, 10, false, true, false, 640, 480);
@@ -97,6 +134,7 @@ int main()
 	DebugDumpOnSimFrameEnd(10);
 	if (DebugDumpBeginRenderExec(10, false)) DebugDumpEndRenderExec();
 	if (!EndSession()) return 3;
+	CheckIntervals(false);
 	Check(attached.find("OWNED_CAPTURE") != std::string::npos, "manual session lost its capture");
 	Check(attached.find("UNRELATED_CAPTURE") == std::string::npos, "manual session uploaded another capture");
 

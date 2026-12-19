@@ -948,6 +948,7 @@ private:
 	static constexpr uint32_t kGpuProfSlots    = 3u;
 	static constexpr uint32_t kGpuProfMaxSpans = 256u;
 	struct GpuProfSlot {
+		uint32_t captureId = 0, frameSeq = 0; // [RenderThread] query origin, never the poll frame
 		ID3D11Query *disjoint = nullptr;
 		ID3D11Query *ts[kGpuProfMaxSpans + 1u] = {};
 		uint8_t      bucket[kGpuProfMaxSpans]  = {};

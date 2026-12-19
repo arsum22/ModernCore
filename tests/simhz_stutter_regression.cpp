@@ -71,6 +71,7 @@ bool ShouldLogAnomaly(std::atomic<uint32_t> &, uint32_t) { return false; }
 bool DebugDumpBeginRenderExec(uint32_t, bool) { return false; }
 void DebugDumpLine(const char *, ...) {}
 void DebugSessionRecordExecInfo(const DebugExecSnapshot &) {}
+void DebugSessionRecordGpu(uint32_t, uint32_t, const double *, bool) {}
 void DebugSessionRecordExecSlow(uint32_t, bool, float, float, uint32_t, float, uint32_t, float, uint32_t, float, float, float, float, uint32_t, uint32_t) {}
 void DebugSessionRecordMsaaFrame(uint32_t, bool, uint32_t, uint32_t) {}
 void DebugSessionRecordBlitGamma() {}

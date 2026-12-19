@@ -390,7 +390,9 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 	for (uint32_t off = 0; off < kGpuProfSlots; ++off) {
 		auto &rs = m_gpuProf[(m_gpuProfWrite + off) % kGpuProfSlots];
 		if (!rs.issued) continue;
+		const auto invalid = [&] { DebugSessionRecordGpu(rs.captureId, rs.frameSeq, nullptr, false); };
 		if (!rs.disjoint || rs.spanCount == 0u) {
+			invalid();
 			rs.issued  = false;
 			rs.pollAge = 0;
 			continue;
@@ -398,10 +400,11 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 		D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
 		const HRESULT hrD = m_ctx->GetData(rs.disjoint, &disj, sizeof(disj), D3D11_ASYNC_GETDATA_DONOTFLUSH);
 		if (hrD == S_FALSE) {
-			if (++rs.pollAge > 60u) { rs.issued = false; rs.pollAge = 0; }
+			if (++rs.pollAge > 60u) { invalid(); rs.issued = false; rs.pollAge = 0; }
 			continue;
 		}
 		if (FAILED(hrD) || disj.Disjoint || disj.Frequency == 0) {
+			invalid();
 			rs.issued  = false;
 			rs.pollAge = 0;
 			continue;
@@ -416,10 +419,11 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 			if (FAILED(hrT))    { failed = true; break; }
 		}
 		if (stillPending) {
-			if (++rs.pollAge > 60u) { rs.issued = false; rs.pollAge = 0; }
+			if (++rs.pollAge > 60u) { invalid(); rs.issued = false; rs.pollAge = 0; }
 			continue;
 		}
-		if (!failed) {
+		if (failed) invalid();
+		else {
 			double sum[5] = {};
 			const double scale = 1000.0 / static_cast<double>(disj.Frequency);
 			for (uint32_t i = 0; i < rs.spanCount; ++i) {
@@ -427,6 +431,7 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 				if (b < 5u && tsVal[i + 1u] >= tsVal[i])
 					sum[b] += static_cast<double>(tsVal[i + 1u] - tsVal[i]) * scale;
 			}
+			DebugSessionRecordGpu(rs.captureId, rs.frameSeq, sum, rs.spanCount == kGpuProfMaxSpans);
 			for (int b = 0; b < 5; ++b) {
 				const float prev = m_gpuProfMs[b].load(std::memory_order_relaxed);
 				const float cur  = static_cast<float>(sum[b]);
@@ -440,6 +445,8 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 	if (!(UiIsDebugHud() || IsDebugSessionActive()) || (++m_gpuProfTick % 60u) != 0u) return;
 	auto &ws = m_gpuProf[m_gpuProfWrite];
 	if (ws.issued || !ws.disjoint || !ws.ts[0]) return;
+	ws.captureId = g_debugCaptureId.load(std::memory_order_acquire);
+	ws.frameSeq = m_curFrameSeq;
 	ws.spanCount    = 0;
 	ws.pollAge      = 0;
 	m_gpuProfActive = true;
