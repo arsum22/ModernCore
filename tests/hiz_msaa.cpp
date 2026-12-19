@@ -82,7 +82,10 @@ template struct Access<ShouldBuild, &Renderer::ShouldRunTwoPhaseHiZ>;
 bool VerifyAdaptiveHiZ(ID3D11Device *dev, Renderer &renderer, uint32_t rejectedByHiZ)
 {
 	constexpr D3D11_BUFFER_DESC desc{16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
-	const uint32_t counts[2][4] = {{60, 1, 1, 0}, {40, 1, 1, rejectedByHiZ}};
+	// Slot 0 = phase 0 (frustum only), slot 1 = phase 1 (frustum + Hi-Z). The occlusion
+	// percentage is measured against the phase-0 count, never against submitted draws.
+	const uint32_t inFrustum = 60u;
+	const uint32_t counts[2][4] = {{inFrustum, 1, 1, 0}, {40, 1, 1, rejectedByHiZ}};
 	for (size_t pass = 0; pass < 2; ++pass) {
 		auto &stage = (renderer.*CullStage::value)[pass];
 		if (stage) { stage->Release(); stage = nullptr; }
@@ -104,7 +107,8 @@ bool VerifyAdaptiveHiZ(ID3D11Device *dev, Renderer &renderer, uint32_t rejectedB
 	const bool shouldBuild = (renderer.*ShouldBuild::value)(1000, snap);
 	mc::TelemetrySnapshot stats{};
 	mc::TelemetryRead(stats);
-	const float expected = 100.0f * static_cast<float>(rejectedByHiZ) / static_cast<float>(100u + rejectedByHiZ);
+	const uint32_t rejectedClamped = (rejectedByHiZ < inFrustum) ? rejectedByHiZ : inFrustum;
+	const float expected = 100.0f * static_cast<float>(rejectedClamped) / static_cast<float>(inFrustum);
 	const float actual = renderer.*CullPct::value;
 	return !(renderer.*CullPending::value) && actual >= expected - 0.01f && actual <= expected + 0.01f &&
 	       shouldBuild == (rejectedByHiZ != 0u) && stats.hiZCullPct > 89.9f && stats.hiZCullPct < 90.1f;

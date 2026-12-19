@@ -323,8 +323,12 @@ void RetainedGpuRenderer::PollHiZCullStats()
 		return;
 	uint32_t drawn = 0;
 	uint32_t occluded = 0;
+	uint32_t inFrustum = 0;
 	if (m_cullUsedSbStats) {
-		drawn += *static_cast<const uint32_t *>(mr0.pData);
+		// Slot 0 is the phase-0 snapshot (frustum only), slot 1 is phase 1 (frustum + Hi-Z).
+		// Only the phase-0 count tells how many draws were actually in the frustum.
+		inFrustum = *static_cast<const uint32_t *>(mr0.pData);
+		drawn += inFrustum;
 		m_ctx->Unmap(m_cullStage[0], 0);
 		if (m_cullGroups[1] > 0) {
 			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK)
@@ -351,8 +355,10 @@ void RetainedGpuRenderer::PollHiZCullStats()
 	const uint32_t clamped = (std::min)(drawn, m_cullSubmitted);
 	const float cullPct = 100.0f * (1.0f - static_cast<float>(clamped) / static_cast<float>(m_cullSubmitted));
 	if (m_cullUsedSbStats && m_cullGroups[1] > 0u) {
-		occluded = (std::min)(occluded, m_cullSubmitted - clamped);
-		const uint32_t inFrustum = clamped + occluded;
+		// Depth rejection must be measured against the phase-0 (in-frustum) count. Clamping it
+		// against m_cullSubmitted - drawn collapsed to zero whenever the frustum culled little,
+		// which then starved the adaptive heuristic in ShouldRunTwoPhaseHiZ().
+		occluded = (std::min)(occluded, inFrustum);
 		if (inFrustum > 0u) {
 			const float occlusionPct = 100.0f * static_cast<float>(occluded) / static_cast<float>(inFrustum);
 			m_hiZCullEmaPct = (m_hiZCullSamples == 0u) ? occlusionPct : (m_hiZCullEmaPct * 0.5f + occlusionPct * 0.5f);
