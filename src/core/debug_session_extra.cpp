@@ -1042,9 +1042,10 @@ void DebugSessionExtraAppendReport(std::string &out)
 			FreeLibrary(hDwm);
 		}
 		HWND hwnd = static_cast<HWND>(g_debugHwnd.load(std::memory_order_relaxed));
+		const bool hasWindow = hwnd && IsWindow(hwnd);
 		RECT cr{}, wr{};
 		LONG style = 0, exStyle = 0;
-		if (hwnd && IsWindow(hwnd)) {
+		if (hasWindow) {
 			GetClientRect(hwnd, &cr);
 			GetWindowRect(hwnd, &wr);
 			style = GetWindowLongA(hwnd, GWL_STYLE);
@@ -1057,6 +1058,31 @@ void DebugSessionExtraAppendReport(std::string &out)
 		            cr.right - cr.left, cr.bottom - cr.top, wr.left, wr.top, wr.right, wr.bottom,
 		            static_cast<unsigned long>(style), static_cast<unsigned long>(exStyle));
 		out += line;
+		// Desktop above is the primary output; the game can use an output with another cadence.
+		struct DisplayReport {
+			std::string &out;
+			HMONITOR game;
+
+			static BOOL CALLBACK Append(HMONITOR monitor, HDC, LPRECT rect, LPARAM context)
+			{
+				auto &report = *reinterpret_cast<DisplayReport *>(context);
+				MONITORINFOEXW info{};
+				info.cbSize = sizeof(info);
+				if (!GetMonitorInfoW(monitor, &info)) return TRUE;
+				DEVMODEW mode{};
+				mode.dmSize = sizeof(mode);
+				const bool hasMode = EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) != FALSE;
+				char entry[256]{};
+				_snprintf_s(entry, sizeof(entry), _TRUNCATE,
+				            "  Monitor=%ux%u@%uHz rect=(%ld,%ld..%ld,%ld) primary=%d game=%d\n",
+				            hasMode ? mode.dmPelsWidth : 0u, hasMode ? mode.dmPelsHeight : 0u, hasMode ? mode.dmDisplayFrequency : 0u,
+				            rect->left, rect->top, rect->right, rect->bottom,
+				            (info.dwFlags & MONITORINFOF_PRIMARY) != 0u, report.game == monitor);
+				report.out += entry;
+				return TRUE;
+			}
+		} displays{out, hasWindow ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr};
+		EnumDisplayMonitors(nullptr, nullptr, DisplayReport::Append, reinterpret_cast<LPARAM>(&displays));
 		ResetEventRec recs[kMaxResetRecs]{};
 		uint32_t totRes = 0u;
 		AcquireSRWLockShared(&g_resetLock);

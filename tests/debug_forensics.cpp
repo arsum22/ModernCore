@@ -15,6 +15,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cwchar>
 #include <string>
 
 #include "core/config.h"
@@ -39,8 +40,56 @@ void ResetLocalLivePoseStats() {}
 } // namespace retained
 } // namespace mc
 
+namespace {
+const HWND kTestHwnd = reinterpret_cast<HWND>(1);
+const HMONITOR kPrimary = reinterpret_cast<HMONITOR>(11);
+const HMONITOR kGameMonitor = reinterpret_cast<HMONITOR>(12);
+
+BOOL TestIsWindow(HWND hwnd) { return hwnd == kTestHwnd; }
+HMONITOR TestMonitorFromWindow(HWND hwnd, DWORD)
+{
+	return hwnd == kTestHwnd ? kGameMonitor : nullptr;
+}
+
+BOOL TestEnumMonitors(HDC, LPCRECT, MONITORENUMPROC callback, LPARAM context)
+{
+	RECT primary{0, 0, 1920, 1080}, secondary{-2560, 0, 0, 1440};
+	return callback(kPrimary, nullptr, &primary, context) &&
+	       callback(kGameMonitor, nullptr, &secondary, context);
+}
+
+BOOL TestMonitorInfo(HMONITOR monitor, LPMONITORINFO info)
+{
+	if (info->cbSize != sizeof(MONITORINFOEXW)) return FALSE;
+	auto *display = reinterpret_cast<MONITORINFOEXW *>(info);
+	const bool primary = monitor == kPrimary;
+	display->dwFlags = primary ? MONITORINFOF_PRIMARY : 0u;
+	wcscpy_s(display->szDevice, primary ? L"TestPrimary" : L"TestSecondary");
+	return TRUE;
+}
+
+BOOL TestDisplaySettings(LPCWSTR device, DWORD, DEVMODEW *mode)
+{
+	const bool primary = !device || std::wcscmp(device, L"TestPrimary") == 0;
+	mode->dmPelsWidth = primary ? 1920u : 2560u;
+	mode->dmPelsHeight = primary ? 1080u : 1440u;
+	mode->dmDisplayFrequency = primary ? 240u : 60u;
+	return TRUE;
+}
+} // namespace
+
 // Compile the REAL debug_session_extra.cpp directly into the test binary.
+#define IsWindow TestIsWindow
+#define MonitorFromWindow TestMonitorFromWindow
+#define EnumDisplayMonitors TestEnumMonitors
+#define GetMonitorInfoW TestMonitorInfo
+#define EnumDisplaySettingsW TestDisplaySettings
 #include "../src/core/debug_session_extra.cpp"
+#undef EnumDisplaySettingsW
+#undef GetMonitorInfoW
+#undef EnumDisplayMonitors
+#undef MonitorFromWindow
+#undef IsWindow
 
 namespace {
 
@@ -151,11 +200,17 @@ void TestActiveForensicsAndAutoFlags()
 	Check(flagsOut.find("[REPLAY-BLOCKED]") != std::string::npos && flagsOut.find("topSkip=noLiveView=60") != std::string::npos,
 	      "Expected [REPLAY-BLOCKED] with topSkip=noLiveView=60, got: %s", flagsOut.c_str());
 
+	mc::DebugSessionSetHwnd(kTestHwnd);
 	std::string rep;
 	mc::DebugSessionExtraAppendReport(rep);
+	mc::DebugSessionSetHwnd(nullptr);
 	Check(rep.find("[7n. PRESENT / FPS-CAP / REPLAY-GATE FORENSICS]") != std::string::npos, "Missing [7n]");
 	Check(rep.find("[7o. VISUAL STATE: FOG / GAMMA / MSAA / STENCIL / PRELIGHT]") != std::string::npos, "Missing [7o]");
 	Check(rep.find("[7p. DISPLAY / WINDOW / DPI / RESET HISTORY]") != std::string::npos, "Missing [7p]");
+	Check(rep.find("1920x1080@240Hz rect=(0,0..1920,1080) primary=1 game=0") != std::string::npos,
+	      "Missing primary monitor mode");
+	Check(rep.find("2560x1440@60Hz rect=(-2560,0..0,1440) primary=0 game=1") != std::string::npos,
+	      "Game's secondary monitor was not reported");
 	Check(rep.find("[7q. LOADED MODS / ASI / GAME DLL INVENTORY]") != std::string::npos, "Missing [7q]");
 	Check(rep.find("lastRange=50.0..150.0") != std::string::npos, "Missing fog range in [7o]");
 	Check(rep.find("mid=165/255") != std::string::npos, "Missing gamma mid in [7o]");
