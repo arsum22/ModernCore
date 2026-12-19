@@ -906,7 +906,14 @@ bool RetainedGpuRenderer::ExecuteSuperBucketBatch(const FrameCB &baseCb, const R
 				MergeSuperBucketP1IntoP0(b.sbArgBaseP0, b.sbArgBaseP1, static_cast<uint32_t>(b.superBuckets[0].size()));
 				b.sbSimValid = true;
 				b.sbHiZBaked = m_hiZValid;
-				if (snapNow && m_hiZValid) {
+				if (snapNow && !m_hiZValid) {
+					// The pyramid failed to build (no depth SRV view, constants upload failure,
+					// missing MSAA init shader). Keep the probe from re-arming a snapshot every
+					// frame: back off instead of spinning in snapshot + readback forever.
+					m_hiZProbePending = false;
+					m_hiZSkipRem      = 600u;
+					m_hiZLastProbeDr  = b.drawCount[0];
+				} else if (snapNow && m_hiZValid) {
 					m_hiZProbePending = false;
 					m_cullUsedSbStats = true;
 					m_cullGroups[0]   = 1u;
