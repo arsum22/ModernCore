@@ -862,18 +862,20 @@ void PedSkinBatcher::Flush(mc::gfx::ProxyD3D11Device9 *dev)
 		// Pre-resolve map entries & assign disjoint delta slots BEFORE ParallelFor (zero map mutation on workers!).
 		for (uint32_t j = 0; j < nJobs; ++j) {
 			const BoneJob &job = m_jobs[j];
-			PrevBoneSnap &snap = m_prevBones[job.atomicKey];
+			auto &history = m_prevBones[job.atomicKey];
 			BoneJobOut &jo = m_jobOut[j];
-			jo.mutSnap      = &snap;
+			jo.mutSnap      = &history;
 			jo.prevSnap     = nullptr;
 			jo.prevPoses    = nullptr;
 			jo.deltaBoneOff = 0xFFFFFFFFu;
 			jo.dispPad      = 0.0f;
 			jo.anyMoved     = false;
 
-			const uint8_t pb = snap.poseBuf & 1u;
+			// Another flush may have submitted this atomic already. Only read the previous tick's pose.
+			const uint8_t pb = curBuf ^ 1u;
+			const BoneFrame &snap = history.poses[pb];
 			if (snap.frameId + 1u == curFrame && snap.boneCount == job.boneCount &&
-			    pb != curBuf && m_posesFrameId[pb] == snap.frameId &&
+			    m_posesFrameId[pb] == snap.frameId &&
 			    snap.poseOff + snap.boneCount <= m_posesBuf[pb].size() &&
 			    totalBonesUploaded + job.boneCount <= maxBones) {
 				const float rdx = snap.rootPos[0] - job.atomicLtm.pos.x;
@@ -902,18 +904,19 @@ void PedSkinBatcher::Flush(mc::gfx::ProxyD3D11Device9 *dev)
 				if (job.isLocalPlayer && localAiming)
 					d.flags |= 65536u;
 			}
-			PrevBoneSnap &snap = *jo.mutSnap;
+			BoneFrame &snap = jo.mutSnap->poses[curBuf];
 			snap.frameId    = curFrame;
 			snap.boneCount  = job.boneCount;
 			snap.poseOff    = batchPoseBase + job.dstBoneOffset;
-			snap.poseBuf    = curBuf;
 			snap.rootPos[0] = job.atomicLtm.pos.x;
 			snap.rootPos[1] = job.atomicLtm.pos.y;
 			snap.rootPos[2] = job.atomicLtm.pos.z;
 		}
 		if ((curFrame & 0xFFu) == 0u) {
 			for (auto it = m_prevBones.begin(); it != m_prevBones.end(); ) {
-				if (curFrame > it->second.frameId + 64u) it = m_prevBones.erase(it);
+				const auto &poses = it->second.poses;
+				if (curFrame > poses[0].frameId + 64u && curFrame > poses[1].frameId + 64u)
+					it = m_prevBones.erase(it);
 				else ++it;
 			}
 		}
@@ -934,15 +937,15 @@ void PedSkinBatcher::Flush(mc::gfx::ProxyD3D11Device9 *dev)
 		for (uint32_t j = 0; j < nJobs; ++j) {
 			const BoneJob &job = m_jobs[j];
 			const BoneJobOut &jo = m_jobOut[j];
+			jo.mutSnap->lastDeltaOff = UINT32_MAX;
 			if (jo.anyMoved && jo.deltaBoneOff != 0xFFFFFFFFu) {
 				const uint32_t dataOff = static_cast<uint32_t>(m_frameDeltas.size());
+				jo.mutSnap->lastDeltaOff = dataOff;
 				const size_t nFloats = static_cast<size_t>(job.boneCount) * 12u;
 				const float *src = m_solveBonesDst + static_cast<size_t>(jo.deltaBoneOff) * 12u;
 				m_frameDeltas.resize(dataOff + nFloats);
 				memcpy(m_frameDeltas.data() + dataOff, src, nFloats * sizeof(float));
 				m_framePatchJobs.push_back({ job.atomicKey, UINT32_MAX, jo.deltaBoneOff, job.boneCount, dataOff, job.isLocalPlayer });
-			} else if (jo.mutSnap) {
-				for (auto &pd : jo.mutSnap->prevDeltas) pd.hasPrev = 0u;
 			}
 		}
 	}
@@ -994,9 +997,12 @@ void PedSkinBatcher::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uP
 	const bool applyCarry = (effU > 1e-4f);
 	for (const auto &pj : m_framePatchJobs) {
 		auto it = m_prevBones.find(pj.atomicKey);
-		if (it == m_prevBones.end() || it->second.boneCount != pj.boneCount)
+		if (it == m_prevBones.end() || it->second.poses[m_framePatchId & 1u].boneCount != pj.boneCount)
 			continue;
 		PrevBoneSnap &snap = it->second;
+		// Each pass consumes the same carry. Only the final pose may publish history for the next tick.
+		const bool publish = pj.deltaDataOff == snap.lastDeltaOff;
+		const bool useCarry = applyCarry && snap.deltaFrame + 1u == m_framePatchId;
 		if (snap.prevDeltas.size() != pj.boneCount)
 			snap.prevDeltas.assign(pj.boneCount, BonePrevDelta{});
 		float *raw = m_frameDeltas.data() + pj.deltaDataOff;
@@ -1007,7 +1013,7 @@ void PedSkinBatcher::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uP
 			const float bd2 = dst[4] * dst[4] + dst[5] * dst[5] + dst[6] * dst[6];
 			const bool boneMoved = (bd2 > 1e-12f || dst[11] < 0.9999999f);
 			if (boneMoved) {
-				if (pd.hasPrev && applyCarry) {
+				if (pd.hasPrev && useCarry) {
 					dst[4] += effU * pd.negDelta[0]; dst[5] += effU * pd.negDelta[1]; dst[6] += effU * pd.negDelta[2];
 					float qc[4] = { pd.backQuat[0] * effU, pd.backQuat[1] * effU, pd.backQuat[2] * effU, (1.0f - effU) + pd.backQuat[3] * effU };
 					const float qn = sqrtf(qc[0] * qc[0] + qc[1] * qc[1] + qc[2] * qc[2] + qc[3] * qc[3]);
@@ -1017,13 +1023,15 @@ void PedSkinBatcher::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uP
 					QuatMulSk(qc, rawQ, dst + 8);
 					jobPatched = true;
 				}
+				if (!publish) continue;
 				pd.negDelta[0] = dst[4]; pd.negDelta[1] = dst[5]; pd.negDelta[2] = dst[6];
 				memcpy(pd.backQuat, dst + 8, 16);
 				pd.hasPrev = spikeClear ? 0u : 1u;
-			} else {
+			} else if (publish) {
 				pd.hasPrev = 0u;
 			}
 		}
+		if (publish) snap.deltaFrame = m_framePatchId;
 		if (jobPatched)
 			dev->PatchSubmittedSkinnedDeltas(pj.sliceIdx, pj.deltaBoneOff * 3u, raw, pj.boneCount * 3u);
 	}

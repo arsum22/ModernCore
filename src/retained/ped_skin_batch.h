@@ -84,12 +84,17 @@ private:
 		uint8_t hasPrev     = 0;
 	};
 
-	struct PrevBoneSnap {
+	struct BoneFrame {
 		uint64_t                   frameId   = UINT64_MAX;
 		uint32_t                   boneCount = 0;
 		uint32_t                   poseOff   = 0;
-		uint8_t                    poseBuf   = 0;
 		float                      rootPos[3]{};
+	};
+
+	struct PrevBoneSnap {
+		BoneFrame                  poses[2]{};
+		uint64_t                   deltaFrame = UINT64_MAX;
+		uint32_t                   lastDeltaOff = UINT32_MAX;
 		std::vector<BonePrevDelta> prevDeltas;
 	};
 
@@ -103,7 +108,7 @@ private:
 	};
 
 	struct BoneJobOut {
-		const PrevBoneSnap *prevSnap;
+		const BoneFrame    *prevSnap;
 		PrevBoneSnap       *mutSnap;
 		const BonePose     *prevPoses;
 		uint32_t            deltaBoneOff; // 0xFFFFFFFFu if no prev delta slot allocated
