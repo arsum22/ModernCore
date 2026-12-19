@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "core/debug_activity.h"
 #include "core/config.h"
 #include "core/build_identity.h"
 #include "core/frame_spikes.h"
@@ -40,7 +41,6 @@
 
 #include <stdio.h>
 #include <windows.h>
-#include "core/debug_activity.h"
 
 namespace {
 

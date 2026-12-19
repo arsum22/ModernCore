@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
+#include "debug_activity.h"
 #include "debug_frame_trace.h"
 #include "debug_breakdown.h"
 #include "../retained/local_live_pose.h"
@@ -12,7 +13,6 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
-#include "core/debug_activity.h"
 
 namespace mc {
 

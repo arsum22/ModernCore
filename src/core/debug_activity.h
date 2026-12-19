@@ -10,6 +10,17 @@ namespace mc {
 struct TickTimers {
 	int64_t ticks[TickActivity::Count]{};
 	uint32_t calls[TickActivity::Count]{};
+	int16_t moveX = 0, moveY = 0;
+	uint8_t inputMask = 0;
+	uint64_t shaderKey = 0;
+	int64_t shaderMax = 0;
+
+	void Pad(int16_t x, int16_t y, bool disabled, bool aim, bool sub)
+	{
+		moveX = x;
+		moveY = y;
+		inputMask = static_cast<uint8_t>(1 | (disabled ? 2 : 0) | (aim ? 4 : 0) | (sub ? 8 : 0));
+	}
 
 	void Add(TickActivity::Kind kind, int64_t elapsed)
 	{
@@ -23,6 +34,12 @@ struct TickTimers {
 		TickActivity result{};
 		if (frequency > 0) {
 			const double scale = 1e6 / frequency;
+			result.moveX = moveX;
+			result.moveY = moveY;
+			result.inputMask = inputMask;
+			result.shaderKey = shaderKey;
+			const double shaderUs = shaderMax * scale + 0.5;
+			result.shaderMaxUs = shaderUs < UINT32_MAX ? static_cast<uint32_t>(shaderUs) : UINT32_MAX;
 			for (int i = 0; i < TickActivity::Count; ++i) {
 				const double us = ticks[i] * scale + 0.5;
 				result.us[i] = us < UINT32_MAX ? static_cast<uint32_t>(us) : UINT32_MAX;
@@ -51,6 +68,25 @@ inline void EndDebugTimer(TickActivity::Kind kind, int64_t start)
 		g_tickTimers.Add(kind, end.QuadPart - start);
 	}
 }
+
+struct DebugShaderTimer {
+	int64_t start;
+	uint64_t key;
+	TickActivity::Kind kind = TickActivity::ShaderMiss;
+
+	~DebugShaderTimer()
+	{
+		if (!start) return;
+		LARGE_INTEGER end{};
+		QueryPerformanceCounter(&end);
+		const auto duration = end.QuadPart - start;
+		g_tickTimers.Add(kind, duration);
+		if (duration > g_tickTimers.shaderMax) {
+			g_tickTimers.shaderMax = duration;
+			g_tickTimers.shaderKey = key;
+		}
+	}
+};
 
 struct DebugTimer {
 	TickActivity::Kind kind;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_shaders.h"
+#include "../core/debug_activity.h"
 #include "../core/config.h"
 #include "../core/log.h"
 
@@ -8,7 +9,6 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include "core/debug_activity.h"
 
 namespace mc::gfx {
 
@@ -495,7 +495,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 
 	const uint64_t hash = HashBytecode(bc, dwords);
 	out = {};
-	DebugTimer request{TickActivity::ShaderMiss, dev ? StartDebugTimer() : 0};
+	DebugShaderTimer request{dev ? StartDebugTimer() : 0, hash};
 	const bool cacheHit = TryLookupShaderCache(hash, isPs, out);
 	if (cacheHit && CreateTranspiledShader(dev, out)) {
 		request.kind = TickActivity::ShaderHit;

@@ -75,6 +75,8 @@ void IssueReportSubmitWithDumpAsync(const char *, const char *path, bool silent)
 void RecordIntervals()
 {
 	using namespace mc;
+	g_sess.lastSecMs = GetTickCount64() - 1001;
+	DebugSessionPollTick();
 	static uint32_t previous = 0;
 	const uint32_t id = g_debugCaptureId.load();
 	const double costs[5] = {0.2, 0.3, 2.7, 0.05, 0.0};
@@ -94,6 +96,7 @@ void RecordIntervals()
 
 void CheckIntervals(bool silent)
 {
+	Check(attached.find("[MC_MEMORY n=1 ") != attached.npos, "Missing process memory trend");
 	Check(attached.find("[MC_GPU samples=1 invalid=1 saturated=1") != attached.npos, "Invalid or foreign GPU timings");
 	Check(attached.find("pass=custom meanMs=2.7000 peakMs=2.7000 peakSeq=801") != attached.npos, "Query origin lost");
 	Check(attached.find("peakGpuPaceMs=2.250 peakFrame=99") != attached.npos, "Unfocused wait included");

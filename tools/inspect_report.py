@@ -85,6 +85,80 @@ def identity(report, archive):
     return result
 
 
+def activity(report, ticks):
+    """Join a complete suffix on both IDs. Preserve the older trace if any row is incomplete."""
+    match = re.search(r"^\[MC_ACTIVITY_V1 kept=(\d{1,10}) omitted=(\d{1,10}) times=us\]\n", report, re.M)
+    if not match:
+        return {"status": "absent"}
+    body, end, _ = report[match.end():].partition("[/MC_ACTIVITY_V1]")
+    n = int(match[1])
+    if not end or n > len(ticks):
+        return {"status": "incomplete"}
+    allowed = ("world", "pre_render", "hud", "subtick", "sync", "submit", "main_pause", "game_event", "pads",
+               "shader_hit", "shader_miss", "vb", "ib", "failed", "before_copy", "vehicle_step_mm", "cut_mask",
+               "move_x", "move_y", "input_mask", "shader_key", "shader_max", "cf_mode", "cf_r", "cf_g", "cf_b")
+    try:
+        parsed = []
+        for row in csv.DictReader(body.splitlines()):
+            if len(parsed) >= n or None in row or any(not re.fullmatch(r"-?\d{1,20}", v or "") for v in row.values()):
+                return {"status": "invalid"}
+            tick = ticks[len(ticks) - n + len(parsed)]
+            if (int(row["frame"]), int(row["seq"])) != (tick["frame"], tick["seq"]):
+                return {"status": "mismatch"}
+            parsed.append({key: int(row[key]) for key in allowed if key in row})
+        if len(parsed) != n:
+            return {"status": "incomplete"}
+        for tick, row in zip(ticks[len(ticks)-n:], parsed):
+            tick["activity"] = row
+        return {"status": "ok", "kept": n, "omitted": int(match[2])}
+    except (KeyError, ValueError, csv.Error):
+        return {"status": "invalid"}
+
+
+def diagnostics(report):
+    def numbers(line, names):
+        pairs = re.findall(r"\b(\w+)=(-?\d{1,20}(?:\.\d{1,8})?)(?=[ \]]|$)", line)
+        return {k: float(v) if "." in v else int(v) for k, v in pairs if k in names.split()}
+
+    result = {}
+    for stream, line in re.findall(r"^\[MC_LATENCY stream=(render|sim) (.*)\]$", report, re.M):
+        result[stream] = numbers(line, "n skipped p50Us p95Us p99Us p999Us maxUs low1 low01 stalls50 stallUs totalUs")
+    cpu = re.search(r"^\[MC_CPU sampler=(ok|off|idle|empty|busy|open_failed|create_failed) (.*)\]$", report, re.M)
+    if cpu:
+        result["cpu"] = dict(numbers(cpu[2], "samples idle failed capped sampleWallMs maxSampleMs"), sampler=cpu[1])
+    for key, names in (("PRESENT", "focused gpuPaceMs peakGpuPaceMs peakFrame"),
+                       ("MEMORY", "n privateStartMB privateEndMB privatePeakMB wsPeakMB freeVaMinMB pageFaults"),
+                       ("GPU", "samples invalid saturated")):
+        row = re.search(r"^\[MC_" + key + r" (.*)\]$", report, re.M)
+        if row:
+            result[key.lower()] = numbers(row[1], names)
+    if "gpu" in result:
+        for name, line in re.findall(r"^  pass=(retained|skin|custom|ffp|offscreen) (.*)$", report, re.M):
+            result["gpu"][name] = numbers(line, "meanMs peakMs peakSeq")
+    _, start, tail = report.partition("[MC_TIMING_V1 ")
+    body, end, _ = tail.partition("[/MC_TIMING_V1]")
+    if start and end:
+        groups = result["sim_groups"] = {}
+        current = None
+        for line in body.splitlines():
+            if line.startswith("[MC_SIM "):
+                current = None
+                match = re.match(r"\[MC_SIM class=(within|over|uncapped|gap) ", line)
+                if match:
+                    current = groups[match[1]] = numbers(line, "ticks valid workMs gameMs sceneMs postMs budgetMs paceMs slotMs textureMs")
+                continue
+            if current is None:
+                continue
+            if line.startswith("  reads "):
+                current["reads"] = numbers(line, "surface vb ib failed untimedMap totalMs beforeCopyMs mapMs")
+            if line.startswith("  mean "):
+                current["mean"] = numbers(line, "rigid skin bones pass im3d worldText")
+            op = re.match(r"  op=(world|preRender|hud|subtick|sync|submit|mainPause|gameEvent|pads|shaderHit|shaderMiss) ", line)
+            if op:
+                current.setdefault("operations", {})[op[1]] = numbers(line, "calls totalUs worstTickUs frame seq meanUsPerTick")
+    return result
+
+
 def trace_summary(report, at=None):
     header = re.search(r"^\[MC_TRACE_V1 (.+?)\]\n", report, re.M)
     if not header:
@@ -108,10 +182,14 @@ def trace_summary(report, at=None):
         fields = ("elapsed_us", "frame", "seq", "work_us", "game_us", "scene_us", "scene_valid",
                   "slot_us", "readback_us", "target_hz", "skin_items", "skin_failed_items",
                   "skin_submitted", "skin_culled", "skin_rejected", "direct", "prep", "replay", "cl_reuse")
+        if any(not all(k in r for k in fields) for r in rows):
+            return {"status": "invalid"}
+        activity_status = activity(report, rows)
         top = sorted(rows, key=lambda r: r["work_us"], reverse=True)[:5]
         skin_fields = ("skin_accepted", "skin_native", "skin_empty", "alpha_zero", "no_indices",
                        "geometry_fallback", "pose_fallback", "texture_fallback", "offscreen_native")
-        result = dict(meta, status="ok", slowest=[{k: r[k] for k in fields} for r in top],
+        result = dict(meta, status="ok", activity=activity_status,
+                      slowest=[{k: r[k] for k in fields + ("activity",) if k in r} for r in top],
                       no_render_observation=sum(not (r["direct"] or r["replay"] or r["cl_reuse"]) for r in rows),
                       failed_skin_items=sum(r["skin_failed_items"] for r in rows),
                       rejected_skin_instances=sum(r["skin_rejected"] for r in rows),
@@ -120,7 +198,7 @@ def trace_summary(report, at=None):
             result["skin_counts"] = {k: sum(r[k] for r in rows) for k in skin_fields if k in rows[0]}
         if at is not None:
             target = at * 1_000_000
-            context = fields + skin_fields + ("empty_verts", "empty_bones", "rigid", "pass", "hud_spans")
+            context = fields + skin_fields + ("empty_verts", "empty_bones", "rigid", "pass", "hud_spans", "activity")
             result["within_50ms"] = [{k: r[k] for k in context if k in r}
                                      for r in rows if abs(r["elapsed_us"] - target) <= 50_000]
         return result
@@ -132,6 +210,7 @@ def summarize(text, archive=None, at=None):
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
     result = {"build": identity(report, archive), "trace": trace_summary(report, at)}
+    result["diagnostics"] = diagnostics(report)
     totals = re.search(r"^  Totals: (.+)$", report, re.M)
     if totals:
         result["totals"] = {key: float(value) for key, value in re.findall(

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "subtick_scroll.h"
 #include "subtick_engine.h"
-#include "../core/debug_session.h"
+#include "../core/debug_activity.h"
 #include "../core/gta_addrs.h"
 #include "../core/patch.h"
 
@@ -280,6 +280,11 @@ void SubtickScrollAfterUpdatePads(bool inSimOnlyTick, uint32_t renderSubmitHz)
 		auto *pad0 = reinterpret_cast<uint8_t *>(kPad0Addr);
 		auto *ms   = reinterpret_cast<uint8_t *>(kNewMouseStateAddr);
 		const uint16_t ctrlDis = *reinterpret_cast<const uint16_t *>(pad0 + 0x10Eu);
+		if (g_manualTrace.load(std::memory_order_relaxed)) {
+			// Same CPad NewState fields as the local movement snapshot. Never sample raw keyboard events.
+			const auto *axes = reinterpret_cast<const int16_t *>(pad0);
+			g_tickTimers.Pad(axes[0], axes[1], ctrlDis != 0, axes[6] != 0, inSimOnlyTick);
+		}
 		const uint8_t  cycDis  = pad0[0x11Du];
 		int16_t &nR = *reinterpret_cast<int16_t *>(pad0 + 0x0Au);
 		int16_t &oR = *reinterpret_cast<int16_t *>(pad0 + 0x3Au);

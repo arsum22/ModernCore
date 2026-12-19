@@ -58,6 +58,12 @@ public:
 		r.text = s.worldText;
 		r.capture = s.skin;
 		memcpy(r.op, s.activity.us, sizeof(r.op));
+		r.moveX = s.activity.moveX;
+		r.moveY = s.activity.moveY;
+		r.input = s.activity.inputMask;
+		r.shaderKey = s.activity.shaderKey;
+		r.shaderMax = s.activity.shaderMaxUs;
+		r.cfMode = -1;
 		r.vb = s.readbacks.vertex;
 		r.ib = s.readbacks.index;
 		r.failed = s.readbacks.failed;
@@ -75,6 +81,13 @@ public:
 			auto &r = m_rows[(m_count - 1 - i) % kCapacity];
 			if (r.seq != s.frameSeq) continue;
 			if (s.clAbort) { ++r.aborts; return; }
+			if (!s.prepSkip) {
+				r.cfMode = s.cfValid ? s.cfMode : 0;
+				for (int c = 0; c < 3; ++c) {
+					const float value = s.cfKRgb[c];
+					r.cf[c] = s.cfValid && value >= -100 && value <= 100 ? static_cast<int32_t>(value * 10000.0f) : 0;
+				}
+			}
 			if (s.clExec && !s.clRecord) { ++r.cached; return; }
 			if (s.prepSkip) { ++r.prep; return; }
 			if (s.isReplay) ++r.replays;
@@ -150,16 +163,18 @@ public:
 		uint32_t rows = 0;
 		while (rows < kept) {
 			const auto &r = m_rows[(m_count - 1 - rows) % kCapacity];
-			char line[320];
+			char line[448];
 			char *p = line;
 			auto add = [&](auto value) {
 				p = std::to_chars(p, line + sizeof(line), value).ptr;
 				*p++ = ',';
 			};
-			static_assert(21 + (TickActivity::Count + 7) * 12 < sizeof(line));
+			static_assert(2 * 21 + (TickActivity::Count + 15) * 12 < sizeof(line));
 			add(r.id); add(r.seq);
 			for (auto us : r.op) add(us);
 			add(r.vb); add(r.ib); add(r.failed); add(r.before); add(r.step); add(r.cuts);
+			add(r.moveX); add(r.moveY); add(r.input); add(r.shaderKey); add(r.shaderMax);
+			add(r.cfMode); add(r.cf[0]); add(r.cf[1]); add(r.cf[2]);
 			p[-1] = '\n';
 			if (end - activity + (p - line) > 160 * 1024) break;
 			activity -= p - line;
@@ -169,7 +184,8 @@ public:
 		sprintf_s(header, "[MC_ACTIVITY_V1 kept=%u omitted=%u times=us]\n", rows, m_count - rows);
 		out += header;
 		out += "frame,seq,world,pre_render,hud,subtick,sync,submit,main_pause,game_event,pads,shader_hit,shader_miss,"
-		       "vb,ib,failed,before_copy,vehicle_step_mm,cut_mask\n";
+		       "vb,ib,failed,before_copy,vehicle_step_mm,cut_mask,"
+		       "move_x,move_y,input_mask,shader_key,shader_max,cf_mode,cf_r,cf_g,cf_b\n";
 		out.append(activity, end);
 		out += "[/MC_ACTIVITY_V1]\n";
 	}
@@ -192,6 +208,10 @@ private:
 		uint32_t hud, width, height;
 		uint32_t op[TickActivity::Count], vb, ib, failed, before, cuts;
 		int32_t step;
+		int16_t moveX, moveY;
+		uint32_t input, shaderMax;
+		uint64_t shaderKey;
+		int32_t cfMode, cf[3];
 	};
 	std::unique_ptr<Row[]> m_rows;
 	uint32_t m_count = 0, m_unmatched = 0;

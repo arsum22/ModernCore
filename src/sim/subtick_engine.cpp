@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "subtick_engine.h"
+#include "../core/debug_activity.h"
 #include "subtick_policy.h"
 #include "subtick_scroll.h"
 #include "decoupled_loop.h"
@@ -21,7 +22,6 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
-#include "core/debug_activity.h"
 
 namespace mc::sim {
 namespace {

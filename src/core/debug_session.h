@@ -120,6 +120,10 @@ struct TickActivity {
 		World, PreRender, Hud, Subtick, Sync, Submit, MainPause, GameEvent, Pads, ShaderHit, ShaderMiss, Count
 	};
 	uint32_t us[Count]{}, calls[Count]{};
+	uint64_t shaderKey = 0;
+	uint32_t shaderMaxUs = 0;
+	int16_t moveX = 0, moveY = 0;
+	uint8_t inputMask = 0; // bit 0=observed, 1=controls disabled, 2=aiming, 3=renderless tick
 };
 
 struct DebugSimCpuSample {

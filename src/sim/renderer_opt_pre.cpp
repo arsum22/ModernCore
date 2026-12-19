@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "renderer_opt.h"
+#include "../core/debug_activity.h"
 
 #include "../core/log.h"
 #include "../core/patch.h"
@@ -8,7 +9,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "core/debug_activity.h"
 
 namespace mc::sim {
 

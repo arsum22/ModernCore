@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "../core/debug_session.h"
 #include "front_buffer.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
@@ -9,8 +10,6 @@
 #include <algorithm>
 #include <shobjidl.h>
 #include <string.h>
-
-#include "core/debug_session.h"
 
 namespace mc::gfx {
 

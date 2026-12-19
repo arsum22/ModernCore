@@ -215,6 +215,8 @@ void TestManualTrace()
 		Check((out.find(",54511,804,46760,10200,36240,") != std::string::npos) == manual,
 		      "Missing per-tick timings linked to frame and submission");
 		if (manual) {
+			Check(out.find("move_x,move_y,input_mask,shader_key,shader_max,cf_mode,cf_r,cf_g,cf_b") != out.npos,
+			      "No movement state, expensive shader or colour filter on tick");
 			Check(out.find("alpha_zero,no_indices,geometry_fallback,pose_fallback,texture_fallback,offscreen_native,empty_verts,empty_bones") != std::string::npos,
 			      "Empty and native skin decisions are indistinguishable");
 			Check(out.find("kept=1 omitted=0 unmatchedExec=1]") != std::string::npos, "Old replay joined to wrong tick");
@@ -244,7 +246,12 @@ void TestIntervalCosts()
 	TickTimers timers{};
 	timers.Add(TickActivity::Hud, 10);
 	timers.Add(TickActivity::Hud, 20);
+	timers.Pad(-99, 41, true, false, false);
+	timers.shaderKey = 852;
+	timers.shaderMax = 40;
 	const auto elapsed = timers.Take(10000000);
+	Check(elapsed.moveX == -99 && elapsed.moveY == 41 && elapsed.inputMask == 3 &&
+	      elapsed.shaderKey == 852 && elapsed.shaderMaxUs == 4 && !timers.inputMask, "Input or shader crossed a tick");
 	Check(elapsed.us[TickActivity::Hud] == 3 && elapsed.calls[TickActivity::Hud] == 2 &&
 	      timers.Take(10000000).us[TickActivity::Hud] == 0, "HUD spans leaked across ticks");
 	FrameReadbacks reads{};
@@ -262,16 +269,24 @@ void TestIntervalCosts()
 	s.targetHz = 100;
 	s.workMs = 14;
 	s.readbacks = r;
+	s.activity = elapsed;
 	s.activity.us[TickActivity::Sync] = 12000;
 	s.activity.calls[TickActivity::Sync] = 12;
 	DebugSessionRecordSimCpu(s);
+	DebugExecSnapshot exec{};
+	exec.frameSeq = 107;
+	exec.cfValid = true;
+	exec.cfMode = 2;
+	exec.cfKRgb[1] = 0.75f;
+	DebugSessionTraceExec(exec);
 	g_debugSessionActive.store(false);
 	std::string out;
 	DebugSessionExtraAppendReport(out);
 	Check(out.find("surface=2 vb=5 ib=5 failed=1") != out.npos, "Unclassified buffer reads");
 	Check(out.find("op=sync calls=12 totalUs=12000 worstTickUs=12000 frame=77 seq=107") != out.npos,
 	      "Zero slot time must not hide a blocked sync");
-	Check(out.find("\n77,107,0,0,0,0,12000,") != out.npos, "Missing tick-to-activity link");
+	Check(out.find(",-99,41,3,852,4,2,0,7500,0\n") != out.npos, "Wrong player input, shader or colour filter");
+	Check(out.find("\n77,107,0,0,3,0,12000,") != out.npos, "Missing tick-to-activity link");
 }
 
 void TestTickCoverage()

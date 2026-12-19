@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "sim/world_priority_budget.h"
+#include "../core/debug_activity.h"
 #include "sim/subtick_engine.h"
 
 #include "core/log.h"
 #include "core/patch.h"
 
 #include <windows.h>
-#include "core/debug_activity.h"
 
 namespace mc::sim {
 namespace {

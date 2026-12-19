@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "im3d_capture.h"
+#include "../core/debug_activity.h"
 #include "capture_policy.h"
 #include "im3d_shadow_motion.h"
 #include "leaf_capture.h"
@@ -18,7 +19,6 @@
 #include <math.h>
 #include <string.h>
 #include <vector>
-#include "core/debug_activity.h"
 
 namespace mc::retained {
 

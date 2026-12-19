@@ -21,6 +21,20 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(result["relation"], "unknown")
         self.assertNotIn("commit", result)
 
+    def test_metrics(self):
+        text = ("[MC_LATENCY stream=render n=1001 p99Us=12345 low1=81.00 private=4321]\n"
+                "[MC_TIMING_V1 units=ms]\n"
+                "[MC_SIM class=over ticks=123 valid=120 gameMs=11.1 sceneMs=4.0]\n"
+                "  op=sync calls=7 totalUs=12000 worstTickUs=5100 frame=4 seq=5\n"
+                "  op=private calls=1\n[/MC_TIMING_V1]\n"
+                "[MC_CPU sampler=ok samples=322 failed=0]\n")
+        parsed = report.summarize(text)["diagnostics"]
+        self.assertEqual(parsed["render"]["low1"], 81.0)
+        self.assertEqual(parsed["sim_groups"]["over"]["operations"]["sync"]["worstTickUs"], 5100)
+        self.assertEqual(parsed["cpu"]["sampler"], "ok")
+        self.assertNotIn("private", str(parsed))
+        self.assertNotIn("sim_groups", report.summarize(text.split("[/MC_TIMING_V1]")[0])["diagnostics"])
+
     def test_trace(self):
         header = "[MC_TRACE_V1 total=3 kept=1 omitted=2 unmatchedExec=0]\n"
         columns = ("elapsed_us,frame,seq,work_us,game_us,scene_us,scene_valid,slot_us,readback_us,target_hz,"
@@ -29,6 +43,15 @@ class InspectTests(unittest.TestCase):
         data = header + columns + line
         self.assertEqual(report.trace_summary(data)["status"], "incomplete")
         parsed = report.trace_summary(data + "[/MC_TRACE_V1]")
+        detail = ("\n[MC_ACTIVITY_V1 kept=1 omitted=2 times=us]\n"
+                  "frame,seq,world,sync,hud,private\n44,53,2500,9900,200,8900\n[/MC_ACTIVITY_V1]\n")
+        joined = report.trace_summary(data + "[/MC_TRACE_V1]" + detail, 0.078)
+        self.assertEqual(joined["slowest"][0]["activity"]["sync"], 9900)
+        self.assertNotIn("private", str(joined))
+        self.assertEqual(joined["within_50ms"][0]["activity"]["world"], 2500)
+        for broken in (detail.replace("44,53,", "44,51,"), detail[:-5], detail.replace("9900", "oops")):
+            bad = report.trace_summary(data + "[/MC_TRACE_V1]" + broken)
+            self.assertNotIn("activity", bad["slowest"][0])
         self.assertEqual(parsed["failed_skin_items"], 2)
         self.assertEqual(parsed["over_budget"], 1)
         self.assertEqual(parsed["slowest"][0]["seq"], 53)

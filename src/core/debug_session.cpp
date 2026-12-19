@@ -59,6 +59,8 @@ struct SecRow {
 	float    hiZCull     = 0.0f;
 	uint32_t freeVaMB    = 0;
 	uint32_t wsMB        = 0;
+	uint32_t privateMB = 0, pageFaults = 0;
+	bool memoryValid = false;
 	uint32_t drawsRigid  = 0;
 	uint32_t drawsSkin   = 0;
 	uint32_t drawsIm3D   = 0;
@@ -270,13 +272,35 @@ void PushAnomalyLocked(uint32_t frameSeq, const char *msg)
 	_snprintf_s(e.text, sizeof(e.text), _TRUNCATE, "%s", msg ? msg : "");
 }
 
-uint32_t QueryWorkingSetMB()
+void SampleMemory(SecRow &row)
 {
-	PROCESS_MEMORY_COUNTERS pmc{};
+	PROCESS_MEMORY_COUNTERS_EX pmc{};
 	pmc.cb = sizeof(pmc);
-	if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
-		return static_cast<uint32_t>(pmc.WorkingSetSize / (1024u * 1024u));
-	return 0u;
+	if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc), sizeof(pmc))) return;
+	row.memoryValid = true;
+	row.wsMB = static_cast<uint32_t>(pmc.WorkingSetSize >> 20);
+	row.privateMB = static_cast<uint32_t>(pmc.PrivateUsage >> 20);
+	row.pageFaults = pmc.PageFaultCount;
+}
+
+void AppendMemory(std::string &out, const SessionState &snap)
+{
+	uint32_t count = 0, peak = 0;
+	const SecRow *first = nullptr, *last = nullptr;
+	for (uint32_t i = 0; i < snap.secCount; ++i) {
+		const auto &r = snap.secRows[i];
+		if (!r.memoryValid) continue;
+		if (!first) first = &r;
+		last = &r;
+		++count;
+		if (r.privateMB > peak) peak = r.privateMB;
+	}
+	char line[256];
+	sprintf_s(line, "[MC_MEMORY n=%u privateStartMB=%u privateEndMB=%u privatePeakMB=%u wsPeakMB=%u freeVaMinMB=%u pageFaults=%u]\n",
+	          count, first ? first->privateMB : 0, last ? last->privateMB : 0, peak, snap.maxWsMB,
+	          snap.minFreeVaMB == UINT32_MAX ? 0 : snap.minFreeVaMB,
+	          first && last ? last->pageFaults - first->pageFaults : 0);
+	out += line;
 }
 
 std::string FormatHistLine(const char *label, const Hist8 &h, const char *const labels[9])
@@ -350,6 +374,7 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	          snap.focusedFrames, snap.gpuPaceMs, snap.peakGpuPaceMs, static_cast<unsigned long long>(snap.peakGpuPaceFrame));
 	out += line;
 	snap.gpuSpans.Append(out);
+	AppendMemory(out, snap);
 	if (snap.noteAnsi[0]) {
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "User Note: %s\n", snap.noteAnsi);
 		out += line;
@@ -816,11 +841,10 @@ void DebugSessionPollTick()
 			const uint32_t curCamA = d.camApplied.load(std::memory_order_relaxed);
 			const uint32_t curCamS = d.camSnaps.load(std::memory_order_relaxed);
 			const uint32_t curCamM = d.camMismatch.load(std::memory_order_relaxed);
-			const uint32_t wsMB    = QueryWorkingSetMB();
-			if (t.freeVaMB > 0 && t.freeVaMB < g_sess.minFreeVaMB) g_sess.minFreeVaMB = t.freeVaMB;
-			if (wsMB > g_sess.maxWsMB) g_sess.maxWsMB = wsMB;
-
 			auto &r = g_sess.secRows[g_sess.secCount++];
+			SampleMemory(r);
+			if (t.freeVaMB > 0 && t.freeVaMB < g_sess.minFreeVaMB) g_sess.minFreeVaMB = t.freeVaMB;
+			if (r.wsMB > g_sess.maxWsMB) g_sess.maxWsMB = r.wsMB;
 			r.secIdx     = g_sess.secCount;
 			r.renderFps  = t.renderFps;
 			r.fps1Low    = t.fps1PctLow;
@@ -831,7 +855,6 @@ void DebugSessionPollTick()
 			r.simMs      = t.simMs;
 			r.hiZCull    = t.hiZCullPct;
 			r.freeVaMB   = t.freeVaMB;
-			r.wsMB       = wsMB;
 			r.drawsRigid = t.drawsRigid;
 			r.drawsSkin  = t.drawsSkin;
 			r.drawsIm3D  = t.drawsIm3D;
