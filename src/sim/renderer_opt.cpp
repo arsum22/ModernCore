@@ -4,6 +4,7 @@
 #include "decoupled_loop.h"
 
 #include "../core/config.h"
+#include "../core/debug_activity.h"
 #include "../core/log.h"
 #include "../core/patch.h"
 #include "../core/sentinel.h"
@@ -551,6 +552,8 @@ void __cdecl HkScanSectorList(int sx, int sy)
 			case 3: {
 				if (*reinterpret_cast<const uint8_t *>(kDisableStreaming) != 0u)
 					break;
+				auto *stats = g_manualTrace.load(std::memory_order_relaxed) ? &g_tickTimers.sectors : nullptr;
+				if (stats) ++stats->checked;
 				if (!InStreamingView(g_wideFrustumActive, g_wideRenderPhase, [ent] {
 					    return g_fnGetIsOnScreenScan(ent, nullptr);
 				    }))
@@ -562,12 +565,16 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				const bool loaded = loadSt == 1u;
 				const bool occluded = bRequest && !loaded && *reinterpret_cast<const int32_t *>(kNumActiveOccluders) != 0 &&
 				                      reinterpret_cast<IsOccludedFn>(kFnIsOccluded)(ent, nullptr);
+				const auto *queued = reinterpret_cast<const int32_t *>(kNumModelsRequested);
+				const int32_t before = *queued;
 				if (!ShouldRequestSectorModel(bRequest, loaded, occluded,
-				                              *reinterpret_cast<uint8_t *>(kLoadingPriority),
-				                              *reinterpret_cast<const int32_t *>(kNumModelsRequested)))
+				                              *reinterpret_cast<uint8_t *>(kLoadingPriority), before)) {
+					if (stats && occluded) ++stats->blocked;
 					break;
+				}
 				const int midR = ReadModelId(ent, g_unsignedIdReq);
 				reinterpret_cast<RequestModelFn>(kFnRequestModel)(midR, 0);
+				if (stats) stats->Request(midR, before, *queued);
 				break;
 			}
 			default:

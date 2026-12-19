@@ -118,7 +118,23 @@ void DebugSessionRecordW2dEvent(uint8_t evKind, bool isRhw, bool isVertsOnly, fl
 void DebugSessionRecordWeaponScroll(uint8_t evKind, int8_t prevSlot, int8_t newSlot, bool inSubtick,
                                     bool padDisabled, bool wheelUp, bool wheelDn, bool cycL, bool cycR);
 
+struct SectorActivity {
+	uint32_t checked = 0, blocked = 0, requests = 0, added = 0, peak = 0;
+	int32_t firstModel = -1;
+
+	void Request(int32_t model, int32_t before, int32_t after)
+	{
+		++requests;
+		if (after > 0 && static_cast<uint32_t>(after) > peak) peak = static_cast<uint32_t>(after);
+		if (before >= 0 && after > before) {
+			added += static_cast<uint32_t>(after - before);
+			if (firstModel < 0) firstModel = model;
+		}
+	}
+};
+
 struct TickActivity {
+	SectorActivity sectors{};
 	enum Kind : uint8_t {
 		World, PreRender, Hud, Subtick, Sync, Submit, MainPause, GameEvent, Pads, ShaderHit, ShaderMiss, Count
 	};

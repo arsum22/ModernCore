@@ -312,7 +312,15 @@ DWORD WINAPI CpuSamplerProc(LPVOID)
 			}
 			ResumeThread(g_profSimH);
 		}
+		// Process counters include all client threads. Never query them with the game thread suspended.
+		IO_COUNTERS io{};
+		const bool readOk = s.depth && GetProcessIoCounters(GetCurrentProcess(), &io);
 		QueryPerformanceCounter(&t1);
+		if (readOk) {
+			s.readQpc = t1.QuadPart;
+			s.readOps = io.ReadOperationCount;
+			s.readBytes = io.ReadTransferCount;
+		}
 		const int64_t cost = t1.QuadPart - t0.QuadPart;
 		g_sampleTicks += cost;
 		g_maxSampleTicks = (std::max)(g_maxSampleTicks, cost);
@@ -439,6 +447,16 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 		            t.readbacks.beforeCopyMs, t.readbacks.mapMs, t.readbacks.worstMs, scene.total, scene.matching);
 		out += line;
 		appendStack(scene);
+		if (requested) {
+			const auto &st = t.activity.sectors;
+			_snprintf_s(line, sizeof(line), _TRUNCATE,
+			            "[MC_STREAM frame=%llu checked=%u occludedHeld=%u requests=%u queuedDelta=%u "
+			            "peakAfterRequest=%u firstModel=%d sceneReadSpanMs=%.3f procReadOps=%lld procReadBytes=%lld]\n",
+			            t.frameId, st.checked, st.blocked, st.requests, st.added, st.peak, st.firstModel,
+			            scene.readSpan * costMs, scene.readSpan ? static_cast<int64_t>(scene.readOps) : -1LL,
+			            scene.readSpan ? static_cast<int64_t>(scene.readBytes) : -1LL);
+			out += line;
+		}
 	}
 
 	// --- [7f] Process-wide per-thread & per-plugin CPU usage (exact OS kernel+user times) ---

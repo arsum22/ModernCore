@@ -130,6 +130,33 @@ int main()
 		puts("FAIL #121520 focused 639.5ms freeze absent from top ticks or included in routine averages");
 		return 6;
 	}
+	if (out.find("[MC_STREAM frame=26584 ") != std::string::npos) return 14;
+	std::vector<ProfSample> ioSamples = samples;
+	for (auto &s : ioSamples) {
+		s.readQpc = s.qpc + 1;
+		s.readOps = s.qpc;
+		s.readBytes = 5000000000ULL + 2 * s.qpc;
+	}
+	const auto io = ProfileScene(ioSamples, 200, 400);
+	if (io.readSpan != 100 || io.readOps != 100 || io.readBytes != 200 ||
+	    ProfileScene(ioSamples, 300, 400).readSpan != 0) return 16;
+	DebugSessionExtraReset(true);
+	g_debugSessionActive.store(true);
+	g_tickTimers.sectors.checked = 3;
+	g_tickTimers.sectors.blocked = 1;
+	g_tickTimers.sectors.Request(41, 1, 1);
+	g_tickTimers.sectors.Request(42, 1, 4);
+	frame.activity = g_tickTimers.Take(freq.QuadPart);
+	if (g_tickTimers.Take(freq.QuadPart).sectors.firstModel != -1) return 17;
+	DebugSessionRecordSimCpu(frame);
+	g_debugSessionActive.store(false);
+	out.clear();
+	DebugSessionExtraAppendReport(out);
+	if (out.find("[MC_STREAM frame=26584 checked=3 occludedHeld=1 requests=2 queuedDelta=3 "
+	             "peakAfterRequest=4 firstModel=42 sceneReadSpanMs=0.000 procReadOps=-1 procReadBytes=-1]") == std::string::npos) {
+		puts("FAIL #173736 manual freeze report lacks sector requests and sampled process reads");
+		return 15;
+	}
 	puts("PASS #121520 scene window, distinct callers, missing history, focused gap and vehicle step");
 	return 0;
 }

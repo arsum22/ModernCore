@@ -14,11 +14,15 @@ struct ProfSample {
 	uintptr_t frames[kMaxStackDepth]{};
 	uint8_t   depth = 0;
 	uint8_t   phase = 0;
+	int64_t   readQpc = 0;
+	uint64_t  readOps = 0, readBytes = 0;
 };
 
 struct SceneProfile {
 	const ProfSample *stack = nullptr;
 	uint32_t total = 0, matching = 0;
+	int64_t readSpan = 0;
+	uint64_t readOps = 0, readBytes = 0;
 };
 
 // [Report worker] Count complete sampled stacks, never splice unrelated inclusive buckets into a path.
@@ -29,8 +33,18 @@ inline SceneProfile ProfileScene(const std::vector<ProfSample> &samples, int64_t
 	auto it = std::lower_bound(samples.begin(), samples.end(), start,
 	                           [](const ProfSample &s, int64_t qpc) { return s.qpc < qpc; });
 	std::vector<const ProfSample *> rows;
-	for (; it != samples.end() && it->qpc < end; ++it)
-		if (it->depth) rows.push_back(&*it);
+	const ProfSample *first = nullptr;
+	for (; it != samples.end() && it->qpc < end; ++it) {
+		if (!it->depth) continue;
+		rows.push_back(&*it);
+		// Process I/O is sampled after the stack. Never charge reads beyond this phase.
+		if (it->readQpc < it->qpc || it->readQpc >= end) continue;
+		if (!first) first = &*it;
+		if (it->readOps < first->readOps || it->readBytes < first->readBytes) continue;
+		result.readSpan = it->readQpc - first->readQpc;
+		result.readOps = it->readOps - first->readOps;
+		result.readBytes = it->readBytes - first->readBytes;
+	}
 	result.total = static_cast<uint32_t>(rows.size());
 	const auto less = [](const ProfSample *a, const ProfSample *b) {
 		return std::lexicographical_compare(a->frames, a->frames + a->depth, b->frames, b->frames + b->depth);

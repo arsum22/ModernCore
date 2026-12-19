@@ -8,6 +8,7 @@ namespace mc {
 
 // [SimThread] Only the presenting thread consumes its counters. Never combine time from other threads.
 struct TickTimers {
+	SectorActivity sectors{};
 	int64_t ticks[TickActivity::Count]{};
 	uint32_t calls[TickActivity::Count]{};
 	int16_t moveX = 0, moveY = 0;
@@ -34,6 +35,7 @@ struct TickTimers {
 		TickActivity result{};
 		if (frequency > 0) {
 			const double scale = 1e6 / frequency;
+			result.sectors = sectors;
 			result.moveX = moveX;
 			result.moveY = moveY;
 			result.inputMask = inputMask;
