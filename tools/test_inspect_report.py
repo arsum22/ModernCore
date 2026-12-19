@@ -27,11 +27,12 @@ class InspectTests(unittest.TestCase):
                 "[MC_SIM class=over ticks=123 valid=120 gameMs=11.1 sceneMs=4.0]\n"
                 "  op=sync calls=7 totalUs=12000 worstTickUs=5100 frame=4 seq=5\n"
                 "  op=private calls=1\n[/MC_TIMING_V1]\n"
-                "[MC_CPU sampler=ok samples=322 failed=0]\n")
+                "[MC_CPU sampler=ok samples=322 failed=0]\n[MC_INCIDENT frame=180 seq=7 syncUs=73000 private=6410]\n")
         parsed = report.summarize(text)["diagnostics"]
         self.assertEqual(parsed["render"]["low1"], 81.0)
         self.assertEqual(parsed["sim_groups"]["over"]["operations"]["sync"]["worstTickUs"], 5100)
         self.assertEqual(parsed["cpu"]["sampler"], "ok")
+        self.assertEqual(parsed["incidents"], [{"frame": 180, "seq": 7, "syncUs": 73000}])
         self.assertNotIn("private", str(parsed))
         self.assertNotIn("sim_groups", report.summarize(text.split("[/MC_TIMING_V1]")[0])["diagnostics"])
 

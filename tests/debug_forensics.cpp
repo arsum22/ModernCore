@@ -240,6 +240,34 @@ void TestManualTrace()
 	Check(out.size() < mc::DebugFrameTrace::kBodyLimit + 1024u, "Trace exceeds upload budget");
 }
 
+void TestEarlyIncident()
+{
+	using namespace mc;
+	DebugSessionExtraReset(true);
+	g_debugSessionActive.store(true);
+	DebugSimCpuSample s{};
+	s.frameId = 40;
+	s.frameSeq = 7;
+	s.workMs = 125;
+	s.activity.us[TickActivity::Sync] = 73000;
+	s.activity.calls[TickActivity::Sync] = 2;
+	s.activity.shaderKey = 567;
+	s.activity.shaderMaxUs = 32000;
+	DebugSessionRecordSimCpu(s);
+	s = {};
+	s.workMs = 3;
+	for (unsigned i = 0; i < 12000; ++i) {
+		s.frameId = 41 + i;
+		s.frameSeq = 8 + i;
+		DebugSessionRecordSimCpu(s);
+	}
+	g_debugSessionActive.store(false);
+	std::string out;
+	DebugSessionExtraAppendReport(out);
+	Check(out.size() < 2 * 1024 * 1024 && out.find("[MC_INCIDENT frame=40 seq=7 syncUs=73000") != out.npos &&
+	      out.find("shaderKey=567 shaderMaxUs=32000") != out.npos, "Wrapped away first stall context");
+}
+
 void TestIntervalCosts()
 {
 	using namespace mc;
@@ -383,6 +411,7 @@ int main()
 	TestManualTrace();
 	TestTickCoverage();
 	TestIntervalCosts();
+	TestEarlyIncident();
 	if (g_fails != 0) {
 		fprintf(stderr, "debug_forensics: FAILED (%d errors)\n", g_fails);
 		return 1;

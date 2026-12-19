@@ -21,6 +21,7 @@ tools/*
 !tools/check_pipeline.ps1
 !tools/write_msvc_sources.ps1
 !tools/inspect_report.py
+!tools/debug_reports.md
 !tools/test_inspect_report.py
 !tools/mc_bench.cpp
 !tools/visual_audit/

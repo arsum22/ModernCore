@@ -159,6 +159,9 @@ public:
 		out.append(begin, end);
 		out += "[/MC_TRACE_V1]\n";
 		// Reuse the worker's scratch buffer. A separate table preserves older CSV parsers.
+		const size_t available = static_cast<size_t>(begin - body.get());
+		const size_t limit = available < 162u * 1024u ? 160u * 1024u :
+		                     available > 514u * 1024u ? 512u * 1024u : available - 2048u;
 		char *activity = end;
 		uint32_t rows = 0;
 		while (rows < kept) {
@@ -176,7 +179,7 @@ public:
 			add(r.moveX); add(r.moveY); add(r.input); add(r.shaderKey); add(r.shaderMax);
 			add(r.cfMode); add(r.cf[0]); add(r.cf[1]); add(r.cf[2]);
 			p[-1] = '\n';
-			if (end - activity + (p - line) > 160 * 1024) break;
+			if (static_cast<size_t>(end - activity + (p - line)) > limit) break;
 			activity -= p - line;
 			memcpy(activity, line, p - line);
 			++rows;

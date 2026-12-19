@@ -71,6 +71,23 @@ struct DebugBreakdown {
 		groups[group].Add(s, budget, manual);
 	}
 
+	// [Report worker] Preserve supporting evidence even when the original row has left both rings.
+	static void AppendIncident(std::string &out, const DebugSimCpuSample &s)
+	{
+		const auto &a = s.activity;
+		char line[512];
+		sprintf_s(line, "[MC_INCIDENT frame=%llu seq=%u syncUs=%u submitUs=%u pauseUs=%u worldUs=%u preUs=%u "
+		          "hudUs=%u subUs=%u eventUs=%u padsUs=%u shaderKey=%llu shaderMaxUs=%u hitUs=%u missUs=%u "
+		          "vb=%u ib=%u failed=%u skin=%u bones=%u empty=%u pass=%u target=%u]\n",
+		          static_cast<unsigned long long>(s.frameId), s.frameSeq, a.us[TickActivity::Sync],
+		          a.us[TickActivity::Submit], a.us[TickActivity::MainPause], a.us[TickActivity::World],
+		          a.us[TickActivity::PreRender], a.us[TickActivity::Hud], a.us[TickActivity::Subtick],
+		          a.us[TickActivity::GameEvent], a.us[TickActivity::Pads], static_cast<unsigned long long>(a.shaderKey),
+		          a.shaderMaxUs, a.us[TickActivity::ShaderHit], a.us[TickActivity::ShaderMiss], s.readbacks.vertex,
+		          s.readbacks.index, s.readbacks.failed, s.skinned, s.skin.bones, s.skin.empty, s.pass, s.targetHz);
+		out += line;
+	}
+
 	void Append(std::string &out, bool manual) const
 	{
 		static constexpr const char *classes[] = {"within", "over", "uncapped", "gap"};

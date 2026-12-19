@@ -135,6 +135,10 @@ def diagnostics(report):
     if "gpu" in result:
         for name, line in re.findall(r"^  pass=(retained|skin|custom|ffp|offscreen) (.*)$", report, re.M):
             result["gpu"][name] = numbers(line, "meanMs peakMs peakSeq")
+    incident_fields = ("frame seq syncUs submitUs pauseUs worldUs preUs hudUs subUs eventUs padsUs shaderKey "
+                       "shaderMaxUs hitUs missUs vb ib failed skin bones empty pass target")
+    result["incidents"] = [numbers(line, incident_fields)
+                           for line in re.findall(r"^\[MC_INCIDENT (.*)\]$", report, re.M)[:10]]
     _, start, tail = report.partition("[MC_TIMING_V1 ")
     body, end, _ = tail.partition("[/MC_TIMING_V1]")
     if start and end:

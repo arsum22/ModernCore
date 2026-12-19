@@ -828,6 +828,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 		out += "  Worst Sim Wall Ticks (gap=1 excluded from averages, sceneStartMs relative to capture):\n";
 		for (uint32_t i = 0; i < simCpu.topCnt; ++i) {
 			const auto &t = simCpu.top[i];
+			if (trace.Enabled()) DebugBreakdown::AppendIncident(out, t);
 			_snprintf_s(line, sizeof(line), _TRUNCATE,
 			            "    #%02u f=%llu work=%.2fms (pace=%.1f) | game=%.2f scene=%.2f end2pre=%.2f pres=%.2f wait=%.2f texCr=%.2f texUp=%.2f | r=%u p=%u gap=%d sceneStartMs=%.2f\n",
 			            i + 1u, static_cast<unsigned long long>(t.frameId), t.workMs, t.paceMs,
