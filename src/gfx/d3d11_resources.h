@@ -15,6 +15,7 @@ namespace mc::gfx {
 uint8_t *RawByteBufAlloc(size_t n, size_t *capacity = nullptr) noexcept;
 void     RawByteBufRecycle(uint8_t *p, size_t n) noexcept;
 void     RawByteBufTrim() noexcept;
+size_t   UpdateRawPoolPressure(uint32_t freeVaMB) noexcept;
 
 // Copy-on-write ref-counted byte buffer backed by RawByteBufAlloc/RawByteBufRecycle:
 // eliminates 8-33 MB CEF/dynamic-texture memcpy on UnlockRect while preserving full D3D9 partial-write semantics.

@@ -779,9 +779,16 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	bool wantTrimPools = false;
 	if ((nextFrameId & 0x7Fu) == 0u) {
 		uint32_t freeVa = 0;
-		if (SentinelTakeVaTrimRequest(freeVa)) {
+		const bool trim = SentinelTakeVaTrimRequest(freeVa);
+		const size_t staging = UpdateRawPoolPressure(freeVa);
+		if (trim) {
 			RecordLifecycle(LifecycleEvent::VaTrim, freeVa, 0);
-			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools", freeVa);
+			AcquireSRWLockShared(&m_texPoolLock);
+			const uint64_t pooled = m_texPoolBytes;
+			ReleaseSRWLockShared(&m_texPoolLock);
+			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools "
+			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB)",
+			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10);
 			m_recentUploads.Trim();
 			RawByteBufTrim();
 			m_presenter.RequestReadbackTrim();

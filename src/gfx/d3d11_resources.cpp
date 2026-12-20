@@ -7,6 +7,7 @@
 #include "../core/debug_diag.h"
 #include "../core/debug_activity.h"
 #include "../core/debug_session.h"
+#include "../core/sentinel.h"
 #include <intrin.h>
 
 #include <algorithm>
@@ -25,6 +26,8 @@ SRWLOCK     g_rawPoolLock = SRWLOCK_INIT;
 RawPoolSlot g_rawPool[kRawPoolCap]{};
 size_t      g_rawPoolCnt   = 0;
 size_t      g_rawPoolBytes = 0;
+bool        g_rawPoolCritical = false; // [g_rawPoolLock] Shared by upload producers and slot retirement.
+constexpr size_t kRawCriticalBytes = 8u << 20; // One 1080p BGRA surface.
 RawPoolSlot TakeRawSlot(size_t i)
 {
 	const RawPoolSlot slot = g_rawPool[i];
@@ -76,13 +79,15 @@ void RawByteBufRecycle(uint8_t *p, size_t n) noexcept
 		uint8_t *evict[kRawPoolCap]{};
 		size_t   evictCnt = 0;
 		AcquireSRWLockExclusive(&g_rawPoolLock);
-		while (g_rawPoolCnt > 0u && (g_rawPoolCnt >= kRawPoolCap || g_rawPoolBytes + n > kRawPoolMaxBytes)) {
+		// Keep a single larger HUD surface reusable without rebuilding the full cache during trim cooldown.
+		const size_t limit = g_rawPoolCritical ? (std::max)(n, kRawCriticalBytes) : kRawPoolMaxBytes;
+		while (g_rawPoolCnt > 0u && (g_rawPoolCnt >= kRawPoolCap || g_rawPoolBytes + n > limit)) {
 			evict[evictCnt++] = g_rawPool[0].ptr;
 			g_rawPoolBytes -= g_rawPool[0].sz;
 			for (size_t j = 1; j < g_rawPoolCnt; ++j) g_rawPool[j - 1] = g_rawPool[j];
 			--g_rawPoolCnt;
 		}
-		if (g_rawPoolCnt < kRawPoolCap && g_rawPoolBytes + n <= kRawPoolMaxBytes) {
+		if (g_rawPoolCnt < kRawPoolCap && g_rawPoolBytes + n <= limit) {
 			g_rawPool[g_rawPoolCnt++] = { p, n };
 			g_rawPoolBytes += n;
 			p = nullptr;
@@ -92,6 +97,21 @@ void RawByteBufRecycle(uint8_t *p, size_t n) noexcept
 		if (!p) return;
 	}
 	delete[] p;
+}
+
+size_t UpdateRawPoolPressure(uint32_t freeVaMB) noexcept
+{
+	uint8_t *evict[kRawPoolCap]{};
+	size_t count = 0;
+	AcquireSRWLockExclusive(&g_rawPoolLock);
+	const size_t before = g_rawPoolBytes;
+	if (freeVaMB >= kLowVaSoftThresholdMB) g_rawPoolCritical = false;
+	else if (freeVaMB && freeVaMB < kLowVaCritThresholdMB) g_rawPoolCritical = true;
+	while (g_rawPoolCritical && g_rawPoolCnt > 1 && g_rawPoolBytes > kRawCriticalBytes)
+		evict[count++] = TakeRawSlot(0).ptr;
+	ReleaseSRWLockExclusive(&g_rawPoolLock);
+	for (size_t i = 0; i < count; ++i) delete[] evict[i];
+	return before;
 }
 
 void RawByteBufTrim() noexcept

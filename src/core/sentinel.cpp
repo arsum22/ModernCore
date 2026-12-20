@@ -16,8 +16,6 @@ namespace {
 
 constexpr uint32_t kHealthyFrameThreshold = 15u;
 constexpr uint32_t kHealthyTimeMs         = 3000u;
-constexpr uint32_t kLowVaSoftThresholdMB  = 450u;
-constexpr uint32_t kLowVaCritThresholdMB  = 260u;
 constexpr DWORD    kVaSoftCooldownMs      = 15000u;
 constexpr DWORD    kVaCritCooldownMs      = 5000u;
 

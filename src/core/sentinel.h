@@ -5,6 +5,9 @@
 
 namespace mc {
 
+inline constexpr uint32_t kLowVaSoftThresholdMB = 450u;
+inline constexpr uint32_t kLowVaCritThresholdMB = 260u;
+
 enum class DegradeLevel : uint32_t {
 	kL1PassiveSafe     = 1, // Zero rendering/game hooks active
 	kL2Passthrough     = 2, // Pure D3D11.1 passthrough + Flip + Glyph Atlas
