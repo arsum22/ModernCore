@@ -505,6 +505,32 @@ void ProxyD3D11Device9::RecyclePooledTex(const Tex2DPoolKey &key, ID3D11Texture2
 	}
 }
 
+void ProxyD3D11Device9::TrimRetiredTextures()
+{
+	// Each entry owns up to three references. Leave room in the 64-release budget for normal traffic.
+	Tex2DPoolEntry retired[16];
+	size_t count = 0;
+	AcquireSRWLockExclusive(&m_texPoolLock);
+	size_t i = 0;
+	while (i < m_tex2dPool.size() && count < _countof(retired)) {
+		if (m_tex2dPool[i].retireFrame > m_trimTexThrough) {
+			++i;
+			continue;
+		}
+		retired[count++] = m_tex2dPool[i];
+		m_texPoolBytes -= m_tex2dPool[i].estBytes;
+		m_tex2dPool[i] = m_tex2dPool.back();
+		m_tex2dPool.pop_back();
+	}
+	if (i == m_tex2dPool.size()) m_trimTexThrough = 0;
+	ReleaseSRWLockExclusive(&m_texPoolLock);
+	for (size_t j = 0; j < count; ++j) {
+		DeferRelease(retired[j].srvMip0);
+		DeferRelease(retired[j].srv);
+		DeferRelease(retired[j].tex);
+	}
+}
+
 void ProxyD3D11Device9::ClearTex2DPool()
 {
 	std::vector<Tex2DPoolEntry> local;

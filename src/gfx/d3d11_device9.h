@@ -694,6 +694,8 @@ private:
 	SRWLOCK                     m_texPoolLock  = SRWLOCK_INIT;
 	std::vector<Tex2DPoolEntry> m_tex2dPool;
 	uint64_t                    m_texPoolBytes = 0;
+	uint64_t                    m_trimTexThrough = 0; // [SimThread] Retirement cutoff at the last pressure signal.
+	void                        TrimRetiredTextures();
 	void                        ClearTex2DPool();
 	std::unordered_map<DWORD, D11VertexDecl9 *> m_fvfDeclCache;
 };

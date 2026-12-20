@@ -785,12 +785,14 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			m_recentUploads.Trim();
 			RawByteBufTrim();
 			m_presenter.RequestReadbackTrim();
+			m_trimTexThrough = nextFrameId;
 			wantTrimPools = true;
 		}
 		if ((nextFrameId & 0xFFu) == 0u && m_presenter.CheckHeartbeatStalled())
 			LogWarn("RenderThread heartbeat stalled > 2500 ms");
 	}
 
+	if (m_trimTexThrough) TrimRetiredTextures();
 	if (m_presenter.IsVirtualGpu() && m_mainDepth && m_mainColor &&
 	    (m_mainDepth->Srv() != nullptr) != (g_cfg.ambientOcclusion > 0u)) {
 		m_presenter.Drain();
