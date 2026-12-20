@@ -2,6 +2,7 @@
 #include "d3d9_bridge.h"
 #include "../core/amazing_camera_extent.h"
 #include "d3d11_device9.h"
+#include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
 #include "../core/config.h"
