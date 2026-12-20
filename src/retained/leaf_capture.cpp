@@ -454,6 +454,12 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		passIn.carPipe        = isCarPipe;
 		passIn.matAlpha       = mCol.a;
 		const DrawPassKind passKind = SelectDrawPass(passIn);
+		if (cs.hasVertexAlpha && IsDebugSessionActive()) {
+			// Reports whether the blend was actually requested by the game; the rest keep the
+			// alpha byte ignored, as RenderWare does.
+			DebugSessionRecordVertexAlphaDraw(0u);
+			DebugSessionRecordVertexAlphaDraw(BlendsVertexAlpha(passIn) ? 1u : 2u);
+		}
 		const bool isTranslucent = IsTranslucentDraw(passIn);
 		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
 

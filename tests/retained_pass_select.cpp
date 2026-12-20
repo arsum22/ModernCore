@@ -129,6 +129,10 @@ int main()
 		      "rigid lit VS keeps prelit vertex alpha");
 		Check(strstr(src, "saturate(mCol.rgb * (aCol * aProp + sCol * (dProp * ndotl) + prelitAdd)), vCol.a * mCol.a") != nullptr,
 		      "merged-opaque lit VS keeps prelit vertex alpha");
+		static char cap[1 << 20];
+		if (ReadFile("src/retained/leaf_capture.cpp", cap, sizeof(cap)))
+			Check(strstr(cap, "DebugSessionRecordVertexAlphaDraw(BlendsVertexAlpha(passIn) ? 1u : 2u)") != nullptr,
+			      "leaf capture reports the vertex-alpha blend split");
 	} else {
 		printf("  SKIP: retained_shaders.cpp not reachable from the working directory\n");
 	}
