@@ -549,6 +549,9 @@ private:
 	bool                 m_keepCpuShadow    = false;
 	UINT                 m_writtenLo        = 0xFFFFFFFFu;
 	UINT                 m_writtenHi        = 0;
+	// [Buffer lock owner] Only this contiguous span of a cached partial upload has known bytes.
+	UINT                 m_shadowLo         = 0;
+	UINT                 m_shadowHi         = 0;
 	UINT                 m_overStart        = 0;
 	UINT                 m_overEnd          = 0;
 	UINT                 m_gpuStart         = 0;

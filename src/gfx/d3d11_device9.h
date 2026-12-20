@@ -435,6 +435,7 @@ private:
 	friend class D11VertexBuffer9;
 	friend class D11IndexBuffer9;
 	RecentBufferUploads m_recentUploads;
+	HRESULT TakeStaticUpload(uint64_t &ticket, std::vector<uint8_t> *out);
 	HRESULT RestoreStaticBuffer(uint64_t &ticket, bool preserve, ID3D11Buffer *buf, UINT size,
 	                            const uint64_t *frame, std::vector<uint8_t> &data, ReadbackKind kind);
 

@@ -159,6 +159,46 @@ int main()
 	      "worker upload recorded before partial update");
 	worker->Release();
 
+	// Arizona #180513 uses 131080-byte shared buffers. A range lock may cover only a single mesh.
+	constexpr UINT pageBytes = 131080;
+	desc.ByteWidth = pageBytes;
+	auto *pageGpu = create();
+	auto *page = new D11VertexBuffer9(dev, pageGpu, pageBytes, 0, 0, D3DPOOL_MANAGED);
+	pageGpu->Release();
+	auto writePart = [&](UINT off, UINT len, BYTE val) {
+		void *p = nullptr;
+		if (FAILED(page->Lock(off, len, &p, 0)) || !p) return false;
+		memset(p, val, len);
+		return SUCCEEDED(page->Unlock());
+	};
+	auto readPart = [&](UINT off, UINT len, BYTE first, BYTE last) {
+		void *p = nullptr;
+		if (FAILED(page->Lock(off, len, &p, D3DLOCK_READONLY)) || !p) return false;
+		const auto *b = static_cast<const BYTE *>(p);
+		const bool ok = b[0] == first && b[len - 1] == last;
+		return SUCCEEDED(page->Unlock()) && ok;
+	};
+	const auto startReads = mc::Diag().readbackCnt.load();
+	Check(writePart(40, 800, 11), "partial mesh write");
+	Check(readPart(60, 80, 11, 11), "resident mesh subrange");
+	Check(readPart(40, 800, 11, 11), "second partial read");
+	Check(writePart(840, 400, 22) && readPart(40, 1200, 11, 22), "adjacent mesh page");
+	Check(writePart(20, 20, 33) && readPart(20, 1220, 33, 22), "prepend mesh page");
+	Check(writePart(60, 40, 44) && readPart(60, 80, 44, 11), "partial edit preserves neighbors");
+	const auto meshReads = mc::Diag().readbackCnt.load() - startReads;
+	printf("Arizona mesh reads from GPU=%u\n", unsigned(meshReads));
+	Check(!meshReads, "resident mesh range must not synchronize");
+	Check(writePart(4000, 120, 55), "non-adjacent mesh write");
+	Check(!readPart(20, 4100, 33, 55), "hole in the page requires GPU contents");
+	page->Release();
+	pageGpu = create();
+	page = new D11VertexBuffer9(dev, pageGpu, pageBytes, 0, 0, D3DPOOL_DEFAULT);
+	pageGpu->Release();
+	Check(writePart(100, 100, 20) && writePart(300, 100, 80), "disjoint mesh pages");
+	Check(!writePart(100, 200, 11), "adjacent edit needs uncached bytes from earlier writes");
+	page->Release();
+	desc.ByteWidth = size;
+
 	auto *partialGpu = create();
 	auto *partial = new D11VertexBuffer9(dev, partialGpu, size, 0, 0, D3DPOOL_MANAGED);
 	partialGpu->Release();

@@ -70,13 +70,19 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::GetDevice(IDirect3DDevice9 **pp)
 	return D3D_OK;
 }
 
+HRESULT ProxyD3D11Device9::TakeStaticUpload(uint64_t &ticket, std::vector<uint8_t> *out)
+{
+	// A worker's write must enter the command stream before a later partial edit.
+	if (__readfsdword(0x24u) == m_simThreadId && !DrainAsyncUploads()) return E_OUTOFMEMORY;
+	return m_recentUploads.Take(ticket, out) ? S_OK : S_FALSE;
+}
+
 HRESULT ProxyD3D11Device9::RestoreStaticBuffer(uint64_t &ticket, bool preserve, ID3D11Buffer *buf, UINT size,
                                                 const uint64_t *frame, std::vector<uint8_t> &data, ReadbackKind kind)
 {
 	if (ticket) {
-		// A worker's full write must enter the command stream before a later partial edit.
-		if (__readfsdword(0x24u) == m_simThreadId && !DrainAsyncUploads()) return E_OUTOFMEMORY;
-		if (m_recentUploads.Take(ticket, preserve ? &data : nullptr)) return S_OK;
+		const HRESULT hr = TakeStaticUpload(ticket, preserve ? &data : nullptr);
+		if (hr != S_FALSE) return hr;
 	}
 	if (!preserve || ReadbackBufferToCpu(buf, size, frame, data, kind)) return S_OK;
 	// A failed readback leaves a resized vector. A subsequent lock must retry the transfer.
@@ -89,8 +95,24 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 	if (!ppbData || m_desc.Size == 0 || Offset >= m_desc.Size) return D3DERR_INVALIDCALL;
 	const UINT span = (SizeToLock == 0 || SizeToLock > m_desc.Size - Offset)
 		? (m_desc.Size - Offset) : SizeToLock;
+	const UINT end = Offset + span;
+	const bool overlaps = m_everUploaded && Offset < m_writtenHi && end > m_writtenLo;
+	if (m_uploadTicket && (m_shadowLo || m_shadowHi != m_desc.Size)) {
+		const bool covered = Offset >= m_shadowLo && end <= m_shadowHi;
+		// An adjacent lock may extend into a previous, evicted mesh on the same page.
+		const bool adjacent = !overlaps && !(Flags & D3DLOCK_READONLY) && (Offset == m_shadowHi || end == m_shadowLo);
+		const bool reuse = !(Flags & D3DLOCK_DISCARD) && (covered || adjacent);
+		const HRESULT hr = m_dev->TakeStaticUpload(m_uploadTicket, reuse ? &m_cpuBuf : nullptr);
+		if (FAILED(hr)) {
+			*ppbData = nullptr;
+			return hr;
+		}
+		if (reuse && hr == S_OK) {
+			if (Offset < m_shadowLo) m_shadowLo = Offset;
+			if (end > m_shadowHi) m_shadowHi = end;
+		}
+	}
 	if (m_cpuBuf.size() < m_desc.Size) {
-		const bool overlaps = m_everUploaded && (Offset < m_writtenHi) && (Offset + span > m_writtenLo);
 		const bool needPreserve = !IsDynamic() && m_dev && m_buf &&
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
 		                           (overlaps && (Flags & D3DLOCK_DISCARD) == 0));
@@ -106,6 +128,8 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 			m_keepCpuShadow = true;
 		} else {
 			m_cpuBuf.resize(m_desc.Size, 0);
+			m_shadowLo = Offset;
+			m_shadowHi = Offset + span;
 		}
 	}
 	m_lockOff   = Offset;
@@ -122,7 +146,11 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 	const DWORD lFlags = m_lockFlags;
 	m_lockSize         = 0;
 	if ((lFlags & D3DLOCK_READONLY) || !m_dev || !m_buf || lSz == 0) {
-		if (!IsDynamic() && !m_keepCpuShadow) std::vector<uint8_t>().swap(m_cpuBuf);
+		if (!IsDynamic() && !m_keepCpuShadow) {
+			if ((lFlags & D3DLOCK_READONLY) && m_everUploaded && m_dev && lSz)
+				m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
+			if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
+		}
 		return D3D_OK;
 	}
 	NotifyVertexWrite();
@@ -155,7 +183,7 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 		if (lOff < m_writtenLo) m_writtenLo = lOff;
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
 		if (!m_keepCpuShadow) {
-			if (!lOff && lSz == m_desc.Size) m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
+			m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
 			if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
 		}
 	}
