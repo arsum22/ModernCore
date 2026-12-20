@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#pragma comment(lib, "build/obj/moderncore_test.lib")
+#pragma comment(lib, "delayimp.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxguid.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "winhttp.lib")
+#include "gfx/d3d11_device9.h"
+#include "core/sentinel.h"
+#include <cstdio>
+
+namespace {
+int minimizes = 0;
+bool testVisible = true;
+BOOL WINAPI CountShow(HWND, int cmd)
+{
+	if (cmd == SW_MINIMIZE) ++minimizes;
+	return TRUE;
+}
+BOOL WINAPI TestVisible(HWND) { return testVisible; }
+BOOL WINAPI IgnoreClip(const RECT *) { return TRUE; }
+}
+
+#define ShowWindow CountShow
+#define IsWindowVisible TestVisible
+#define ClipCursor IgnoreClip
+#include "gfx/d3d9_bridge.cpp"
+#undef ClipCursor
+#undef IsWindowVisible
+#undef ShowWindow
+
+namespace {
+using Device = mc::gfx::ProxyD3D11Device9;
+struct Fixture {
+	friend void Configure(Fixture, Device &, bool, uint64_t);
+};
+template<auto Emulated, auto Frame>
+struct Access {
+	friend void Configure(Fixture, Device &dev, bool fs, uint64_t frame)
+	{
+		dev.*Emulated = fs;
+		(dev.*Frame).store(frame);
+	}
+};
+template struct Access<&Device::m_fullscreenEmulated, &Device::m_frameId>;
+}
+
+int main()
+{
+	using namespace mc::gfx;
+	// A message-only HWND and a recorded ShowWindow call keep the test off the desktop.
+	HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0,
+	                            HWND_MESSAGE, nullptr, nullptr, nullptr);
+	if (!hwnd) return 1;
+	auto *dev = new Device(nullptr, hwnd, {}, 0, D3DDEVTYPE_HAL, 0);
+	g_mainDevice.store(dev);
+	g_hookedHwnd = hwnd;
+	g_prevWndProc = DefWindowProcW;
+	g_wndProcUnicode = true;
+	auto &env = const_cast<mc::EnvInfo &>(mc::SentinelEnv());
+	int errors = 0;
+	auto run = [&](bool amazing, uint64_t frame, bool fullscreen, bool restore, bool shown, bool expected) {
+		env.hasAmazing = amazing;
+		Configure(Fixture{}, *dev, fullscreen, frame);
+		const auto seq = dev->OnWindowDeactivated();
+		if (restore) dev->OnWindowActivated();
+		testVisible = shown;
+		minimizes = 0;
+		hkGameWndProc(hwnd, kMsgDeferMinimize, seq, 0);
+		if (minimizes != int(expected) || dev->IsAppActive() != restore) {
+			printf("FAIL: Amazing=%d frame=%llu fs=%d restored=%d testVisible=%d minimized=%d\n",
+			       amazing, frame, fullscreen, restore, shown, minimizes);
+			++errors;
+		}
+	};
+	run(true, 1, true, false, true, false);
+	run(true, 2, true, false, true, true);
+	run(false, 1, true, false, true, true);
+	run(true, 2, true, true, true, false);
+	run(true, 2, true, false, false, false);
+	run(true, 2, false, false, true, false);
+	g_mainDevice.store(nullptr);
+	g_hookedHwnd = nullptr;
+	g_prevWndProc = nullptr;
+	dev->Release();
+	DestroyWindow(hwnd);
+	printf("Amazing startup focus: %d failures\n", errors);
+	return errors != 0;
+}

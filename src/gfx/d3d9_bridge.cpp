@@ -473,11 +473,15 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			}
 			const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+			// Amazing can lose focus during initialization (#170). Leave its first frame drawable
+			// while still releasing the desktop mode and honoring subsequent Alt+Tab transitions.
+			const bool startingAmazing = SentinelEnv().hasAmazing && device->IsFullscreenEmulated() &&
+			                             !device->IsExclusiveFullscreenActive() && device->CurrentFrameId() == 1u;
 			// Windows restores a window that is minimized while a mode change is still being applied.
 			const bool minimizeFirst = ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
 			if ((GetWindowLongA(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-			if (focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
+			if (!startingAmazing && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
 			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
 				ShowWindow(hwnd, SW_MINIMIZE);
 				device->EnsureTaskbarTab(hwnd, "DeferMin", true);
