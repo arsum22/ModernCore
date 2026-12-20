@@ -806,6 +806,33 @@ void D3D11Presenter::ResumeFromMainThreadSwapOp()
 	m_inMainSwapOp.store(false, std::memory_order_release); m_inSyncWait = false;
 }
 
+// The HRESULT mirrors in swapchain_failure.h are compared against DXGI here, in the one TU that has
+// both definitions, so a wrong constant cannot reach a shipped build.
+static_assert(IsSwapChainDeviceLoss(static_cast<int32_t>(DXGI_ERROR_DEVICE_REMOVED)), "DEVICE_REMOVED mirror");
+static_assert(IsSwapChainDeviceLoss(static_cast<int32_t>(DXGI_ERROR_DEVICE_RESET)), "DEVICE_RESET mirror");
+static_assert(IsSwapChainDeviceLoss(static_cast<int32_t>(DXGI_ERROR_DEVICE_HUNG)), "DEVICE_HUNG mirror");
+static_assert(IsTransientSwapFailure(static_cast<int32_t>(DXGI_ERROR_INVALID_CALL)), "INVALID_CALL mirror");
+static_assert(IsTransientSwapFailure(static_cast<int32_t>(DXGI_ERROR_WAS_STILL_DRAWING)), "WAS_STILL_DRAWING mirror");
+static_assert(IsTransientSwapFailure(static_cast<int32_t>(DXGI_ERROR_ACCESS_LOST)), "ACCESS_LOST mirror");
+static_assert(IsTransientSwapFailure(static_cast<int32_t>(DXGI_ERROR_NOT_CURRENTLY_AVAILABLE)), "NOT_CURRENTLY_AVAILABLE mirror");
+static_assert(IsTransientSwapFailure(static_cast<int32_t>(DXGI_ERROR_NONEXCLUSIVE)), "NONEXCLUSIVE mirror");
+static_assert(kHrStatusOccluded == static_cast<int32_t>(DXGI_STATUS_OCCLUDED), "OCCLUDED mirror");
+static_assert(kHrOk == S_OK, "S_OK mirror");
+
+void D3D11Presenter::NoteSwapResizeFailure(const char *source, HRESULT hr, UINT w, UINT h)
+{
+	// A removal or a driver reset during ResizeBuffers is the same event Present reports as a lost
+	// device: latch it once, fall back to the native path, and stop retrying on a dead chain.
+	const int32_t code = static_cast<int32_t>(hr);
+	if (ShouldLatchSwapChainLoss(code)) {
+		HandleDeviceLoss(source, hr, m_dev ? m_dev->GetDeviceRemovedReason() : hr);
+		return;
+	}
+	Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed);
+	if (IsTransientSwapFailure(code)) return;
+	LogWarn("D3D11Presenter: %s(%ux%u) failed (hr=0x%08X) -> retrying on the next resize", source, w, h, static_cast<unsigned>(hr));
+}
+
 void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 {
 	if (!m_swapChain || m_inMainSwapOp.load(std::memory_order_acquire)) return;
@@ -820,7 +847,7 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 		const HRESULT hr = m_swapChain->ResizeBuffers(SwapBufferCount(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
 		DebugSessionRecordResetEvent(w, h, !m_isExclusiveFs.load(std::memory_order_relaxed), m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeMain");
 		if (SUCCEEDED(hr)) { m_swapW = w; m_swapH = h; m_noTearFrames.store(4, std::memory_order_release); RecordLifecycle(LifecycleEvent::Resize, w, h); }
-		else { Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed); LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X) -> recovering backbuffer", w, h, static_cast<unsigned>(hr)); }
+		else NoteSwapResizeFailure("ResizeBuffers", hr, w, h);
 		ResumeFromMainThreadSwapOp();
 		return;
 	}
@@ -833,7 +860,7 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 		const HRESULT hr = s->m_swapChain->ResizeBuffers(s->SwapBufferCount(), c->w, c->h, DXGI_FORMAT_B8G8R8A8_UNORM, s->m_swapChainFlags);
 		DebugSessionRecordResetEvent(c->w, c->h, !s->m_isExclusiveFs.load(std::memory_order_relaxed), s->m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeSync");
 		if (SUCCEEDED(hr)) { s->m_swapW = c->w; s->m_swapH = c->h; s->m_noTearFrames.store(4, std::memory_order_release); RecordLifecycle(LifecycleEvent::Resize, c->w, c->h); }
-		else { Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed); LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X) -> recovering backbuffer", c->w, c->h, static_cast<unsigned>(hr)); }
+		else s->NoteSwapResizeFailure("ResizeBuffers", hr, c->w, c->h);
 		s->AcquireBackbuffer();
 	}, &rc);
 }

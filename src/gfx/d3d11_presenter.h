@@ -155,6 +155,8 @@ private:
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
+	// Resize path: a removed/reset device latches the loss, transient failures are retried silently.
+	void NoteSwapResizeFailure(const char *source, HRESULT hr, UINT w, UINT h);
 	void SyncGammaLutOnRenderThread();
 	HRESULT PresentSwapChain(UINT flags, bool fromReplay, bool recordPace, float &outPresMs, int64_t &outEndQpc);
 	bool ShouldBypassGpuPaceQuery(uint32_t cap, float fps) const;
