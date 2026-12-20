@@ -43,6 +43,16 @@ constexpr uintptr_t kModelInfoPtrLoadImm       = 0x005343FDu; // imm32 pointer t
 constexpr uintptr_t kModelInfoCountCmpOp       = 0x004C5956u; // 81 F9 <imm32>
 constexpr uintptr_t kModelInfoCountImm         = 0x004C5958u;
 
+// CStreaming::Update calls the incremental loader before checking collision streaming.
+constexpr uintptr_t kStreamingUpdate           = 0x0040E670u;
+constexpr uintptr_t kLoadRequestedCall         = 0x0040E7FBu;
+constexpr uintptr_t kLoadRequestedModels       = 0x0040E3A0u;
+constexpr uintptr_t kRequestedModelsBody       = 0x015670A0u;
+constexpr uintptr_t kNumModelsRequested        = 0x008E4CB8u;
+constexpr uintptr_t kStreamingDisabled         = 0x009654B0u;
+constexpr uintptr_t kStreamingScene            = 0x009654BDu;
+constexpr uintptr_t kStreamingLoadAll          = 0x00965538u;
+
 // Renderer & visibility
 constexpr uintptr_t kVisibleSuperLodsCount     = 0x00B76838u;
 constexpr uintptr_t kInVisibleEntitiesCount    = 0x00B7683Cu;

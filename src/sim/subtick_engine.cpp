@@ -10,6 +10,7 @@
 #include "../core/gta_addrs.h"
 #include "../core/log.h"
 #include "../core/patch.h"
+#include "../core/sentinel.h"
 #include "../core/rw_types.h"
 #include "../core/samp_detect.h"
 #include "../input/camera_1000hz.h"
@@ -224,6 +225,28 @@ uintptr_t ReadRel32Target(uintptr_t site, uint8_t expectedOp)
 	}
 }
 
+struct VehicleStreamingStep {
+	VoidFn advance = nullptr;
+	const int32_t *pending = nullptr;
+	const uint8_t *disabled = nullptr, *scene = nullptr, *draining = nullptr;
+	bool driving = false;
+};
+VehicleStreamingStep g_streamStep; // [SimThread]
+
+template <typename Match>
+bool MatchesStreamingStep(const EnvInfo &env, uintptr_t original, Match match)
+{
+	// The alternate 1.0 US image and client-replaced update paths keep their own schedule.
+	if (!env.isGta10US || !env.hasArizona || env.hasAmazing || original != gta::kStreamingUpdate) return false;
+	constexpr uint8_t count[] = {0xA1, 0xB8, 0x4C, 0x8E, 0x00, 0xA3, 0xBC, 0x29, 0xB7, 0x00};
+	constexpr uint8_t call[] = {0xE8, 0xA0, 0xFB, 0xFF, 0xFF, 0x8D, 0x44, 0x24, 0x04};
+	constexpr uint8_t entry[] = {0xE9, 0xFB, 0x8C, 0x15, 0x01};
+	constexpr uint8_t body[] = {0xA0, 0x58, 0x4A, 0x8E, 0x00, 0x84, 0xC0, 0x74, 0x09};
+	return match(original, count) && match(gta::kLoadRequestedCall, call) &&
+	       match(gta::kLoadRequestedModels, entry) && match(gta::kRequestedModelsBody, body);
+}
+
+void __cdecl GuardStreamingUpdate();
 template <size_t Idx> void __cdecl GuardVoid();
 uint8_t __cdecl GuardPlantMgrUpdate(const void *pos);
 uint8_t __cdecl GuardStencilShadowsProc(const void *pos);
@@ -256,7 +279,7 @@ Rel32Guard g_guards[] = {
 	{ kCallSprite2dInitFrame,  0xE8, reinterpret_cast<void *>(&GuardVoid<10>),              0, false },
 	{ kCallFontInitFrame,      0xE8, reinterpret_cast<void *>(&GuardVoid<11>),              0, false },
 	// Heavyweight non-local-player CGame::Process subsystems skipped on g_inSimOnlyTick:
-	{ kCallStreamingUpdate,    0xE8, reinterpret_cast<void *>(&GuardVoid<12>),              0, false },
+	{ kCallStreamingUpdate,    0xE8, reinterpret_cast<void *>(&GuardStreamingUpdate),       0, false },
 	{ kCallAudioZonesUpdate,   0xE8, reinterpret_cast<void *>(&GuardAudioZones),            0, false },
 	{ kCallPathsStreamUpdate,  0xE8, reinterpret_cast<void *>(&GuardPathsStream),           0, false },
 	{ kCallPopUpdateA,         0xE8, reinterpret_cast<void *>(&GuardBoolArg<15>),           0, false },
@@ -276,6 +299,40 @@ Rel32Guard g_guards[] = {
 	{ kCallInteriorManUpdate,  0xE8, reinterpret_cast<void *>(&GuardInteriorMan),           0, false },
 	{ kCallUpdatePads,         0xE8, reinterpret_cast<void *>(&HookedUpdatePads),           0, false },
 };
+
+void BindVehicleStreamingStep()
+{
+	g_streamStep = {};
+	if (!g_guards[12].installed || !MatchesStreamingStep(SentinelEnv(), g_guards[12].origTarget,
+	    [](uintptr_t at, const auto &signature) {
+		    uint8_t bytes[sizeof(signature)]{};
+		    return IsExecutableCodeAddr(at) && SafeReadBytes(reinterpret_cast<const void *>(at), bytes, sizeof(bytes)) &&
+		           memcmp(bytes, signature, sizeof(bytes)) == 0;
+	    })) return;
+	g_streamStep = {reinterpret_cast<VoidFn>(gta::kLoadRequestedModels),
+	                reinterpret_cast<const int32_t *>(gta::kNumModelsRequested),
+	                reinterpret_cast<const uint8_t *>(gta::kStreamingDisabled),
+	                reinterpret_cast<const uint8_t *>(gta::kStreamingScene),
+	                reinterpret_cast<const uint8_t *>(gta::kStreamingLoadAll)};
+}
+
+void __cdecl GuardStreamingUpdate()
+{
+	if (!g_inSimOnlyTick) {
+		if (auto fn = reinterpret_cast<VoidFn>(g_guards[12].origTarget)) fn();
+		return;
+	}
+	// At 20/100 Hz four opportunities to start queued reads precede the next full world scan.
+	const auto &s = g_streamStep;
+	if (!s.driving || !s.advance || *s.disabled || *s.scene || *s.draining || *s.pending <= 0) return;
+	const int64_t start = StartDebugTimer();
+	s.advance();
+	if (start) {
+		auto &stats = g_tickTimers.sectors;
+		++stats.steps;
+		stats.stepUs += static_cast<uint32_t>((QpcNow() - start) * 1000000LL / g_qpcFreq);
+	}
+}
 
 template <size_t Idx> void __cdecl GuardVoid() { if (g_inSimOnlyTick) return; if (auto f = reinterpret_cast<VoidFn>(g_guards[Idx].origTarget)) f(); }
 uint8_t *GetLocalOrContactVeh(uint8_t *p);
@@ -765,7 +822,8 @@ void __cdecl HookedIdle(void *param)
 	const bool wantDown = g_cfg.decoupledTick && (param != nullptr) && (simHz > 0u) && (capFps > 0u) && (simHz > capFps);
 	// Cap in-vehicle, vehicle-bed/roof contact & swimming physics subticks to <= 100 Hz: GTA:SA CAutomobile::ProcessSuspension +
 	// CPed::ProcessEntityCollision + FramerateVigilante buzz/stumble above 100 Hz (full PedTick resumes on foot!).
-	const uint32_t effPedHz = (GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr || IsLocalPedSwimmingOnFoot()) ? (std::min)(pedTickHz, 100u) : pedTickHz;
+	const bool vehicle = GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr;
+	const uint32_t effPedHz = (vehicle || IsLocalPedSwimmingOnFoot()) ? (std::min)(pedTickHz, 100u) : pedTickHz;
 	const float measHz = DecoupledLoop::Instance().MeasuredSimHz();
 	if (effPedHz > 0u) {
 		const float refHz = static_cast<float>((std::min)(effPedHz, effBaseHz));
@@ -847,7 +905,9 @@ void __cdecl HookedIdle(void *param)
 
 	const int64_t simStart = QpcNow();
 	g_lastTickQpc = simStart;
+	g_streamStep.driving = vehicle && modePedTick && forcedLowTick;
 	RunSimOnlyIdle(); SubtickScrollObserveSlot(true);
+	g_streamStep.driving = false;
 	RunPlayerPostSimStep();
 	auto &cam = mc::input::Camera1000Hz::Instance();
 	cam.PublishSubtickCamera(gridInterval);
@@ -977,6 +1037,9 @@ bool InstallSubtickEngine()
 			VirtualProtect(reinterpret_cast<void *>(kDuckProcessPedVtblSlot), 4, oldProt, &oldProt); g_duckVtblInstalled = true;
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {}
+	BindVehicleStreamingStep();
+	if (SentinelEnv().hasArizona)
+		LogInfo("SubtickEngine: Arizona vehicle streaming step=%d", g_streamStep.advance != nullptr);
 	InstallGpEventGuard(); const bool okIdle = InstallIdleHook(); g_installed = okIdle;
 	LogInfo("SubtickEngine: installed (idle=%d guards=%d/%u duck=%d gp=%d hiRes=%d)",
 	        okIdle ? 1 : 0, nGuards, static_cast<unsigned>(sizeof(g_guards) / sizeof(g_guards[0])),
