@@ -1207,22 +1207,25 @@ bool InstallSubtickEngine()
 	if (GetModuleHandleA("ModernTick.asi") != nullptr) { LogInfo("SubtickEngine: external ModernTick.asi detected -> deferring subtick hooks"); return false; }
 	LARGE_INTEGER f{}; QueryPerformanceFrequency(&f);
 	g_qpcFreq = (f.QuadPart > 0) ? f.QuadPart : 10000000LL;
-	if (timeBeginPeriod(1) == TIMERR_NOERROR) g_timerBoosted = true;
+	if (!g_timerBoosted && timeBeginPeriod(1) == TIMERR_NOERROR) g_timerBoosted = true;
 	if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {
 		g_ntSetTimerRes = reinterpret_cast<NtSetTimerResFn>(GetProcAddress(ntdll, "NtSetTimerResolution"));
 		ULONG cur = 0;
-		if (g_ntSetTimerRes && g_ntSetTimerRes(5000, TRUE, &cur) == 0) { g_ntTimerBoosted = true; if (cur > 0) g_actualTimerRes100ns = cur; }
+		if (!g_ntTimerBoosted && g_ntSetTimerRes && g_ntSetTimerRes(5000, TRUE, &cur) == 0) { g_ntTimerBoosted = true; if (cur > 0) g_actualTimerRes100ns = cur; }
 	}
 	if (HMODULE k32 = GetModuleHandleA("kernel32.dll")) {
-		if (auto fn = reinterpret_cast<CreateWaitTimerExFn>(GetProcAddress(k32, "CreateWaitableTimerExW"))) {
+		if (auto fn = reinterpret_cast<CreateWaitTimerExFn>(GetProcAddress(k32, "CreateWaitableTimerExW")); !g_waitTimer && fn) {
 			g_waitTimer = fn(nullptr, nullptr, kHiResTimerFlag, TIMER_ALL_ACCESS); g_highResTimer = (g_waitTimer != nullptr);
 		}
 	}
 	if (!g_waitTimer) g_waitTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
 	int nGuards = 0;
 	for (auto &g : g_guards) {
+		// Idle can fail after these sites are live. A retry must not chain through our own hook or a later wrapper.
+		if (g.installed) { ++nGuards; continue; }
 		const uintptr_t orig = ReadRel32Target(g.site, g.opcode); DWORD oldProt = 0;
-		if (!orig || !VirtualProtect(reinterpret_cast<void *>(g.site), 5, PAGE_EXECUTE_READWRITE, &oldProt)) continue;
+		if (!orig || orig == reinterpret_cast<uintptr_t>(g.hookFn) ||
+		    !VirtualProtect(reinterpret_cast<void *>(g.site), 5, PAGE_EXECUTE_READWRITE, &oldProt)) continue;
 		g.origTarget = orig;
 		const int32_t rel = static_cast<int32_t>(reinterpret_cast<intptr_t>(g.hookFn) - static_cast<intptr_t>(g.site + 5u));
 		memcpy(reinterpret_cast<void *>(g.site + 1u), &rel, 4); FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(g.site), 5);
@@ -1230,7 +1233,7 @@ bool InstallSubtickEngine()
 	}
 	__try {
 		const uintptr_t curDuck = *reinterpret_cast<const uintptr_t *>(kDuckProcessPedVtblSlot); DWORD oldProt = 0;
-		if (curDuck != 0 && curDuck != reinterpret_cast<uintptr_t>(&HookedDuckProcessPed) &&
+		if (!g_duckVtblInstalled && curDuck != 0 && curDuck != reinterpret_cast<uintptr_t>(&HookedDuckProcessPed) &&
 		    VirtualProtect(reinterpret_cast<void *>(kDuckProcessPedVtblSlot), 4, PAGE_READWRITE, &oldProt)) {
 			g_duckOrigTarget = curDuck; *reinterpret_cast<uintptr_t *>(kDuckProcessPedVtblSlot) = reinterpret_cast<uintptr_t>(&HookedDuckProcessPed);
 			VirtualProtect(reinterpret_cast<void *>(kDuckProcessPedVtblSlot), 4, oldProt, &oldProt); g_duckVtblInstalled = true;
