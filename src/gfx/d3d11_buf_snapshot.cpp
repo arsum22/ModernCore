@@ -150,6 +150,7 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
                                        uint64_t &qUpBuf, uint32_t &cUpBuf)
 {
 	if (!c.buf) return;
+	DynBufReplayInfo *record = nullptr;
 	if (keepReplay) {
 		for (auto &e : m_dynBufStats) {
 			if (e.buf == c.buf) {
@@ -200,8 +201,9 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 		}
 	} else {
 		bool canSkip = !c.isDynamic;
-		for (const auto &e : m_dynBufStats) {
+		for (auto &e : m_dynBufStats) {
 			if (e.buf == c.buf) {
+				record = &e;
 				const bool allCovered = !e.hasUnpromotedReplayDraw && (!e.everPromoted || m_upCacheValid);
 				canSkip = allCovered || (c.isDynamic
 					? (e.discardCount <= 1u && !e.unsafe && !e.simUploadSkipped)
@@ -212,8 +214,46 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 		if (canSkip) return;
 	}
 
-	if (m_recordingReplayCl) { AbortReplayCl("upBuf"); return; }
 	const uint8_t *src = buf.ArenaPtr(c.arenaOff);
+	D3D11_BUFFER_DESC bd{};
+	if (m_recordingReplayCl) {
+		// Preserve each version at its original position relative to draws. An upload
+		// at the start of replay would give earlier draws the final buffer contents.
+		if (!m_driverCmdLists || !m_ctx || m_ctx != m_defCtx || !record || !src || !c.size ||
+		    c.size > buf.ArenaBytes() - c.arenaOff) {
+			AbortReplayCl("upBufSource");
+			return;
+		}
+		c.buf->GetDesc(&bd);
+		if (c.dstOff > bd.ByteWidth || c.size > bd.ByteWidth - c.dstOff ||
+		    !(bd.BindFlags & (D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER)) ||
+		    bd.Usage != (c.isDynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT)) {
+			AbortReplayCl("upBufRange");
+			return;
+		}
+		if (c.isDynamic) {
+			if (!c.discard && !record->clDiscardRecorded) {
+				AbortReplayCl("upBufNoDiscard");
+				return;
+			}
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			const auto type = c.discard ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
+			if (FAILED(m_ctx->Map(c.buf, 0, type, 0, &mapped))) {
+				AbortReplayCl("upBufMap");
+				return;
+			}
+			uintptr_t fault = 0;
+			const bool ok = mapped.pData && TryMemcpySeh(static_cast<uint8_t *>(mapped.pData) + c.dstOff, src, c.size, fault);
+			m_ctx->Unmap(c.buf, 0);
+			if (!ok) {
+				g_nvMapFaultTripped.store(true, std::memory_order_relaxed);
+				AbortReplayCl("upBufWrite");
+				return;
+			}
+			record->clDiscardRecorded = true;
+			return;
+		}
+	}
 	if (!src || c.size == 0u) return;
 	LARGE_INTEGER q0{};
 	if (profExec) QueryPerformanceCounter(&q0);
@@ -223,8 +263,7 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 			++m_curRepMapCnt;
 		if (NvMapFaultTripped() && m_driverCmdLists) { m_driverCmdLists = false; InvalidateReplayCl(); }
 	} else {
-		D3D11_BUFFER_DESC bd{};
-		c.buf->GetDesc(&bd);
+		if (!m_recordingReplayCl) c.buf->GetDesc(&bd);
 		if (c.dstOff == 0u && c.size == bd.ByteWidth) {
 			m_ctx->UpdateSubresource(c.buf, 0, nullptr, src, 0, 0);
 		} else {

@@ -37,6 +37,7 @@ struct DynBufReplayInfo {
 	bool                        simUploadSkipped        = false;
 	bool                        everPromoted            = false;
 	bool                        hasUnpromotedReplayDraw = false;
+	bool                        clDiscardRecorded       = false;
 	std::vector<uint8_t>        shadowCpu;
 	std::vector<BufValidSpan>   validSpans;
 	std::vector<BufCachedSlice> cachedSlices;

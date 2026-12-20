@@ -873,6 +873,8 @@ void D3D11Executor::BeginReplayClRecordCtx(const FrameCmdBuffer &buf, const Main
 		m_retained.SetContext(m_defCtx);
 		m_retained.BeginReplayClRecord();
 	}
+	// A NO_OVERWRITE map may only follow a DISCARD of that resource in this recording.
+	for (auto &info : m_dynBufStats) info.clDiscardRecorded = false;
 	m_recordingReplayCl = true; m_clAbort = false; m_clAbortReason = nullptr;
 	m_clVsFrameSlotCount = 0u; m_clPassMotionSlotCount = 0u;
 	m_clHasTrans = false; m_clHasRadar = false; m_clCulledAnyPass = false;
