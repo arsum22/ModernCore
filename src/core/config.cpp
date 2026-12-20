@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "config.h"
+#include "config_defaults.h"
 #include "samp_detect.h"
 
 #include <atomic>
@@ -610,14 +611,10 @@ void SaveConfig()
 
 void ResetConfigDefaults()
 {
-	const bool prevLog = g_cfg.logEnabled, prevTelemetry = g_cfg.telemetry;
-	char currentChatCommand[sizeof(g_cfg.chatCommandName)]{};
-	strcpy_s(currentChatCommand, g_cfg.chatCommandName);
-	g_cfg = Config{};
-	strcpy_s(g_cfg.chatCommandName, currentChatCommand);
-	g_cfg.simHz = DetectDefaultSimHz();
-	g_cfg.logEnabled = prevLog;
-	g_cfg.telemetry = g_cfg.autoHitchReport = prevTelemetry;
+	Config defaults{};
+	defaults.simHz = DetectDefaultSimHz();
+	defaults.autoHitchReport = g_cfg.telemetry;
+	ApplyConfigDefaults(g_cfg, defaults);
 	g_maxFpsAtomic.store(g_cfg.maxFps, std::memory_order_relaxed);
 	SaveConfig();
 }
