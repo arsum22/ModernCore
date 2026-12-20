@@ -7,12 +7,18 @@ namespace mc::gfx {
 class WorldTextDevice {
 public:
 	bool IsRenderingToMainTarget() const { return true; }
-	uint64_t CurrentFrameId() const { return 1u; }
+	uint64_t frame = 1;
+	uint32_t hpSubmitted = 0;
+	uint64_t CurrentFrameId() const { return frame; }
 	bool GetLast3DEyePos(float *) const { return true; }
 	WorldTextAnchor *GetSubmittedWorldTextSlice(uint32_t, uint32_t &) { return nullptr; }
 	uint32_t SubmitWorldTextBatch(const WorldTextAnchor *anchors, uint32_t count,
 	                             const char *labelText = nullptr, uint32_t labelTextBytes = 0u)
 	{
+		if (count && (anchors[0].flags & kWorldTextFlagHealthBar)) {
+			hpSubmitted += count;
+			return UINT32_MAX;
+		}
 		if (count == 1u) {
 			if (labelText)
 				copied = labelTextBytes == sizeof(text) && memcmp(labelText, text, sizeof(text)) == 0;
@@ -82,12 +88,30 @@ bool CheckOptionalHooks(mc::gfx::WorldTextDevice &dev)
 		hkTagBegin(nullptr, nullptr);
 		hkHealthBarDraw(nullptr, nullptr, pos, 73.0f, 15.0f, 5.0f);
 		if (nativeTagBegins != unsigned(!g_hasNameTags) || g_inTagPass != g_hasNameTags ||
-		    nativeHealthDraws != unsigned(!g_hasHealthBars) || g_hpCount != unsigned(g_hasHealthBars) ||
-		    (g_hpCount && g_hpStaged[0].health != 73.0f)) {
+		    nativeHealthDraws != unsigned(!g_hasHealthBars) || g_hpStage.count != unsigned(g_hasHealthBars) ||
+		    (g_hpStage.count && g_hpStaged[0].health != 73.0f)) {
 			std::printf("World text hooks mask=%u native begin=%u native HP=%u staged HP=%u\n",
-			            mask, nativeTagBegins, nativeHealthDraws, g_hpCount);
+			            mask, nativeTagBegins, nativeHealthDraws, g_hpStage.count);
 			ok = false;
 		}
+	}
+	// The final mask left one bar staged. Skip End and advance to a client that never ends the pass.
+	for (unsigned i = 0; i < 2; ++i) {
+		++dev.frame;
+		hkHealthBarDraw(nullptr, nullptr, pos, 73.0f, 15.0f, 5.0f);
+	}
+	hkHealthBarEnd(nullptr, nullptr);
+	if (nativeHealthDraws != 2 || dev.hpSubmitted || g_hpStage.count) {
+		puts("Missed End lost bars or leaked a stale submission");
+		ok = false;
+	}
+	++dev.frame;
+	for (uint32_t i = 0; i <= kMaxAnchors; ++i)
+		hkHealthBarDraw(nullptr, nullptr, pos, 73.0f, 15.0f, 5.0f);
+	hkHealthBarEnd(nullptr, nullptr);
+	if (nativeHealthDraws != 3 || dev.hpSubmitted != kMaxAnchors) {
+		puts("A live full batch was overwritten or lost");
+		ok = false;
 	}
 	ShutdownWorldTextL5();
 	return ok;
