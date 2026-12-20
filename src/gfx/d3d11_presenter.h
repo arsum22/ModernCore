@@ -28,6 +28,8 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 // Dedicated [RenderThread] owning ID3D11DeviceContext, IDXGISwapChain1, and D3D11Executor.
 class D3D11Presenter {
 public:
+	// The game's Reset is the only place that may revive a non-final loss; a real removal stays final.
+	bool TryRecoverFromSoftLoss();
 	static constexpr int kNumSlots = 4; // Quad-buffered: 1 pinned replay, 1 queued Sim, 1 Sim write, 1 offscreen flush
 	static constexpr UINT kSwapBufferCount = 8u; // Aligned with dynamic MaxFrameLatency(8): eliminates WAS_STILL_DRAWING
 	static constexpr int kGpuQuerySlots = 3;
@@ -156,8 +158,6 @@ private:
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
-	// The game's Reset is the only place that may revive a non-final loss; a real removal stays final.
-	bool TryRecoverFromSoftLoss();
 	// Resize path: a removed/reset device latches the loss, transient failures are retried silently.
 	void NoteSwapResizeFailure(const char *source, HRESULT hr, UINT w, UINT h);
 	void SyncGammaLutOnRenderThread();
