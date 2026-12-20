@@ -208,6 +208,8 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 	}
 	case CmdOp::RetainedTrimPools: {
 		if (!isReplay) {
+			// Upload scratch is not referenced by replay. Drop its high-water dimensions under VA pressure.
+			ReleaseTexUploadStaging();
 			if (m_preserveReplayActive) {
 				if (m_retainedReady) m_retained.DeferTrimPools();
 			} else {
