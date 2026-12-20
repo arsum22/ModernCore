@@ -6,6 +6,7 @@
 #include "presenter_pace_policy.h"
 #include "present_fps_accounting.h"
 #include "frame_percentiles.h"
+#include "device_loss_policy.h"
 #include "texture_device_loss.h"
 #include "slot_events.h"
 #include "readback_staging.h"
@@ -155,6 +156,8 @@ private:
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
+	// The game's Reset is the only place that may revive a non-final loss; a real removal stays final.
+	bool TryRecoverFromSoftLoss();
 	// Resize path: a removed/reset device latches the loss, transient failures are retried silently.
 	void NoteSwapResizeFailure(const char *source, HRESULT hr, UINT w, UINT h);
 	void SyncGammaLutOnRenderThread();
@@ -337,6 +340,8 @@ private:
 	std::atomic<bool>         m_needSwapRecreate{false};
 	std::atomic<bool>         m_trimRequested{false};
 	uint32_t                  m_swapRecreateFailCnt = 0u;
+	DeviceLossRecovery        m_deviceLossRecovery; // [Render/Main: atomics inside]
+	std::atomic<bool>         m_deviceLossPermanent{false}; // [Atomic: Render->Main]
 	uint64_t                  m_swapRecreateLastFailMs = 0ull;
 	bool            RecreateSwapChainMain();
 	uint64_t                  m_fseRetryAfterMs  = 0ull;

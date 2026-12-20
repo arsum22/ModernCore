@@ -22,6 +22,10 @@ class TextureDeviceLoss {
 public:
 	HRESULT Reason() const { return m_reason.load(std::memory_order_acquire); }
 
+	// A soft loss (MUX/display transition, resize failure) must not poison every later texture
+	// creation: the device object outlives it, so the reason is dropped once recovery is attempted.
+	void Clear() { m_reason.store(S_OK, std::memory_order_release); }
+
 	template<typename Device>
 	bool Observe(Device *dev, HRESULT hr)
 	{

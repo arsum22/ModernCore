@@ -881,7 +881,7 @@ bool D3D11Presenter::RecreateSwapChainMain()
 	const UINT rw = (std::max)(m_swapW, 64u), rh = (std::max)(m_swapH, 64u);
 	const bool ok = CreateSwapChainAndBackbuffer(rw, rh);
 	ResumeFromMainThreadSwapOp();
-	if (ok) { m_swapRecreateFailCnt = 0u; LogInfo("D3D11Presenter: swapchain recreated after display/MUX switch (%ux%u)", rw, rh); }
+	if (ok) { m_swapRecreateFailCnt = 0u; m_deviceLossRecovery.Reset(); LogInfo("D3D11Presenter: swapchain recreated after display/MUX switch (%ux%u)", rw, rh); }
 	else {
 		const uint64_t nowMs = GetTickCount64();
 		if (nowMs - m_swapRecreateLastFailMs > 10000ull) m_swapRecreateFailCnt = 0u;

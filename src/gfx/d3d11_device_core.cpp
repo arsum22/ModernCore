@@ -581,7 +581,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Reset(D3DPRESENT_PARAMETERS *pPP)
 HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 {
 	m_resetDispatch.Begin();
-	if (m_presenter.IsDeviceRemoved()) { if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u)); return D3DERR_DEVICELOST; }
+	// A non-final loss is retried here (the game only Resets when it believes the device is usable);
+	// a real removal keeps returning DEVICELOST so the game stays on its native path.
+	if (m_presenter.IsDeviceRemoved() && !m_presenter.TryRecoverFromSoftLoss()) {
+		if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u));
+		return D3DERR_DEVICELOST;
+	}
 	if (m_retainedResetFn) m_retainedResetFn();
 	return m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
 }

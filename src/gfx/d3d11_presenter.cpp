@@ -587,7 +587,28 @@ void D3D11Presenter::HandleDeviceLoss(const char *source, HRESULT hr, HRESULT re
 		LogError("D3D11Presenter: %s device lost (hr=0x%08X, reason=0x%08X)", source, static_cast<unsigned>(hr), static_cast<unsigned>(reason));
 	else
 		LogError("D3D11Presenter: %s device lost (reason=0x%08X)", source, static_cast<unsigned>(reason));
+	// A failure reason that D3D does not consider final (MUX/display transition, a race with the
+	// driver) must stay recoverable, or one such event disables the D3D11 path until a restart.
+	const bool permanent = IsPermanentDeviceLoss(static_cast<int32_t>(reason));
+	m_deviceLossPermanent.store(permanent, std::memory_order_release);
+	m_deviceLossRecovery.NoteLoss(permanent);
 	SentinelOnTdr();
+}
+
+bool D3D11Presenter::TryRecoverFromSoftLoss()
+{
+	if (!m_deviceRemoved.load(std::memory_order_acquire) && !FAILED(m_textureLoss.Reason())) return true;
+	if (m_deviceLossPermanent.load(std::memory_order_acquire) || !m_deviceLossRecovery.ShouldAttempt()) return false;
+	m_deviceLossRecovery.NoteAttempt();
+	m_textureLoss.Clear();
+	m_deviceRemoved.store(false, std::memory_order_release);
+	m_swapRecreateFailCnt = 0u;
+	m_needSwapRecreate.store(true, std::memory_order_release);
+	m_fseSyncDue.store(true, std::memory_order_release);
+	LogInfo("D3D11Presenter: non-final device loss -> recovering on Reset (attempt %u/%u)",
+	        static_cast<unsigned>(m_deviceLossRecovery.attempts.load(std::memory_order_relaxed)),
+	        static_cast<unsigned>(DeviceLossRecovery::kMaxAttempts));
+	return true;
 }
 
 void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs)
