@@ -243,7 +243,14 @@ bool MatchesStreamingStep(const EnvInfo &env, uintptr_t original, Match match)
 	constexpr uint8_t call[] = {0xE8, 0xA0, 0xFB, 0xFF, 0xFF, 0x8D, 0x44, 0x24, 0x04};
 	constexpr uint8_t entry[] = {0xE9, 0xFB, 0x8C, 0x15, 0x01};
 	constexpr uint8_t body[] = {0xA0, 0x58, 0x4A, 0x8E, 0x00, 0x84, 0xC0, 0x74, 0x09};
-	return match(original, count) && match(gta::kLoadRequestedCall, call) &&
+	// FLA relocates the first five bytes. Verify the same counter independently in LoadAllRequestedModels.
+	constexpr uint8_t jump[] = {0xE9};
+	constexpr uint8_t resume[] = {0xA3, 0xBC, 0x29, 0xB7, 0x00, 0xA0, 0x49, 0xCB, 0xB7, 0x00};
+	constexpr uint8_t queue[] = {0xA1, 0xB8, 0x4C, 0x8E, 0x00, 0x03, 0xC0, 0x83, 0xF8, 0x0A};
+	const bool counter = match(original, count) ||
+	                     (env.hasFLA && match(original, jump) && match(original + 5, resume) &&
+	                      match(gta::kLoadAllCountRead, queue));
+	return counter && match(gta::kLoadRequestedCall, call) &&
 	       match(gta::kLoadRequestedModels, entry) && match(gta::kRequestedModelsBody, body);
 }
 
@@ -301,12 +308,42 @@ Rel32Guard g_guards[] = {
 	{ kCallUpdatePads,         0xE8, reinterpret_cast<void *>(&HookedUpdatePads),           0, false },
 };
 
+// The Arizona building pipeline calls the saved ConstructRenderList through a module-local slot.
+template <typename Read>
+bool MatchesRenderListCall(const uint8_t (&site)[10], uintptr_t client, uintptr_t end, Read read)
+{
+	constexpr uint8_t preRender[] = {0xE8, 0x0D, 0x4F, 0x01, 0x00};
+	if (site[0] != 0xE8 || memcmp(site + 5, preRender, sizeof(preRender))) return false;
+	const auto word = [](const uint8_t *at) {
+		uint32_t value;
+		memcpy(&value, at, sizeof(value));
+		return value;
+	};
+	const auto target = gta::kIdleConstructRenderCall + 5u + word(site + 1);
+	if (target == gta::kConstructRenderList) return true;
+	uint8_t code[32]{};
+	if (!client || end <= client || target < client || target >= end || end - target < sizeof(code) ||
+	    !read(reinterpret_cast<const void *>(target), code, sizeof(code))) return false;
+	constexpr uint8_t load[] = {0x00, 0x56, 0x8B, 0x35};
+	constexpr uint8_t test[] = {0x84, 0xC0, 0x74, 0x05, 0xE8};
+	constexpr uint8_t dispatch[] = {0xFF, 0xD6, 0x5E, 0xC3};
+	if (code[0] != 0xA0 || code[5] != 0xC6 || code[6] != 0x05 || word(code + 1) != word(code + 7) ||
+	    memcmp(code + 11, load, sizeof(load)) || memcmp(code + 19, test, sizeof(test)) ||
+	    memcmp(code + 28, dispatch, sizeof(dispatch))) return false;
+	const auto flag = word(code + 1), slot = word(code + 15), prepare = target + 28u + word(code + 24);
+	uintptr_t original = 0;
+	return flag >= client && flag < end && prepare >= client && prepare < end &&
+	       slot >= client && slot < end && end - slot >= sizeof(original) &&
+	       read(reinterpret_cast<const void *>(slot), &original, sizeof(original)) &&
+	       original == gta::kConstructRenderList;
+}
+
 // Arizona R3 invokes the same 038B descriptor from both the generic and object-specific paths.
 template <typename Read>
-bool MatchesSectorHandoff(uintptr_t base, uintptr_t end, Read read)
+bool MatchesSectorHandoff(uintptr_t base, uintptr_t end, Read read, uintptr_t client = 0, uintptr_t clientEnd = 0)
 {
 	if (!base || end <= base || end - base < 0xEC52Au) return false;
-	constexpr uint8_t world[] = {0xE8, 0xE2, 0x6C, 0x01, 0x00, 0xE8, 0x0D, 0x4F, 0x01, 0x00};
+	uint8_t world[10]{};
 	constexpr uint8_t drain[] = {0xE8, 0xF0, 0xDB, 0x0D, 0x00, 0x6A, 0x00, 0xE8, 0x29, 0xAC, 0xF8, 0xFF};
 	const auto matches = [&](uintptr_t at, const auto &signature) {
 		uint8_t bytes[sizeof(signature)]{};
@@ -315,7 +352,8 @@ bool MatchesSectorHandoff(uintptr_t base, uintptr_t end, Read read)
 	};
 	const auto descriptor = base + 0xEC528u;
 	constexpr uint8_t opcode[] = {0x8B, 0x03};
-	if (!matches(gta::kIdleConstructRenderCall, world) || !matches(gta::kScriptLoadAllModels, drain) ||
+	if (!read(reinterpret_cast<const void *>(gta::kIdleConstructRenderCall), world, sizeof(world)) ||
+	    !MatchesRenderListCall(world, client, clientEnd, read) || !matches(gta::kScriptLoadAllModels, drain) ||
 	    !matches(descriptor, opcode)) return false;
 	for (uintptr_t offset : {0xA0250u, 0xA0B00u}) {
 		uint8_t code[10]{};
@@ -344,20 +382,32 @@ void RunVehicleIdle(IdleFn idle, void *param, void(__cdecl *request)(int, int))
 void BindVehicleStreamingStep()
 {
 	g_streamStep = {};
-	if (!g_guards[12].installed || !MatchesStreamingStep(SentinelEnv(), g_guards[12].origTarget,
-	    [](uintptr_t at, const auto &signature) {
-		    uint8_t bytes[sizeof(signature)]{};
-		    return IsExecutableCodeAddr(at) && SafeReadBytes(reinterpret_cast<const void *>(at), bytes, sizeof(bytes)) &&
-		           memcmp(bytes, signature, sizeof(bytes)) == 0;
-	    })) return;
+	const auto &env = SentinelEnv();
+	if (!env.hasArizona || !g_guards[12].installed) return;
+	uintptr_t mismatch = 0;
+	const auto match = [&](uintptr_t at, const auto &signature) {
+		uint8_t bytes[sizeof(signature)]{};
+		if (IsExecutableCodeAddr(at) && SafeReadBytes(reinterpret_cast<const void *>(at), bytes, sizeof(bytes)) &&
+		    !memcmp(bytes, signature, sizeof(bytes))) return true;
+		mismatch = at;
+		return false;
+	};
+	if (!MatchesStreamingStep(env, g_guards[12].origTarget, match) ||
+	    !ValidateJumpChainExecutable(reinterpret_cast<void *>(gta::kStreamingUpdate))) {
+		LogInfo("SubtickEngine: stream binding skipped (original=%d probeRva=0x%X)",
+		        g_guards[12].origTarget == gta::kStreamingUpdate,
+		        mismatch ? static_cast<unsigned>(mismatch - 0x400000u) : 0u);
+		return;
+	}
 	g_streamStep = {reinterpret_cast<VoidFn>(gta::kLoadRequestedModels),
 	                reinterpret_cast<const int32_t *>(gta::kNumModelsRequested),
 	                reinterpret_cast<const uint8_t *>(gta::kStreamingDisabled),
 	                reinterpret_cast<const uint8_t *>(gta::kStreamingScene),
 	                reinterpret_cast<const uint8_t *>(gta::kStreamingLoadAll)};
-	uintptr_t base = 0, end = 0;
+	uintptr_t base = 0, end = 0, client = 0, clientEnd = 0;
+	GetModuleImageRange(GetModuleHandleW(L"arizona.asi"), client, clientEnd);
 	g_streamStep.handoff = GetModuleImageRange(GetModuleHandleW(L"samp.dll"), base, end) &&
-	                       MatchesSectorHandoff(base, end, SafeReadBytes);
+	                       MatchesSectorHandoff(base, end, SafeReadBytes, client, clientEnd);
 }
 
 void __cdecl GuardStreamingUpdate()

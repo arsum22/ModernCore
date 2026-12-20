@@ -29,6 +29,8 @@ bool CheckSectorSites()
 	using namespace mc::gta;
 	constexpr uintptr_t base = 0x04CA0000;
 	uintptr_t corrupt = 0;
+	constexpr uintptr_t client = 0x12000000u, hook = client + 0x150400u, saved = client + 0x40EB34u;
+	bool wrapped = false;
 	const auto read = [&](const void *at, void *out, size_t n) {
 		const auto addr = reinterpret_cast<uintptr_t>(at);
 		const auto copy = [&](const auto &bytes) {
@@ -42,6 +44,19 @@ bool CheckSectorSites()
 		const uint8_t opcode[] = {0x8B, 0x03};
 		const uint8_t generic[] = {0x68, 0x28, 0xC5, 0xD8, 0x04, 0xE8, 0x26, 0x18, 0x01, 0x00};
 		const uint8_t object[] = {0x68, 0x28, 0xC5, 0xD8, 0x04, 0xE8, 0x76, 0x0F, 0x01, 0x00};
+		if (wrapped) {
+			uint8_t call[sizeof(list)]{};
+			memcpy(call, list, sizeof(list));
+			const uint32_t rel = hook - kIdleConstructRenderCall - 5;
+			memcpy(call + 1, &rel, 4);
+			const uint8_t wrapper[] = {
+				0xA0, 0x2C, 0xEB, 0x40, 0x12, 0xC6, 0x05, 0x2C, 0xEB, 0x40, 0x12, 0x00, 0x56, 0x8B, 0x35,
+				0x34, 0xEB, 0x40, 0x12, 0x84, 0xC0, 0x74, 0x05, 0xE8, 0x94, 0x57, 0x00, 0x00, 0xFF, 0xD6, 0x5E, 0xC3};
+			const uint8_t original[] = {0xE0, 0x56, 0x55, 0x00};
+			if (addr == kIdleConstructRenderCall) return copy(call);
+			if (addr == hook) return copy(wrapper);
+			if (addr == saved) return copy(original);
+		}
 		if (addr == kIdleConstructRenderCall) return copy(list);
 		if (addr == kScriptLoadAllModels) return copy(script);
 		if (addr == base + 0xEC528) return copy(opcode);
@@ -56,7 +71,38 @@ bool CheckSectorSites()
 		corrupt = probe;
 		if (mc::sim::MatchesSectorHandoff(base, end, read)) return false;
 	}
+	wrapped = true;
+	corrupt = 0;
+	constexpr uintptr_t clientEnd = client + 0xFC0000;
+	if (!mc::sim::MatchesSectorHandoff(base, end, read, client, clientEnd) ||
+	    mc::sim::MatchesSectorHandoff(base, end, read) ||
+	    mc::sim::MatchesSectorHandoff(base, end, read, client, saved + 3)) return false;
+	for (auto site : {hook, saved, kIdleConstructRenderCall, kScriptLoadAllModels, base + 0xA0B00}) {
+		corrupt = site;
+		if (mc::sim::MatchesSectorHandoff(base, end, read, client, clientEnd)) return false;
+	}
 	return true;
+}
+
+bool CheckStreamingRedirect()
+{
+	mc::EnvInfo env{};
+	env.isGta10US = env.hasArizona = env.hasFLA = true;
+	using namespace mc::gta;
+	uintptr_t corrupt = 0;
+	const auto redirected = [&](uintptr_t site, const auto &bytes) {
+		if (site == corrupt) return false;
+		return site != kStreamingUpdate || (sizeof(bytes) == 1 && bytes[0] == 0xE9);
+	};
+	if (!mc::sim::MatchesStreamingStep(env, kStreamingUpdate, redirected)) return false;
+	for (auto site : {kStreamingUpdate, kStreamingUpdate + 5u, kLoadAllCountRead,
+	                  kLoadRequestedCall, kLoadRequestedModels, kRequestedModelsBody}) {
+		corrupt = site;
+		if (mc::sim::MatchesStreamingStep(env, kStreamingUpdate, redirected)) return false;
+	}
+	corrupt = 0;
+	env.hasFLA = false;
+	return !mc::sim::MatchesStreamingStep(env, kStreamingUpdate, redirected);
 }
 
 int issued = 0;
@@ -82,7 +128,9 @@ void __cdecl AdvanceChannel()
 int main()
 {
 	using namespace mc::sim;
-	if (!CheckSectorSites()) return 7;
+	const bool sector = CheckSectorSites(), step = CheckStreamingRedirect();
+	printf("Arizona #180513 FLA step=%d wrapped sector=%d\n", step, sector);
+	if (!sector || !step) return 7;
 	RunVehicleIdle(WorldScan, nullptr, IssueModel);
 	if (g_sectorHandoff || issued != 1) return 8;
 	auto &stream = g_guards[12];
