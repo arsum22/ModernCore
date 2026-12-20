@@ -4,6 +4,7 @@
 #error This test requires assertions
 #endif
 #include "gfx/d3d11_device9.h"
+#include "retained/draw_pass.h"
 
 #include <cassert>
 #include <cstdio>
@@ -62,9 +63,94 @@ void JobSystem::Shutdown() {}
 void JobSystem::ParallelFor(uint32_t count, uint32_t, RangeFn fn, void *ctx) { fn(0, count, ctx); }
 }
 
+static bool LiveAlphaFollowsTheUploadedVertices(uint32_t meshFlags)
+{
+	using namespace mc;
+	uint16_t first[] = {0, 1, 2};
+	uint16_t second[] = {3, 4, 5};
+	uint16_t degenerate[] = {3, 6, 6};
+	struct { rw::RpMeshHeader header; rw::RpMesh meshes[3]; } mesh{
+		{meshFlags, 3, 1, 9, 0}, {{first, 3, nullptr}, {second, 3, nullptr}, {degenerate, 3, nullptr}}
+	};
+	rw::RwV3d vertices[7]{};
+	rw::RwRGBA colors[7]{};
+	for (auto &color : colors) color = {190, 160, 120, 255};
+	colors[6].a = 0;
+	rw::RpMorphTarget morph{};
+	morph.verts = vertices;
+	Building building;
+	auto &geom = building.geom;
+	geom.mesh = &mesh.header;
+	geom.morphTarget = &morph;
+	geom.flags = rw::kRpGeomPrelit;
+	geom.numVertices = 7;
+	geom.preLitLum = colors;
+
+	gfx::MeshRecorder dev;
+	retained::GeometryCache cache;
+	externalLighting = true;
+	const auto *initial = cache.GetOrExtract(&dev, &geom, true);
+	assert(initial && !initial->submeshes[0].hasVertexAlpha && !initial->submeshes[1].hasVertexAlpha);
+	const auto baseVertex = initial->baseVertex;
+	auto drawPass = [&](uint16_t submesh, const retained::CachedGeometry &entry) {
+		retained::DrawPassInputs in{};
+		in.hasPrelit = true;
+		in.hasVertexAlpha = entry.submeshes[submesh].hasVertexAlpha;
+		in.zWrite = true;
+		in.matAlpha = 255;
+		return retained::SelectDrawPass(in);
+	};
+	auto update = [&] {
+		++dev.frame;
+		geom.lockedSinceLastInst = rw::kPrelightLock;
+		return cache.GetOrExtract(&dev, &geom, true);
+	};
+
+	colors[0].a = 64;
+	const auto *faded = update();
+	const bool firstPass = faded && faded->baseVertex == baseVertex && (dev.vertex.dayCol >> 24) == 64 &&
+	                       drawPass(0, *faded) == retained::DrawPassKind::Cutout &&
+	                       drawPass(1, *faded) == retained::DrawPassKind::Solid &&
+	                       !faded->submeshes[2].hasVertexAlpha;
+	colors[0].a = 255;
+	colors[4].a = 96;
+	const auto *shifted = update();
+	const bool nextPass = shifted && shifted->baseVertex == baseVertex &&
+	                      drawPass(0, *shifted) == retained::DrawPassKind::Solid &&
+	                      drawPass(1, *shifted) == retained::DrawPassKind::Cutout &&
+	                      !shifted->submeshes[2].hasVertexAlpha;
+	externalLighting = false;
+	printf("Live vertex alpha meshFlags=0x%X fade=%d move=%d uploads=%u\n", meshFlags, firstPass, nextPass, dev.uploads);
+	return firstPass && nextPass && dev.uploads == 3u;
+}
+
+static bool TriangleExpansionKeepsWinding()
+{
+	using namespace mc;
+	uint16_t strip[] = {0, 1, 2, 3};
+	rw::RpMesh mesh{strip, 4, nullptr};
+	const uint32_t expected[] = {0, 1, 2, 1, 3, 2};
+	uint32_t actual[6]{};
+	unsigned pos = 0;
+	const bool incomplete = retained::VisitMeshTriangles(mesh, rw::kRpMeshHeaderTristrip,
+		[&](uint32_t a, uint32_t b, uint32_t c) {
+			if (pos >= _countof(actual)) return true;
+			actual[pos++] = a;
+			actual[pos++] = b;
+			actual[pos++] = c;
+			return false;
+		});
+	return !incomplete && pos == _countof(actual) && memcmp(actual, expected, sizeof(actual)) == 0;
+}
+
 int main()
 {
 	using namespace mc;
+	if (!TriangleExpansionKeepsWinding()) return 3;
+	bool liveAlphaOk = LiveAlphaFollowsTheUploadedVertices(0);
+	liveAlphaOk &= LiveAlphaFollowsTheUploadedVertices(rw::kRpMeshHeaderTristrip);
+	liveAlphaOk &= LiveAlphaFollowsTheUploadedVertices(rw::kRpMeshHeaderTrifan);
+	if (!liveAlphaOk) return 2;
 	uint16_t indices[] = {0, 1, 2};
 	struct { rw::RpMeshHeader header; rw::RpMesh mesh; } meshes{{0, 1, 1, 3, 0}, {indices, 3, nullptr}};
 	rw::RwV3d positions[] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};

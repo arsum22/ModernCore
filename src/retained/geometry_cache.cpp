@@ -143,6 +143,40 @@ void ComputeSubmeshBounds(const rw::RwV3d *verts, uint32_t numVerts,
 	outSphere[3] = sqrtf(maxR2) + 0.05f;
 }
 
+template<typename Visit>
+bool VisitMeshTriangles(const rw::RpMesh &mesh, uint32_t flags, Visit visit)
+{
+	const auto *indices = mesh.indices;
+	const uint32_t count = mesh.numIndices;
+	if (!indices || count < 3u) return false;
+	auto nondegenerate = [&](uint32_t a, uint32_t b, uint32_t c) {
+		return a != b && a != c && b != c && visit(a, b, c);
+	};
+	if (flags & rw::kRpMeshHeaderTristrip) {
+		for (uint32_t i = 0; i + 2u < count; ++i) {
+			const uint32_t odd = i & 1u;
+			if (nondegenerate(indices[i], indices[i + 1u + odd], indices[i + 2u - odd])) return true;
+		}
+	} else if (flags & rw::kRpMeshHeaderTrifan) {
+		for (uint32_t i = 1; i + 1u < count; ++i)
+			if (nondegenerate(indices[0], indices[i], indices[i + 1])) return true;
+	} else {
+		for (uint32_t i = 0; i + 2u < count; i += 3u)
+			if (nondegenerate(indices[i], indices[i + 1], indices[i + 2])) return true;
+	}
+	return false;
+}
+
+void RefreshSubmeshAlpha(CachedGeometry &cached, const rw::RpMeshHeader &header, const rw::RwRGBA *colors)
+{
+	const auto *meshes = rw::FirstMesh(&header);
+	const auto hasAlpha = [&](uint32_t index) { return index < cached.vertCount && colors[index].a < 255u; };
+	for (uint16_t mesh = 0; mesh < header.numMeshes; ++mesh) {
+		cached.submeshes[mesh].hasVertexAlpha = colors && VisitMeshTriangles(meshes[mesh], header.flags,
+			[&](uint32_t a, uint32_t b, uint32_t c) { return hasAlpha(a) || hasAlpha(b) || hasAlpha(c); });
+	}
+}
+
 const rw::RpGeometry *TombstoneKey()
 {
 	return reinterpret_cast<const rw::RpGeometry *>(static_cast<uintptr_t>(1u));
@@ -527,6 +561,8 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 				JobSystem::Instance().ParallelFor(nVerts, 4096u, &PackVertRange, &vctxInPlace);
 				FlushLeafCaptureBatch();
 				if (dev->RecordRetainedUploadMesh(cg.baseVertex, m_scratchVerts.data(), nVerts, 0u, nullptr, 0u)) {
+					// The draw pass must describe the same alpha values as the queued vertex upload.
+					RefreshSubmeshAlpha(cg, *mh, dayCols);
 					cg.pendingPrelight    = false;
 					cg.dataHash           = curHash;
 					cg.meshSerial         = mh->serialNum;
@@ -629,34 +665,13 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 		auto &cs = entry.submeshes[m];
 		cs.indexStart = static_cast<uint32_t>(idxOut - idxBase);
 
-		if (rm.indices && rm.numIndices >= 3u) {
-			const uint16_t *src = rm.indices;
-			const uint32_t  nIn = rm.numIndices;
-			if (isStrip) {
-				for (uint32_t k = 0; k + 2u < nIn; ++k) {
-					const uint16_t i0 = src[k], i1 = src[k + 1u], i2 = src[k + 2u];
-					if (i0 == i1 || i1 == i2 || i0 == i2) continue;
-					if ((k & 1u) == 0u) { idxOut[0] = i0; idxOut[1] = i1; idxOut[2] = i2; }
-					else                { idxOut[0] = i0; idxOut[1] = i2; idxOut[2] = i1; }
-					idxOut += 3;
-				}
-			} else if (isFan) {
-				const uint16_t root = src[0];
-				for (uint32_t k = 1u; k + 1u < nIn; ++k) {
-					const uint16_t i1 = src[k], i2 = src[k + 1u];
-					if (root == i1 || i1 == i2 || root == i2) continue;
-					idxOut[0] = root; idxOut[1] = i1; idxOut[2] = i2;
-					idxOut += 3;
-				}
-			} else {
-				for (uint32_t k = 0; k + 2u < nIn; k += 3u) {
-					const uint16_t i0 = src[k], i1 = src[k + 1u], i2 = src[k + 2u];
-					if (i0 == i1 || i1 == i2 || i0 == i2) continue;
-					idxOut[0] = i0; idxOut[1] = i1; idxOut[2] = i2;
-					idxOut += 3;
-				}
-			}
-		}
+		VisitMeshTriangles(rm, mh->flags, [&](uint32_t a, uint32_t b, uint32_t c) {
+			idxOut[0] = a;
+			idxOut[1] = b;
+			idxOut[2] = c;
+			idxOut += 3;
+			return false;
+		});
 
 		cs.indexCount = static_cast<uint32_t>(idxOut - idxBase) - cs.indexStart;
 		if (cs.indexCount > 0) {
