@@ -16,6 +16,7 @@ struct FormatInfo {
 	bool        isBlockCompressed = false;
 	bool        isDepth           = false;
 	bool        needsCpuConv      = false;
+	bool        isKnown           = false; // an explicit case in GetFormatInfo, not the BGRA fallback
 };
 
 inline bool IsBlockCompressedD3D9Format(D3DFORMAT fmt)
@@ -26,6 +27,16 @@ inline bool IsBlockCompressedD3D9Format(D3DFORMAT fmt)
 }
 
 FormatInfo GetFormatInfo(D3DFORMAT fmt, bool isRenderTarget, uint32_t baseW = 4, uint32_t baseH = 4);
+
+bool RequiresUnsupportedSampledTextureDecoding(D3DFORMAT fmt);
+
+enum class UnmappedFormatAction {
+	RefuseCapability,
+	RefuseSampledTexture,
+	UseCompatibilityStorage,
+};
+void LogUnmappedFormat(const char *operation, D3DFORMAT fmt, UnmappedFormatAction action);
+
 uint32_t   CalcMipRowPitch(D3DFORMAT fmt, uint32_t w);
 uint32_t   CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h);
 

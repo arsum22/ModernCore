@@ -2,6 +2,7 @@
 #include "d3d11_formats.h"
 #include "presenter_pace_policy.h"
 #include "../core/job_system.h"
+#include "../core/log.h"
 
 #include <d3d11.h>
 #include <dxgi1_6.h>
@@ -25,6 +26,7 @@ uint8_t Expand4(uint32_t v) { return static_cast<uint8_t>((v << 4) | v); }
 FormatInfo GetFormatInfo(D3DFORMAT fmt, bool isRenderTarget, uint32_t baseW, uint32_t baseH)
 {
 	FormatInfo fi{};
+	fi.isKnown = true; // every explicit case below; the default: branch clears it
 	const bool sub4 = (baseW < 4u || baseH < 4u || (baseW & 3u) != 0u || (baseH & 3u) != 0u);
 
 	switch (static_cast<uint32_t>(fmt)) {
@@ -186,10 +188,53 @@ FormatInfo GetFormatInfo(D3DFORMAT fmt, bool isRenderTarget, uint32_t baseW, uin
 		fi.isDepth = true;
 		return fi;
 	default:
+		// Preserve the storage shape for size math and legacy compatibility paths.
+		fi.isKnown = false;
 		fi.texFmt = fi.srvFmt = fi.rtvFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
 		fi.bytesPerPixel = 4;
 		return fi;
 	}
+}
+
+bool RequiresUnsupportedSampledTextureDecoding(D3DFORMAT fmt)
+{
+	switch (fmt) {
+	case D3DFMT_P8:
+	case D3DFMT_A8P8:
+	case D3DFMT_YUY2:
+	case D3DFMT_UYVY:
+		// Palette indices and packed video pixels cannot be sampled using BGRA storage.
+		return true;
+	default:
+		return false;
+	}
+}
+
+void LogUnmappedFormat(const char *operation, D3DFORMAT fmt, UnmappedFormatAction action)
+{
+	struct Entry {
+		D3DFORMAT format;
+		UnmappedFormatAction action;
+	};
+	static SRWLOCK lock = SRWLOCK_INIT;
+	static Entry reported[16]{};
+	static size_t count = 0;
+
+	AcquireSRWLockExclusive(&lock);
+	bool record = count < _countof(reported);
+	for (size_t i = 0; i < count && record; ++i)
+		if (reported[i].format == fmt && reported[i].action == action) record = false;
+	if (record) reported[count++] = {fmt, action};
+	ReleaseSRWLockExclusive(&lock);
+	if (!record) return;
+
+	const char *decision = nullptr;
+	switch (action) {
+	case UnmappedFormatAction::RefuseCapability:          decision = "D3DERR_NOTAVAILABLE"; break;
+	case UnmappedFormatAction::RefuseSampledTexture:      decision = "D3DERR_INVALIDCALL"; break;
+	case UnmappedFormatAction::UseCompatibilityStorage:  decision = "using compatibility storage"; break;
+	}
+	LogWarn("%s: D3D9 format 0x%X has no D3D11 mapping (%s)", operation, static_cast<unsigned>(fmt), decision);
 }
 
 uint32_t CalcMipRowPitch(D3DFORMAT fmt, uint32_t w)
