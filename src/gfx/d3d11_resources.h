@@ -12,7 +12,7 @@
 namespace mc::gfx {
 
 // Thread-safe size-matched pool for >=64KB staging buffers (zero-copy dynamic tex uploads, zero page-fault churn).
-uint8_t *RawByteBufAlloc(size_t n) noexcept;
+uint8_t *RawByteBufAlloc(size_t n, size_t *capacity = nullptr) noexcept;
 void     RawByteBufRecycle(uint8_t *p, size_t n) noexcept;
 void     RawByteBufTrim() noexcept;
 
@@ -23,12 +23,13 @@ public:
 	struct SharedBlock {
 		uint8_t              *ptr;
 		size_t                sz;
+		size_t                capacity;
 		std::atomic<uint32_t> refs;
 		void AddRef() noexcept { refs.fetch_add(1u, std::memory_order_relaxed); }
 		void Release() noexcept
 		{
 			if (refs.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
-				RawByteBufRecycle(ptr, sz);
+				RawByteBufRecycle(ptr, capacity);
 				delete this;
 			}
 		}
@@ -92,15 +93,17 @@ public:
 private:
 	static SharedBlock *AllocateBlock(size_t n) noexcept
 	{
-		auto *p = RawByteBufAlloc(n);
+		size_t capacity = n;
+		auto *p = RawByteBufAlloc(n, &capacity);
 		if (!p) return nullptr;
 		auto *block = new (std::nothrow) SharedBlock;
 		if (!block) {
-			RawByteBufRecycle(p, n);
+			RawByteBufRecycle(p, capacity);
 			return nullptr;
 		}
 		block->ptr = p;
 		block->sz = n;
+		block->capacity = capacity;
 		block->refs.store(1u, std::memory_order_relaxed);
 		return block;
 	}

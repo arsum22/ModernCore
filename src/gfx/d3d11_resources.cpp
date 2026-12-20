@@ -25,25 +25,48 @@ SRWLOCK     g_rawPoolLock = SRWLOCK_INIT;
 RawPoolSlot g_rawPool[kRawPoolCap]{};
 size_t      g_rawPoolCnt   = 0;
 size_t      g_rawPoolBytes = 0;
+RawPoolSlot TakeRawSlot(size_t i)
+{
+	const RawPoolSlot slot = g_rawPool[i];
+	g_rawPoolBytes -= slot.sz;
+	for (size_t j = i + 1; j < g_rawPoolCnt; ++j) g_rawPool[j - 1] = g_rawPool[j];
+	--g_rawPoolCnt;
+	return slot;
+}
 } // namespace
 
-uint8_t *RawByteBufAlloc(size_t n) noexcept
+uint8_t *RawByteBufAlloc(size_t n, size_t *capacity) noexcept
 {
-	if (n >= kRawPoolMinBytes && n <= kRawPoolMaxEntryBytes) {
-		AcquireSRWLockExclusive(&g_rawPoolLock);
-		for (size_t i = 0; i < g_rawPoolCnt; ++i) {
-			if (g_rawPool[i].sz == n) {
-				uint8_t *p = g_rawPool[i].ptr;
-				g_rawPoolBytes -= n;
-				for (size_t j = i + 1; j < g_rawPoolCnt; ++j) g_rawPool[j - 1] = g_rawPool[j];
-				--g_rawPoolCnt;
-				ReleaseSRWLockExclusive(&g_rawPoolLock);
-				return p;
-			}
+	if (capacity) *capacity = n;
+	if (n < kRawPoolMinBytes || n > kRawPoolMaxEntryBytes)
+		return new (std::nothrow) uint8_t[n];
+
+	AcquireSRWLockExclusive(&g_rawPoolLock);
+	for (size_t i = 0; i < g_rawPoolCnt; ++i) {
+		if (g_rawPool[i].sz == n) {
+			const auto slot = TakeRawSlot(i);
+			ReleaseSRWLockExclusive(&g_rawPoolLock);
+			return slot.ptr;
 		}
-		ReleaseSRWLockExclusive(&g_rawPoolLock);
 	}
-	return new (std::nothrow) uint8_t[n];
+	ReleaseSRWLockExclusive(&g_rawPoolLock);
+	auto *p = new (std::nothrow) uint8_t[n];
+	if (p || !capacity) return p;
+
+	// Under VA pressure only owners tracking capacity can recycle an oversized block correctly.
+	AcquireSRWLockExclusive(&g_rawPoolLock);
+	size_t best = g_rawPoolCnt;
+	for (size_t i = 0; i < g_rawPoolCnt; ++i) {
+		if (g_rawPool[i].sz >= n && (best == g_rawPoolCnt || g_rawPool[i].sz < g_rawPool[best].sz))
+			best = i;
+	}
+	if (best < g_rawPoolCnt) {
+		const auto slot = TakeRawSlot(best);
+		*capacity = slot.sz;
+		p = slot.ptr;
+	}
+	ReleaseSRWLockExclusive(&g_rawPoolLock);
+	return p;
 }
 
 void RawByteBufRecycle(uint8_t *p, size_t n) noexcept

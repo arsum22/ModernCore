@@ -6,8 +6,9 @@ namespace mc::gfx {
 static bool failAlloc = false;
 static unsigned calls = 0, live = 0;
 
-uint8_t *RawByteBufAlloc(size_t n) noexcept
+uint8_t *RawByteBufAlloc(size_t n, size_t *capacity) noexcept
 {
+	if (capacity) *capacity = n;
 	++calls;
 	if (failAlloc) return nullptr;
 	auto *p = new (std::nothrow) uint8_t[n];
