@@ -204,11 +204,12 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				// Present spans the previous submission. The scene can stall while the GPU replays it.
 				mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms] dRB=%u dFnt=%u "
 				            "frame=%llu mode=%d game=%.2f scene=%.2f end2pre=%.2f pace=%.2f waitSlot=%.2f "
-				            "acceptedAgeMs=%d frameLo31=%u replay=%d",
+				            "acceptedAgeMs=%d frameLo31=%u replay=%d prevReplayBlock=0x%X currentReplayBlock=0x%X",
 				            simGapMs, fCr, tick.texCrCnt, fUp, fPr, tick.readbacks, tick.fonts,
 				            static_cast<unsigned long long>(frameId), mode, validScene ? cs.gameMs : -1.0f,
 				            validScene ? cs.sceneMs : -1.0f, validScene ? cs.endToPreMs : -1.0f,
-				            cs.paceMs, cs.waitSlotMs, progress.acceptedAge, progress.acceptedFrame, progress.replay);
+				            cs.paceMs, cs.waitSlotMs, progress.acceptedAge, progress.acceptedFrame, progress.replay,
+				            g_activeDev->DebugReplayBlocks().Previous(frameId), g_activeDev->DebugReplayBlocks().current);
 			}
 			// These timings overlap game/scene. The remainder of a tick also includes pacing, driver and mod work.
 			const auto &rb = cs.readbacks;

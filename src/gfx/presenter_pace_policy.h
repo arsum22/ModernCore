@@ -16,6 +16,33 @@ inline PresentWork ClassifyPresentWork(bool minimized, bool hasColor)
 	return minimized ? PresentWork::Minimized : PresentWork::Visible;
 }
 
+// [SimThread] A delayed scene may be displaying the previous submission.
+struct ReplayBlockTrace {
+	enum Reason : uint32_t {
+		Surface = 1u, Texture = 2u, Buffer = 4u, OffscreenConflict = 8u, UploadSplit = 16u,
+		ResetDevice = 32u, Menu = 64u, NoView = 128u, Incomplete = 256u, Minimized = 512u
+	};
+	uint32_t current = 0;
+	uint32_t last = UINT32_MAX;
+	uint64_t lastFrame = 0;
+
+	void Submitted(uint64_t frame, bool menu, bool hasView, bool complete, bool minimized)
+	{
+		lastFrame = frame;
+		last = current;
+		if (menu) last |= Menu;
+		if (!hasView) last |= NoView;
+		if (!complete) last |= Incomplete;
+		if (minimized) last |= Minimized;
+		current = 0;
+	}
+
+	uint32_t Previous(uint64_t frame) const
+	{
+		return frame && lastFrame == frame - 1 ? last : UINT32_MAX;
+	}
+};
+
 struct PresentSchedule {
 	int64_t nextQpc = 0;
 	int64_t lastEvalQpc = 0;

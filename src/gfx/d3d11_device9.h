@@ -173,6 +173,7 @@ public:
 
 	// Internal resource hooks (called by D11* wrappers)
 	uint64_t CurrentFrameId() const { return m_frameId.load(std::memory_order_relaxed); }
+	const ReplayBlockTrace &DebugReplayBlocks() const { return m_replayBlocks; }
 	ReadbackProfile DebugReadbacks(uint64_t id, double msPerTick) const { return m_dbgReads.Sample(id, msPerTick); }
 	void MarkMoonProjection(float x, float y)
 	{
@@ -634,7 +635,7 @@ private:
 		if (m_savedMainCmd) ds->m_offCmdWriteFrame = fid;
 		else { ds->m_mainCmdWriteFrame = fid; if (ds->OwnerTex()) ds->OwnerTex()->m_mainCmdWriteFrame = fid; }
 	}
-	bool                      m_suppressReplayThisFrame  = false;
+	ReplayBlockTrace          m_replayBlocks{}; // [SimThread]
 	bool                      m_mainColorDirtyThisFrame  = false;
 	bool                      m_emittedRetainedThisFrame = false;
 	bool                      m_inRwFlush                = false;

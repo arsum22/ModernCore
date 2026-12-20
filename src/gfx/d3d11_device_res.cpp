@@ -591,7 +591,7 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
 		FlushRetainedIfPending();
-		m_suppressReplayThisFrame = true;
+		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
 	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
@@ -650,7 +650,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
 		FlushRetainedIfPending();
-		m_suppressReplayThisFrame = true;
+		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
 	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
@@ -687,7 +687,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
 		FlushRetainedIfPending();
-		m_suppressReplayThisFrame = true;
+		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
 	if (bytes >= 256u * 1024u && bytes <= 40u * 1024u * 1024u) {
@@ -1044,7 +1044,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	bool ok = false;
 	SurfaceReadPath path = SurfaceReadPath::Direct;
 	if (UsePresentedColor(frontBuffer, isMain, curFrameWritten || m_mainColorDirtyThisFrame || m_emittedRetainedThisFrame,
-	                      m_suppressReplayThisFrame)) {
+	                      m_replayBlocks.current != 0)) {
 		path = SurfaceReadPath::Front;
 		ok = m_presenter.ReadbackFrontBufferToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, times);
 	} else if (TryReadbackFromOffscreenIso(surf, w, h, rbPitch, rbDst, ok, times)) {
@@ -1074,7 +1074,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		EmitTargets();
 		ReplayAllStateToCmd();
 		if (!canPreserve)
-			m_suppressReplayThisFrame = true;
+			m_replayBlocks.current |= ReplayBlockTrace::Surface;
 		m_presenter.WaitSyncDone();
 		ok = rctx.ok;
 	} else {

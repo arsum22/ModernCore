@@ -101,7 +101,7 @@ void ProxyD3D11Device9::AbortOffscreenIsoToMain()
 			m_frameId.load(std::memory_order_relaxed), false,
 			[](void *, ID3D11Device *, ID3D11DeviceContext *) {}, nullptr);
 		m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
-		m_suppressReplayThisFrame = true;
+		m_replayBlocks.current |= ReplayBlockTrace::OffscreenConflict;
 		m_presenter.WaitSyncDone();
 	}
 	if (m_offscreenCmd.CmdBytes() > 0u)
@@ -626,7 +626,7 @@ bool ProxyD3D11Device9::ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, co
 		m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
 		EmitTargets();
 		ReplayAllStateToCmd();
-		if (!canPreserve) m_suppressReplayThisFrame = true;
+		if (!canPreserve) m_replayBlocks.current |= ReplayBlockTrace::Buffer;
 		m_presenter.WaitSyncDone();
 	} else {
 		m_presenter.RunSyncOnRenderThread(doCopy, &rctx, true);

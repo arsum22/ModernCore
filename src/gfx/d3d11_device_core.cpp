@@ -633,7 +633,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	if (m_vs)    { m_vs->ReleasePrivate();    m_vs    = nullptr; }
 	if (m_ps)    { m_ps->ReleasePrivate();    m_ps    = nullptr; }
 	m_fvf = 0;
-	m_suppressReplayThisFrame  = true;
+	m_replayBlocks.current |= ReplayBlockTrace::ResetDevice;
 	m_mainColorDirtyThisFrame  = false;
 	m_emittedRetainedThisFrame = false;
 	m_curPassthroughMotionId   = 0u;
@@ -737,8 +737,10 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		m_simViewPublishFn(m_last3DView, m_last3DProj, curFrameId, m_hasLast3DView, tp0.QuadPart);
 	FlushPendingCpuTrims(2u);
 	const bool menuActive = (m_menuActiveFn && m_menuActiveFn());
-	const bool allowReplay = !m_suppressReplayThisFrame && !menuActive && m_hasLast3DView;
-	m_suppressReplayThisFrame = false; m_mainColorDirtyThisFrame = false; m_mainColorCopied = false;
+	const bool allowReplay = !m_replayBlocks.current && !menuActive && m_hasLast3DView;
+	m_replayBlocks.Submitted(curFrameId, menuActive, m_hasLast3DView,
+	                         m_curCmd && m_curSlot >= 0 && m_curCmd->CanReplay(), minimized);
+	m_mainColorDirtyThisFrame = false; m_mainColorCopied = false;
 	m_emittedRetainedThisFrame = false; m_last3DViewFromThisFrame = false; m_viewProjDirty = true; m_curPassthroughMotionId = 0u;
 	FlushOffscreenCmdIfDirty();
 	if (IsSimDumpActive())
@@ -999,7 +1001,7 @@ void ProxyD3D11Device9::FlushArenaIfNearFull(uint32_t incomingBytes)
 	EmitTargets();
 	ReplayAllStateToCmd();
 	if (!canPreserve)
-		m_suppressReplayThisFrame = true;
+		m_replayBlocks.current |= ReplayBlockTrace::UploadSplit;
 }
 
 void ProxyD3D11Device9::OnWindowResized(UINT w, UINT h)
