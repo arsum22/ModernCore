@@ -199,14 +199,18 @@ public:
 		out.append(activity, end);
 		out += "[/MC_ACTIVITY_V1]\n";
 		if (!m_drive) return;
-		// Reuse scratch on the worker. At 20 Hz even a 60 s drive usually fits this suffix.
+		// Reuse the space left by both CSV tables. Preserve the previous suffix budget
+		// when those tables fill the body, including on high-frequency captures.
+		const size_t used = static_cast<size_t>(end - activity) + 2048u;
+		constexpr size_t kDriveSuffix = 192u * 1024u;
+		const size_t driveLimit = available > used + kDriveSuffix ? available - used : kDriveSuffix;
 		char *drive = end;
 		uint32_t n = 0;
 		while (n < kept) {
 			const auto &r = m_rows[(m_count - 1 - n) % kCapacity];
 			char line[640];
 			const size_t size = r.drive.Write(line, r.id, r.seq);
-			if (static_cast<size_t>(end - drive) + size > 192u * 1024u) break;
+			if (static_cast<size_t>(end - drive) + size > driveLimit) break;
 			drive -= size;
 			memcpy(drive, line, size);
 			++n;

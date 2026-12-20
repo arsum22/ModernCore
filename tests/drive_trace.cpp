@@ -66,6 +66,29 @@ int main()
 		                          "0,0,0,0,0,0,0,11,-200,-200,2,0,0,10,") == report.npos) return 4;
 		if (manual && report.find("\n202,302,31,2500,") == report.npos) return 5;
 	}
+	// 100 s mixed-rate Arizona drive. Keep the beginning when the other two tables leave room.
+	DebugFrameTrace trip;
+	trip.Reset(true);
+	for (unsigned i = 1; i <= 2153; ++i) {
+		DebugSimCpuSample s{};
+		s.frameId = i + 7100;
+		s.frameSeq = i + 7250;
+		s.cameraMode = 18;
+		s.targetHz = 20;
+		s.workMs = 12.5f;
+		s.paceMs = 37.5f;
+		s.drive.flags = DebugDriveTick::Observed | DebugDriveTick::Local;
+		trip.Sim(s, i * 46000);
+	}
+	std::string history;
+	trip.Append(history);
+	if (history.find("[MC_DRIVE_V1 kept=2153 omitted=0]") == history.npos ||
+	    history.size() > DebugFrameTrace::kBodyLimit) {
+		const auto at = history.find("[MC_DRIVE_V1 ");
+		std::printf("FAIL 100s drive bytes=%zu %s\n", history.size(),
+		            at == history.npos ? "missing" : history.substr(at, history.find('\n', at) - at).c_str());
+		return 10;
+	}
 	DebugJitter jitter{};
 	for (unsigned i = 1; i <= 100; ++i)
 		if (jitter.Record(true, i, 50, 20, false, 0, 0, 0)) return 6;
