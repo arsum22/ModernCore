@@ -243,8 +243,11 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 		if (sleepIfIdle) WaitForSingleObject(m_evWake, 8);
 		return false;
 	}
-	// Texture creation may report removal while the camera snapshot is being built.
-	if (IsDeviceRemoved()) return false;
+	// A blocking readback or device loss can arrive while sampling the camera.
+	if (shouldYield()) {
+		DebugSessionRecordReplaySkip(7u);
+		return false;
+	}
 	m_presentSchedule = replaySchedule;
 	DebugSessionRecordReplaySkip(6u);
 	const bool doRepDiag = (++m_repDiagTick % GpuPaceDepthPolicy::kReplaySampleInterval) == 0u;

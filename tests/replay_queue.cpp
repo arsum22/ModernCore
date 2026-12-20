@@ -114,6 +114,20 @@ int main()
 	});
 	Check(replay() == 1 && p.*ReplayCount::value == 1, "healthy replay did not execute");
 	const auto healthyClock = schedule.lastEvalQpc;
+	// The game can submit a blocking LockRect while the camera snapshot is being sampled.
+	p.SetLiveViewProvider([](D3DMATRIX &, float &, float &, float &, int64_t, uint64_t) {
+		++views;
+		p.*Sync::value = [](void *, ID3D11Device *, ID3D11DeviceContext *) {};
+		p.*Queue::value = true;
+		return true;
+	});
+	for (bool idle : {false, true}) {
+		Check(replay(idle) == 1, "missing camera snapshot");
+		p.*Queue::value = false;
+		p.*Sync::value = nullptr;
+	}
+	std::printf("Extra replays before waiting readbacks: %u\n", p.*ReplayCount::value - 1u);
+	Check(p.*ReplayCount::value == 1 && schedule.lastEvalQpc == healthyClock, "late readback overtaken by replay");
 	p.SetLiveViewProvider([](D3DMATRIX &, float &, float &, float &, int64_t, uint64_t) {
 		++views;
 		struct Removed { HRESULT GetDeviceRemovedReason() { return DXGI_ERROR_DRIVER_INTERNAL_ERROR; } } devLost;
