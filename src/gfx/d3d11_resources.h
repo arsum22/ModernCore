@@ -65,11 +65,10 @@ public:
 		if (empty()) return false;
 		if (!isShared()) return true;
 		const size_t n = m_blk->sz;
-		uint8_t *p = RawByteBufAlloc(n);
-		auto *nb = p ? new (std::nothrow) SharedBlock{ p, n, { 1u } } : nullptr;
-		if (!nb) { if (p) RawByteBufRecycle(p, n); return false; }
+		auto *nb = AllocateBlock(n);
+		if (!nb) return false;
 		// Full-surface locks can still update only RGB. The queued upload owns the previous alpha.
-		if (preserve) memcpy(p, m_blk->ptr, n);
+		if (preserve) memcpy(nb->ptr, m_blk->ptr, n);
 		m_blk->Release();
 		m_blk = nb;
 		return true;
@@ -80,9 +79,8 @@ public:
 		if (n == 0) { clear(); return false; }
 		if (!m_blk || m_blk->sz != n) {
 			clear();
-			uint8_t *p = RawByteBufAlloc(n);
-			m_blk = p ? new (std::nothrow) SharedBlock{ p, n, { 1u } } : nullptr;
-			if (!m_blk && p) RawByteBufRecycle(p, n);
+			m_blk = AllocateBlock(n);
+			if (!m_blk) return false;
 		}
 		if (zeroInit) {
 			if (!ensureWritable(false)) return false;
@@ -92,6 +90,21 @@ public:
 	}
 
 private:
+	static SharedBlock *AllocateBlock(size_t n) noexcept
+	{
+		auto *p = RawByteBufAlloc(n);
+		if (!p) return nullptr;
+		auto *block = new (std::nothrow) SharedBlock;
+		if (!block) {
+			RawByteBufRecycle(p, n);
+			return nullptr;
+		}
+		block->ptr = p;
+		block->sz = n;
+		block->refs.store(1u, std::memory_order_relaxed);
+		return block;
+	}
+
 	SharedBlock *m_blk = nullptr;
 };
 
