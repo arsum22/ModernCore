@@ -3,6 +3,7 @@
 #include "../core/amazing_camera_extent.h"
 #include "d3d11_device9.h"
 #include "d3d11_shaders.h"
+#include "hook_chain_probe.h"
 #include "font_atlas.h"
 #include "../core/config.h"
 #include "../core/log.h"
@@ -329,6 +330,38 @@ bool HookBottomAfterE9Seh(void *fnEntry, void *nakedStub, void **origOut)
 	return true;
 }
 
+// Names a jump target the way the log needs it: "plugin.asi+0x1A3C" instead of a bare pointer.
+void DescribeModuleAt(uintptr_t addr, char *out, size_t cap)
+{
+	if (!out || !cap) return;
+	out[0] = '\0';
+	HMODULE hm = nullptr;
+	if (addr && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                               reinterpret_cast<LPCSTR>(addr), &hm) && hm) {
+		char path[MAX_PATH]{};
+		const DWORD len = GetModuleFileNameA(hm, path, MAX_PATH);
+		if (len && len < MAX_PATH) {
+			const char *base = path;
+			for (const char *p = path; *p; ++p)
+				if (*p == '\\' || *p == '/') base = p + 1;
+			_snprintf_s(out, cap, _TRUNCATE, "%s+0x%X", base, static_cast<unsigned>(addr - reinterpret_cast<uintptr_t>(hm)));
+			return;
+		}
+	}
+	_snprintf_s(out, cap, _TRUNCATE, "%p", reinterpret_cast<void *>(addr));
+}
+
+// Target of an E9 jmp at `at`, or 0 when the bytes are not a jmp.
+uintptr_t InlineJumpTarget(uintptr_t at)
+{
+	if (!IsReadableRange(reinterpret_cast<const void *>(at), 5)) return 0;
+	const auto *p = reinterpret_cast<const uint8_t *>(at);
+	if (p[0] != 0xE9) return 0;
+	int32_t rel = 0;
+	memcpy(&rel, p + 1, 4);
+	return at + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(rel));
+}
+
 void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 {
 	if (g_detourBridgeInit || !realD3D) return;
@@ -359,8 +392,17 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 				return a >= imgStart && a + 16u <= imgEnd;
 			};
 			auto hookSlot = [&](void *fn, void *bottomFn, void *afterFrameFn, void *afterSehFn,
-			                    void **entryOut, void **origOut, void **afterOut, void **sehOut) -> bool {
-				if (!inImg(fn)) return false;
+			                    void **entryOut, void **origOut, void **afterOut, void **sehOut,
+			                    const char *slotName) -> bool {
+				if (!inImg(fn)) {
+					// Someone replaced the vtable entry itself (kiero-style hook). We cannot chain it:
+					// the game keeps calling their function, the bridge never sees Present/Reset/EndScene.
+					char owner[160]{};
+					DescribeModuleAt(reinterpret_cast<uintptr_t>(fn), owner, sizeof(owner));
+					LogWarn("D3D9Bridge: %s vtable slot is owned by '%s' (not d3d9.dll) -> that hook cannot be bridged",
+					        slotName, owner);
+					return false;
+				}
 				auto *b = reinterpret_cast<uint8_t *>(fn);
 				if (b[0] != 0xE9) {
 					void *tramp = nullptr;
@@ -381,6 +423,10 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 					*origOut  = *afterOut;
 					return true;
 				}
+				char owner[160]{};
+				DescribeModuleAt(InlineJumpTarget(reinterpret_cast<uintptr_t>(fn)), owner, sizeof(owner));
+				LogWarn("D3D9Bridge: %s is inline-hooked by '%s' with a pattern this bridge cannot chain -> that hook cannot be bridged",
+				        slotName, owner);
 				return false;
 			};
 
@@ -388,18 +434,18 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 			                          reinterpret_cast<void *>(&BottomPresentAfterFrame), nullptr,
 			                          reinterpret_cast<void **>(&g_d3d9PresentEntry),
 			                          reinterpret_cast<void **>(&g_origD3D9Present),
-			                          &g_origPresentAfter, nullptr);
+			                          &g_origPresentAfter, nullptr, "Present");
 			const bool okR = hookSlot(vt[16], reinterpret_cast<void *>(&BottomReset),
 			                          reinterpret_cast<void *>(&BottomResetAfterFrame), nullptr,
 			                          reinterpret_cast<void **>(&g_d3d9ResetEntry),
 			                          reinterpret_cast<void **>(&g_origD3D9Reset),
-			                          &g_origResetAfter, nullptr);
+			                          &g_origResetAfter, nullptr, "Reset");
 			const bool okE = hookSlot(vt[42], reinterpret_cast<void *>(&BottomEndScene),
 			                          reinterpret_cast<void *>(&BottomEndSceneAfterFrame),
 			                          reinterpret_cast<void *>(&BottomEndSceneAfterSeh),
 			                          reinterpret_cast<void **>(&g_d3d9EndSceneEntry),
 			                          reinterpret_cast<void **>(&g_origD3D9EndScene),
-			                          &g_origEndSceneAfter, &g_origEndSceneSeh);
+			                          &g_origEndSceneAfter, &g_origEndSceneSeh, "EndScene");
 			LogInfo("D3D9Bridge: detour chain ready (Present=%d Reset=%d EndScene=%d)",
 			        okP ? 1 : 0, okR ? 1 : 0, okE ? 1 : 0);
 		}
@@ -1075,31 +1121,44 @@ void ShutdownD3D9Bridge()
 bool IsExternalCaptureD3D9Detour(void *fn)
 {
 	if (!fn || !g_hasCaptureDll.load(std::memory_order_acquire)) return false;
-	HMODULE capMods[sizeof(kCaptureDllsW) / sizeof(kCaptureDllsW[0])]{};
-	size_t nCap = 0;
-	for (const wchar_t *name : kCaptureDllsW) {
-		if (HMODULE hm = GetModuleHandleW(name)) capMods[nCap++] = hm;
+	// Capture modules load once per session; resolve them the first time and keep the list. This runs
+	// on every Present, so a per-frame GetModuleHandleW sweep over eleven names is pure waste.
+	constexpr size_t kCapSlots = sizeof(kCaptureDllsW) / sizeof(kCaptureDllsW[0]);
+	static HMODULE capMods[kCapSlots]{};
+	static size_t nCap = 0;
+	if (nCap == 0) {
+		for (const wchar_t *name : kCaptureDllsW) {
+			if (HMODULE hm = GetModuleHandleW(name)) capMods[nCap++] = hm;
+		}
 	}
 	if (nCap == 0) return false;
+	HMODULE self = nullptr;
+	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                   reinterpret_cast<LPCSTR>(&IsExternalCaptureD3D9Detour), &self);
+	const HMODULE gameD3d9 = g_pinnedD3D9.load(std::memory_order_acquire);
+
+	HookOwner hops[6]{};
+	int count = 0;
+	uintptr_t captureAddr = 0, headAddr = 0;
 	uintptr_t cur = reinterpret_cast<uintptr_t>(fn);
 	for (int hop = 0; hop < 6 && cur; ++hop) {
+		HookOwner owner = HookOwner::ThirdParty;
 		HMODULE hm = nullptr;
 		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 		                       reinterpret_cast<LPCSTR>(cur), &hm) && hm) {
-			for (size_t i = 0; i < nCap; ++i) {
-				if (hm == capMods[i]) {
-					static HMODULE s_loggedMod = nullptr;
-					if (s_loggedMod != hm) {
-						s_loggedMod = hm;
-						char modName[128]{};
-						GetModuleFileNameA(hm, modName, sizeof(modName));
-						const char *base = strrchr(modName, '\\');
-						LogInfo("D3D9Bridge: capture/overlay hook '%s' detected on D3D9 detour -> routing to native D3D11/DXGI capture", base ? (base + 1) : modName);
-					}
-					return true;
-				}
-			}
+			bool isCap = false;
+			for (size_t i = 0; i < nCap; ++i)
+				if (hm == capMods[i]) { isCap = true; break; }
+			if (isCap)                     owner = HookOwner::Capture;
+			else if (self && hm == self)   owner = HookOwner::Own;
+			else if (hm == gameD3d9)       owner = HookOwner::Game;
+		} else {
+			break; // unreadable address: trust what we have collected so far
 		}
+		if (count < static_cast<int>(sizeof(hops) / sizeof(hops[0]))) hops[count++] = owner;
+		if (owner == HookOwner::Capture && !captureAddr) captureAddr = cur;
+		if (!headAddr && owner != HookOwner::Own && owner != HookOwner::Game) headAddr = cur;
+
 		if (!IsReadableRange(reinterpret_cast<const void *>(cur), 6)) break;
 		const auto *p = reinterpret_cast<const uint8_t *>(cur);
 		if (p[0] == 0xEB) cur = static_cast<uintptr_t>(static_cast<intptr_t>(cur + 2) + static_cast<int8_t>(p[1]));
@@ -1108,7 +1167,32 @@ bool IsExternalCaptureD3D9Detour(void *fn)
 		else if (p[0] == 0x68 && p[5] == 0xC3) memcpy(&cur, p + 1, 4);
 		else break;
 	}
-	return false;
+
+	const ChainVerdict verdict = ClassifyHookChain(hops, count);
+	if (!SkipsHookChain(verdict)) return false;
+
+	// Name the chain once per distinct shape. The old code logged only "capture hook detected" and
+	// then skipped everything, which is indistinguishable from a plugin that never loaded (#173).
+	static uintptr_t s_loggedCapture = 0, s_loggedHead = 0;
+	if (s_loggedCapture != captureAddr || s_loggedHead != headAddr) {
+		s_loggedCapture = captureAddr;
+		s_loggedHead    = headAddr;
+		char capName[160]{}, headName[160]{};
+		DescribeModuleAt(captureAddr, capName, sizeof(capName));
+		DescribeModuleAt(headAddr, headName, sizeof(headName));
+		char chain[256]{};
+		int off = 0;
+		for (int i = 0; i < count && off >= 0 && off < static_cast<int>(sizeof(chain)) - 16; ++i)
+			off += _snprintf_s(chain + off, sizeof(chain) - static_cast<size_t>(off), _TRUNCATE, "%s%s",
+			                   i ? " -> " : "", HookOwnerName(hops[i]));
+		if (verdict == ChainVerdict::CaptureHead)
+			LogInfo("D3D9Bridge: D3D9 chain %s: capture hook '%s' owns the entry -> skipped, capture keeps working",
+			        chain, capName);
+		else
+			LogWarn("D3D9Bridge: D3D9 chain %s: plugin '%s' forwards into capture hook '%s' -> the whole chain is skipped (%s), so that plugin draws nothing while OBS/Discord game capture is on; switch the capture source to display capture",
+			        chain, headName, capName, ChainVerdictName(verdict));
+	}
+	return true;
 }
 
 bool InvokeD3D9ResetDetourSafe(void *detourFn, void *dev, void *pPP, HRESULT &outHr)
