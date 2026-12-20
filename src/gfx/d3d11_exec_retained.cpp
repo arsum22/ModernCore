@@ -1,10 +1,13 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "mapped_upload.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
+#include "../core/log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <math.h>
 #include <string.h>
 
@@ -647,9 +650,24 @@ void D3D11Executor::UploadTex2DZeroStall(const CmdUploadTex2D &c, const uint8_t 
 	const bool isFullRect = (c.isBlockCompressed & 2u) != 0u;
 	const bool isBgra8    = (c.isBlockCompressed & 4u) != 0u;
 	const uint64_t bytes  = static_cast<uint64_t>(c.rowPitch) * static_cast<uint64_t>(c.h);
+	auto updateDirect = [&]() {
+		if (isFullRect && m_ctx1 && m_hasCopyDiscard) {
+			m_ctx1->UpdateSubresource1(c.tex, c.subres, nullptr, src, c.rowPitch, 0u, D3D11_COPY_DISCARD);
+		} else if (isFullRect) {
+			m_ctx->UpdateSubresource(c.tex, c.subres, nullptr, src, c.rowPitch, 0u);
+		} else {
+			const D3D11_BOX box{ c.x, c.y, 0u, c.x + c.w, c.y + c.h, 1u };
+			m_ctx->UpdateSubresource(c.tex, c.subres, &box, src, c.rowPitch, 0u);
+		}
+	};
 	// Zero-stall lazy 6-slot STAGING ring for large BGRA8 textures (e.g. 2x1920x1080 CEF layers & partial OnPaint rects):
 	// grows on demand (only 1-2 slots on vanilla SA-MP; up to 6 on Amazing CEF bursts) so Map(DO_NOT_WAIT) never falls back to 5 ms stalls.
 	if (!isBC && isBgra8 && !m_isVirtualGpu && m_dev && bytes >= 256ull * 1024ull && c.w <= 4096u && c.h <= 4096u) {
+		const uint32_t rowBytes = c.w * 4u;
+		if (c.rowPitch < rowBytes || bytes - c.rowPitch + rowBytes - 1u > UINTPTR_MAX - reinterpret_cast<uintptr_t>(src)) {
+			LogWarn("D3D11: invalid BGRA upload source (%ux%u pitch=%u)", c.w, c.h, c.rowPitch);
+			return;
+		}
 		if (c.w > m_texUpStgW || c.h > m_texUpStgH) {
 			const uint32_t nw = (c.w > m_texUpStgW) ? c.w : m_texUpStgW;
 			const uint32_t nh = (c.h > m_texUpStgH) ? c.h : m_texUpStgH;
@@ -661,16 +679,19 @@ void D3D11Executor::UploadTex2DZeroStall(const CmdUploadTex2D &c, const uint8_t 
 			auto copyToStaging = [&](uint32_t idx, DWORD mapFlags) -> bool {
 				D3D11_MAPPED_SUBRESOURCE ms{};
 				if (FAILED(m_ctx->Map(m_texUpStg[idx], 0u, D3D11_MAP_WRITE, mapFlags, &ms))) return false;
-				if (!ms.pData) { m_ctx->Unmap(m_texUpStg[idx], 0u); return false; }
-				const uint32_t rowBytes = c.w * 4u;
-				auto *dst = static_cast<uint8_t *>(ms.pData);
-				if (ms.RowPitch == c.rowPitch && c.rowPitch == rowBytes) {
-					memcpy(dst, src, static_cast<size_t>(rowBytes) * c.h);
-				} else {
-					for (uint32_t y = 0; y < c.h; ++y)
-						memcpy(dst + static_cast<size_t>(y) * ms.RowPitch, src + static_cast<size_t>(y) * c.rowPitch, rowBytes);
-				}
+				const bool ok = TryWriteMappedUpload(ms.pData, src, rowBytes, c.h, ms.RowPitch, c.rowPitch);
 				m_ctx->Unmap(m_texUpStg[idx], 0u);
+				if (!ok) {
+					// Retire only the bad slot. Never enqueue a partial texture or retry another Map for this upload.
+					m_texUpStg[idx]->Release();
+					m_texUpStg[idx] = nullptr;
+					static std::atomic<uint32_t> faults{ 0u };
+					if (faults.fetch_add(1u, std::memory_order_relaxed) < 4u)
+						LogWarn("D3D11: staging write failed (%ux%u srcPitch=%u dstPitch=%u), using UpdateSubresource",
+						        c.w, c.h, c.rowPitch, ms.RowPitch);
+					updateDirect();
+					return true;
+				}
 				const D3D11_BOX srcBox{ 0u, 0u, 0u, c.w, c.h, 1u };
 				m_ctx->CopySubresourceRegion(c.tex, c.subres, c.x, c.y, 0u, m_texUpStg[idx], 0u, &srcBox);
 				m_texUpStgCursor = (idx + 1u) % kTexUpStgSlots;
@@ -693,14 +714,7 @@ void D3D11Executor::UploadTex2DZeroStall(const CmdUploadTex2D &c, const uint8_t 
 			}
 		}
 	}
-	if (isFullRect && m_ctx1 && m_hasCopyDiscard) {
-		m_ctx1->UpdateSubresource1(c.tex, c.subres, nullptr, src, c.rowPitch, 0u, D3D11_COPY_DISCARD);
-	} else if (isFullRect) {
-		m_ctx->UpdateSubresource(c.tex, c.subres, nullptr, src, c.rowPitch, 0u);
-	} else {
-		const D3D11_BOX box{ c.x, c.y, 0u, c.x + c.w, c.y + c.h, 1u };
-		m_ctx->UpdateSubresource(c.tex, c.subres, &box, src, c.rowPitch, 0u);
-	}
+	updateDirect();
 }
 
 void D3D11Executor::FinalizeSmallOffTargets(MainTargetInfo &info, ID3D11RenderTargetView *const *rtvs,
