@@ -77,7 +77,8 @@ void Clear(FrameCmdBuffer &buf, ID3D11RenderTargetView *rtv)
 }
 }
 
-int main()
+template<bool DuringView>
+int TestLoss()
 {
 	ComPtr<ID3D11Device> dev;
 	ComPtr<ID3D11DeviceContext> ctx;
@@ -121,12 +122,25 @@ int main()
 			cmd.RetainCustom(&released, release);
 			Clear(cmd, rtv.Get());
 			if (lost && !mode) {
-				Removed removed;
-				p.TextureLoss().Observe(&removed, DXGI_ERROR_DEVICE_REMOVED);
+				if constexpr (DuringView) {
+					// A texture on the simulation thread reports removal while a regular frame is being prepared.
+					mc::g_cfg.cameraInterp = mc::g_cfg.decoupledTick = true;
+					mc::g_cfg.simHz = 100;
+					mc::SetMaxFps(0, false);
+					p.SetLiveViewProvider([](D3DMATRIX &, float &, float &, float &, int64_t, uint64_t) {
+						Removed removed;
+						p.TextureLoss().Observe(&removed, DXGI_ERROR_DEVICE_REMOVED);
+						return false;
+					});
+				} else {
+					Removed removed;
+					p.TextureLoss().Observe(&removed, DXGI_ERROR_DEVICE_REMOVED);
+				}
 			}
 			mc::g_cfg.asyncPresent = mode != 0;
-			p.SubmitSlot(slot, nullptr, rtv.Get(), true, nullptr, 1, false, mode != 0);
+			p.SubmitSlot(slot, nullptr, rtv.Get(), true, nullptr, 1, DuringView && lost && !mode, mode != 0);
 			verify(mode ? "FAIL: preserved slot execution" : "FAIL: normal slot execution");
+			if (lost) check(p.IsDeviceRemoved(), "FAIL: missing device loss");
 			check(Free(Fixture{}, p, slot), "FAIL: submitted slot stranded");
 			check(released == static_cast<unsigned>(mode + 1), "FAIL: slot resources not released once");
 		}
@@ -150,4 +164,9 @@ int main()
 	p.Shutdown();
 	printf("Removed device queue: %d failures\n", failures);
 	return failures != 0;
+}
+
+int main()
+{
+	return TestLoss<false>() | TestLoss<true>();
 }

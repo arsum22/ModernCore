@@ -773,17 +773,22 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 {
 	// Replay can lose the device while the next simulation slot is already queued.
 	// Retire the slot normally so both synchronous submissions and slot waiters can finish.
-	const bool removed = IsDeviceRemoved();
-	if (removed || wi.preserveReplay) {
-		if (!removed)
-			m_exec.Execute(m_cmdBufs[wi.slot], false, nullptr, wi.mainRtv, nullptr, nullptr, 1.0f, true);
-		else if (!wi.preserveReplay && wi.releaseQueue && wi.frameId >= 3u)
-			wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
+	auto retire = [&] {
 		if (wi.colorSrv) wi.colorSrv->Release();
 		if (wi.mainRtv)  wi.mainRtv->Release();
 		m_cmdBufs[wi.slot].ReleaseRetained();
 		m_slotFree[wi.slot].store(true, std::memory_order_release);
 		SetEvent(m_slotEvents.free[wi.slot]);
+	};
+	auto cancel = [&] {
+		if (!wi.preserveReplay && wi.releaseQueue && wi.frameId >= 3u)
+			wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
+		retire();
+	};
+	if (IsDeviceRemoved()) return cancel();
+	if (wi.preserveReplay) {
+		m_exec.Execute(m_cmdBufs[wi.slot], false, nullptr, wi.mainRtv, nullptr, nullptr, 1.0f, true);
+		retire();
 		return;
 	}
 
@@ -831,6 +836,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	} else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundState.active) &&
 	         g_cfg.decoupledTick && !ShouldBypassGpuPaceQuery(cap, curFps))
 		WaitForGpuPaceSlot(wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u) : 2u, false);
+	if (IsDeviceRemoved()) return cancel();
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);
 	const float presCapMs = (m_localEmaPresMs > 0.1f) ? (m_localEmaPresMs + 0.5f) : 2.5f;
 	const float simLeadMs = (std::min)((std::max)(m_localEmaSimLeadMs, 0.25f), (std::max)(0.8f, presCapMs));
@@ -898,6 +904,12 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
 	const bool hasLive = !willRefreshSim && wantInterp && wi.allowReplay && g_cfg.decoupledTick && m_liveViewFn &&
 	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, evalQpc, wi.frameId);
+	// Texture creation runs concurrently with camera preparation on the render thread.
+	if (IsDeviceRemoved()) {
+		if (simColorTex) simColorTex->Release();
+		m_lastCanPinReplay = false;
+		return cancel();
+	}
 	const bool simDirectBb = m_exec.Execute(m_cmdBufs[wi.slot], false, hasLive ? &liveView : nullptr, wi.mainRtv,
 	               simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,
 	               hasLive ? subTickAlpha : 1.0f, false,
@@ -941,13 +953,13 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
 		m_tsIssued[m_tsWriteIdx] = true; m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots;
 	}
-	if (canPinReplay) {
+	if (canPinReplay && !IsDeviceRemoved()) {
 		m_replaySlot = wi.slot; m_replaySlotAtomic.store(wi.slot, std::memory_order_release);
 		m_replayFrameId = wi.frameId; m_replayExecForSim = 0u; m_replayColorSrv = wi.colorSrv; m_replayMainRtv = wi.mainRtv;
 		m_replayMatchSwap = simMatchSwap; m_replayColorTex = simColorTex;
 	} else {
-		if (simColorTex) simColorTex->Release(); if (wi.colorSrv) wi.colorSrv->Release(); if (wi.mainRtv) wi.mainRtv->Release();
-		m_cmdBufs[wi.slot].ReleaseRetained(); m_slotFree[wi.slot].store(true, std::memory_order_release); SetEvent(m_slotEvents.free[wi.slot]);
+		if (simColorTex) simColorTex->Release();
+		retire();
 	}
 }
 
