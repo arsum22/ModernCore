@@ -19,6 +19,7 @@
 #include <cstdio>
 
 #include "gfx/d3d11_presenter.h"
+#include "core/config.h"
 #include "core/debug_session.h"
 
 #include <memory>
@@ -30,8 +31,15 @@ using mc::gfx::D3D11Presenter;
 struct Chain : IDXGISwapChain {
 	UINT calls = 0;
 	UINT lastFlags = 0;
+	void (*onPresent)(void *) = nullptr;
+	void *user = nullptr;
 	HRESULT STDMETHODCALLTYPE Present(UINT, UINT flags) override {
 		lastFlags = flags;
+		if (onPresent) {
+			++calls;
+			onPresent(user);
+			return S_OK;
+		}
 		return ++calls == 1 ? DXGI_ERROR_INVALID_CALL : S_OK;
 	}
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **) override { return E_NOINTERFACE; }
@@ -70,6 +78,96 @@ template<auto chain, auto submit> struct Probe {
 template<auto chain, auto submit> Probe<chain, submit> Probe<chain, submit>::instance{};
 template struct Probe<&D3D11Presenter::m_swapChain, &D3D11Presenter::PresentSwapChain>;
 
+struct SlotCheck {
+	D3D11Presenter *presenter;
+	HANDLE free, executed;
+	unsigned originalRetired = 0, nextRetired = 0;
+	int reacquired = -1;
+	bool async = false, ready = false;
+
+	static void AddRetired(void *user) { ++*static_cast<unsigned *>(user); }
+	static void WhilePresenting(void *user) {
+		auto &s = *static_cast<SlotCheck *>(user);
+		const bool isFree = WaitForSingleObject(s.free, 0) == WAIT_OBJECT_0;
+		s.ready = isFree == s.async && WaitForSingleObject(s.executed, 0) == WAIT_TIMEOUT &&
+		          s.originalRetired == (s.async ? 1u : 0u);
+		if (s.async && s.ready)
+			s.presenter->AcquireWriteSlot(s.reacquired).RetainCustom(&s.nextRetired, AddRetired);
+	}
+};
+
+struct SlotFixture {
+	friend bool CheckSlot(SlotFixture, D3D11Presenter &, Chain &);
+};
+
+template<auto Swap, auto Device, auto Context, auto Exec, auto Backbuffer, auto Rtv, auto Slots, auto Free,
+         auto Thread, auto Entry, auto Wake, auto Sync, auto Next, auto Buffers>
+struct SlotAccess {
+	friend bool CheckSlot(SlotFixture, D3D11Presenter &p, Chain &swap) {
+		if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+		                             D3D11_SDK_VERSION, &(p.*Device), nullptr, &(p.*Context))) ||
+		    !(p.*Exec).Init(p.*Device, p.*Context) || !(p.*Slots).Init())
+			return false;
+		const D3D11_TEXTURE2D_DESC desc{16, 16, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0},
+		                              D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+		if (FAILED((p.*Device)->CreateTexture2D(&desc, nullptr, &(p.*Backbuffer))) ||
+		    FAILED((p.*Device)->CreateRenderTargetView(p.*Backbuffer, nullptr, &(p.*Rtv))))
+			return false;
+		ID3D11Texture2D *scene = nullptr;
+		ID3D11ShaderResourceView *srv = nullptr;
+		if (FAILED((p.*Device)->CreateTexture2D(&desc, nullptr, &scene))) return false;
+		const auto sceneHr = (p.*Device)->CreateShaderResourceView(scene, nullptr, &srv);
+		scene->Release();
+		if (FAILED(sceneHr)) return false;
+		for (auto &free : p.*Free) free.store(true);
+		p.*Wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		p.*Sync = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		if (!(p.*Wake) || !(p.*Sync)) { srv->Release(); return false; }
+		p.*Swap = &swap;
+		p.*Thread = CreateThread(nullptr, 0, Entry, &p, 0, nullptr);
+		if (!(p.*Thread)) { srv->Release(); return false; }
+
+		bool ok = true;
+		for (bool async : {true, false}) {
+			int slot = -1;
+			auto &commands = p.AcquireWriteSlot(slot);
+			SlotCheck check{&p, (p.*Slots).free[slot], (p.*Slots).executed[slot]};
+			check.async = async;
+			swap.user = &check;
+			swap.onPresent = SlotCheck::WhilePresenting;
+			commands.RetainCustom(&check.originalRetired, SlotCheck::AddRetired);
+			// Start the synthetic producer at this slot so Present can immediately hand it back.
+			p.*Next = slot;
+			mc::g_cfg.asyncPresent = async;
+			p.SubmitSlot(slot, srv, nullptr, false, nullptr, async ? 1u : 2u, false);
+			if (async) p.Drain();
+			ok = ok && check.ready && check.reacquired == (async ? slot : -1) &&
+			     check.originalRetired == 1 && check.nextRetired == 0 &&
+			     WaitForSingleObject(check.executed, 0) == (async ? WAIT_TIMEOUT : WAIT_OBJECT_0);
+			if (check.reacquired >= 0)
+				(p.*Buffers)[check.reacquired].ReleaseRetained();
+		}
+		srv->Release();
+		swap.user = nullptr;
+		swap.onPresent = nullptr;
+		return ok && swap.calls == 2;
+	}
+};
+using P = D3D11Presenter;
+template struct SlotAccess<&P::m_swapChain, &P::m_dev, &P::m_ctx, &P::m_exec, &P::m_bbTex, &P::m_bbRtv,
+                           &P::m_slotEvents, &P::m_slotFree, &P::m_thread, &P::ThreadEntry,
+                           &P::m_evWake, &P::m_evSyncDone, &P::m_nextSlot, &P::m_cmdBufs>;
+
+bool TestSlotAtPresent()
+{
+	Chain swap;
+	auto presenter = std::make_unique<P>();
+	const bool ok = CheckSlot(SlotFixture{}, *presenter, swap);
+	presenter->Shutdown();
+	if (!ok) std::puts("FAIL: Present must release the old slot before sync completion and leave reused commands intact");
+	return ok;
+}
+
 bool TestRetry()
 {
 	Chain swap;
@@ -92,6 +190,7 @@ bool TestRetry()
 int main()
 {
 	if (!TestRetry()) return 2;
+	if (!TestSlotAtPresent()) return 5;
 	using mc::gfx::PresentFpsAccounting;
 	PresentFpsAccounting stats{};
 	stats.RecordMode(S_OK, 0, true, false);

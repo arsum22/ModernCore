@@ -372,10 +372,10 @@ void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID
 		return;
 	if (colorSrv) colorSrv->AddRef();
 	if (mainRtv)  mainRtv->AddRef();
+	AcquireSRWLockExclusive(&m_queueLock);
 	m_slotFree[slot].store(false, std::memory_order_release);
 	const HANDLE executed = m_slotEvents.Begin(slot, g_cfg.asyncPresent);
 
-	AcquireSRWLockExclusive(&m_queueLock);
 	m_pendingWork[m_qTail] = { slot, colorSrv, mainRtv, releaseQueue, frameId, isMinimized, allowReplay, preserveReplay, executed };
 	m_qTail = (m_qTail + 1) % kNumSlots;
 	++m_qCount;
@@ -409,17 +409,15 @@ void D3D11Presenter::BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *m
 {
 	if (!fn || !CanSubmitSync())
 		return;
-	if (slot >= 0 && slot < kNumSlots) {
-		if (mainRtv) mainRtv->AddRef();
-		m_slotFree[slot].store(false, std::memory_order_release);
-		m_slotEvents.Begin(slot, true);
-	}
+	if (slot >= 0 && slot < kNumSlots && mainRtv) mainRtv->AddRef();
 	m_inSyncWait = true;
 	ResetEvent(m_evSyncDone);
 	// Enqueue flush WorkItem AND sync readback atomically under one lock so RenderThread never sneaks a
 	// 1080p Replay + Present frame between the offscreen flush and CopySubresourceRegion/Map(READ).
 	AcquireSRWLockExclusive(&m_queueLock);
 	if (slot >= 0 && slot < kNumSlots) {
+		m_slotFree[slot].store(false, std::memory_order_release);
+		m_slotEvents.Begin(slot, true);
 		m_pendingWork[m_qTail] = { slot, nullptr, mainRtv, releaseQueue, frameId, true, false, preserveReplay };
 		m_qTail = (m_qTail + 1) % kNumSlots;
 		++m_qCount;
@@ -626,7 +624,7 @@ void D3D11Presenter::NoteSwapChainLoss(const char *source, HRESULT hr)
 	}
 }
 
-void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs)
+void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs, int releaseSlot)
 {
 	if (!m_swapChain || !m_bbRtv || IsDeviceRemoved()) {
 		if (endRepTs && m_ctx && m_repTsEnd[m_repTsWriteIdx] && m_repTsDisjoint[m_repTsWriteIdx]) {
@@ -635,6 +633,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 			m_repTsIssued[m_repTsWriteIdx] = true;
 			m_repTsWriteIdx ^= 1u;
 		}
+		if (releaseSlot >= 0) ReleaseCommandSlot(releaseSlot);
 		return;
 	}
 
@@ -751,6 +750,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 
 	float presMs = 0.0f;
 	int64_t endQpc = 0;
+	// Only compositing can still use the command slot. DXGI reads the finished backbuffer.
+	if (releaseSlot >= 0) ReleaseCommandSlot(releaseSlot);
 	if (m_needSwapRecreate.load(std::memory_order_acquire)) { UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, 0.0f, endQpc, fromReplay, E_FAIL); return; }
 	const HRESULT hr = PresentSwapChain(flags, fromReplay && (noTear == 0), true, presMs, endQpc);
 	g_stallProgress.Present(static_cast<uint32_t>(GetTickCount64()), static_cast<uint32_t>(m_lastFrameId),
@@ -773,6 +774,16 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, presMs, endQpc, fromReplay, hr);
 }
 
+void D3D11Presenter::ReleaseCommandSlot(int slot)
+{
+	m_cmdBufs[slot].ReleaseRetained();
+	// A producer that sees the atomic flag must not reset the free event before this signal.
+	AcquireSRWLockExclusive(&m_queueLock);
+	m_slotFree[slot].store(true, std::memory_order_release);
+	SetEvent(m_slotEvents.free[slot]);
+	ReleaseSRWLockExclusive(&m_queueLock);
+}
+
 void D3D11Presenter::ReleaseReplaySlot()
 {
 	if (m_replaySlot < 0) return;
@@ -781,9 +792,7 @@ void D3D11Presenter::ReleaseReplaySlot()
 	if (m_replayColorSrv) { m_replayColorSrv->Release(); m_replayColorSrv = nullptr; }
 	if (m_replayColorTex) { m_replayColorTex->Release(); m_replayColorTex = nullptr; }
 	if (m_replayMainRtv)  { m_replayMainRtv->Release();  m_replayMainRtv  = nullptr; }
-	m_cmdBufs[m_replaySlot].ReleaseRetained();
-	m_slotFree[m_replaySlot].store(true, std::memory_order_release);
-	SetEvent(m_slotEvents.free[m_replaySlot]);
+	ReleaseCommandSlot(m_replaySlot);
 	m_replaySlot = -1; m_lastCanPinReplay = false; m_replayFrameId = 0; m_replayMatchSwap = false;
 	m_replaySlotAtomic.store(-1, std::memory_order_release);
 }
@@ -792,12 +801,11 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 {
 	// Replay can lose the device while the next simulation slot is already queued.
 	// Retire the slot normally so both synchronous submissions and slot waiters can finish.
+	bool slotReleased = false;
 	auto retire = [&] {
 		if (wi.colorSrv) wi.colorSrv->Release();
 		if (wi.mainRtv)  wi.mainRtv->Release();
-		m_cmdBufs[wi.slot].ReleaseRetained();
-		m_slotFree[wi.slot].store(true, std::memory_order_release);
-		SetEvent(m_slotEvents.free[wi.slot]);
+		if (!slotReleased) ReleaseCommandSlot(wi.slot);
 	};
 	auto cancel = [&] {
 		if (!wi.preserveReplay && wi.releaseQueue && wi.frameId >= 3u)
@@ -964,7 +972,9 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 					m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
 					m_tsIssued[m_tsWriteIdx] = true; m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots; gpuQEnded = true;
 				}
-				PresentBackbuffer(fbDirect ? nullptr : wi.colorSrv);
+				// A synchronous caller still owns the slot's completion event while it waits.
+				slotReleased = !canPinReplay && !wi.executed;
+				PresentBackbuffer(fbDirect ? nullptr : wi.colorSrv, false, false, slotReleased ? wi.slot : -1);
 			}
 		}
 	}

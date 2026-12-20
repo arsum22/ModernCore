@@ -157,7 +157,8 @@ private:
 	bool PauseForMainThreadSwapOp();
 	void ResumeFromMainThreadSwapOp();
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
-	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
+	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false,
+	                       int releaseSlot = -1);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
 	void NoteSwapChainLoss(const char *source, HRESULT hr);
 	void FinishSwapResize(HRESULT hr, UINT width, UINT height);
@@ -169,6 +170,7 @@ private:
 	void DrainStaticTexUploads(int64_t budgetQpc, bool interleaveReplay = false);
 	void DiscardStaticTexUploads();
 	void ReleaseReplaySlot();
+	void ReleaseCommandSlot(int slot);
 	void ExecutePresent(const WorkItem &wi);
 	bool RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirectBb, bool endGpuQ);
 	bool ExecuteDecoupledReplay(bool sleepIfIdle = true, bool awaitingShader = false);
