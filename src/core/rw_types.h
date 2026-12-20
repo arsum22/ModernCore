@@ -194,6 +194,37 @@ static_assert(offsetof(RpGeometry, refCount) == 0x0E, "RpGeometry::refCount mism
 static_assert(offsetof(RpGeometry, mesh) == 0x54, "RpGeometry::mesh mismatch");
 static_assert(sizeof(RpGeometry) == 0x60, "RpGeometry size mismatch");
 
+// Geometry-owned RwResEntry and its D3D9 header, followed by numMeshes records.
+struct D3D9GeometryEntry {
+	struct Stream {
+		void     *vertexBuffer;
+		uint32_t  offset;
+		uint32_t  stride;
+		uint16_t  geometryFlags;
+		uint8_t   managed;
+		uint8_t   dynamicLock;
+	};
+	RwLLLink    link;
+	uint32_t    size;
+	RpGeometry *owner;
+	void      **ownerRef;
+	uintptr_t   destroyNotify;
+	uint32_t    serialNumber;
+	uint32_t    numMeshes;
+	void       *indexBuffer;
+	uint32_t    primitiveType;
+	Stream      streams[2];
+	uint32_t    useOffsets;
+	void       *vertexDeclaration;
+	uint32_t    totalIndices;
+	uint32_t    totalVertices;
+};
+static_assert(offsetof(D3D9GeometryEntry, serialNumber) == 0x18);
+static_assert(offsetof(D3D9GeometryEntry, streams[0].geometryFlags) == 0x34);
+static_assert(offsetof(D3D9GeometryEntry, streams[1].geometryFlags) == 0x44);
+static_assert(offsetof(D3D9GeometryEntry, vertexDeclaration) == 0x4C);
+static_assert(sizeof(D3D9GeometryEntry) == 0x58);
+
 struct RxPipeline {
 	uint32_t locked;
 	uint32_t numNodes;

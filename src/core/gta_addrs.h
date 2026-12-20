@@ -130,6 +130,8 @@ constexpr uintptr_t kFxQualityAddr             = 0x00A9AE54u; // g_fx.m_nFxQuali
 
 constexpr uintptr_t kDefaultRenderCB           = 0x00756DF0u;
 constexpr uintptr_t kD3D9AtomicAllInOne        = 0x007575F0u;
+constexpr uintptr_t kD3D9DefaultInstance       = 0x007578C0u;
+constexpr uintptr_t kD3D9DefaultReinstance     = 0x00758270u;
 constexpr uintptr_t kSkinD3D9AtomicAllInOne    = 0x007C7B90u;
 constexpr uintptr_t kSkinGlobalsAtomicOff      = 0x00C978A4u;
 constexpr uintptr_t kSkinGlobalsGeomOff        = 0x00C978A8u;

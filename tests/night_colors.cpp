@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "sim/cpu_opt_gta.cpp"
 #include "retained/capture_policy.h"
+#include "retained/instance_prelight.h"
 
 namespace mc {
 Config g_cfg{};
@@ -69,14 +70,28 @@ int main()
 	update(1.0f);
 	Check(ext.currentDNValue == 1.0f && !memcmp(live, night, sizeof(live)), "native fallback still sees daylight at night");
 	Check(!locks && !unlocks, "uninstanced vanilla mesh should not require an RW lock");
-	geom.repEntry = &node;
+	rw::D3D9GeometryEntry native{};
+	native.size = 0x40 + 0x24;
+	native.owner = &geom;
+	native.ownerRef = &geom.repEntry;
+	native.destroyNotify = gta::kRwResEntryDestroy;
+	native.serialNumber = geom.mesh->serialNum;
+	native.numMeshes = geom.mesh->numMeshes;
+	native.streams[0] = {&node, 0, 20, 0x12, 1, 0};
+	native.vertexDeclaration = &node;
+	native.totalVertices = geom.numVertices;
+	geom.numMorphTargets = 1;
+	geom.repEntry = &native;
+	callbacks[0] = gta::kD3D9DefaultInstance;
+	callbacks[1] = gta::kD3D9DefaultReinstance;
 	geom.lockedSinceLastInst = 0;
 	update(0.5f);
 	Check(live[0].r == 63 && live[4].r == 63 && live[0].b == 90, "twilight SIMD and tail disagree with GPU");
 	Check((geom.lockedSinceLastInst & 8) != 0, "native colors not marked dirty");
-	geom.lockedSinceLastInst = 8;
 	retained::FinishRigidCapture(atom, true);
 	Check(geom.lockedSinceLastInst == 8, "retained capture hid dirty prelight from native draw");
+	Check(retained::InvalidateStalePrelight(geom, callbacks) && native.serialNumber != geom.mesh->serialNum,
+	      "day/night update reached native reinstance without a writable color stream");
 	geom.lockedSinceLastInst = 0;
 	update(0.0f);
 	Check(!memcmp(live, day, sizeof(live)), "daylight not restored");

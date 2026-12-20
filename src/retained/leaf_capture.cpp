@@ -784,10 +784,30 @@ bool TryCaptureSkinnedSeh(rw::RpAtomic *atomic)
 	}
 }
 
+void ValidatePrelightInstanceSeh(const void *node, const rw::RpGeometry &geom)
+{
+	__try {
+		const auto *callbacks = *reinterpret_cast<const uintptr_t *const *>(static_cast<const uint8_t *>(node) + 0x14);
+		if (!InvalidateStalePrelight(geom, callbacks)) return;
+	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+		if (++g_sehFaults == 3) SentinelStepDown("Invalid native prelight entries -> L2 passthrough");
+		return;
+	}
+	static bool reported = false; // [SimThread]
+	if (!reported) {
+		reported = true;
+		LogInfo("Prelight: requested RW rebuild of stale vertex layout without a COLOR0 stream");
+	}
+}
+
 int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodeParam *params)
 {
-	if (self && g_geomCache && params && params->dataParam)
-		g_geomCache->BeforeNativeInstance(static_cast<const rw::RpAtomic *>(params->dataParam)->geometry);
+	if (self && params && params->dataParam) {
+		const auto *geom = static_cast<const rw::RpAtomic *>(params->dataParam)->geometry;
+		if (g_geomCache) g_geomCache->BeforeNativeInstance(geom);
+		if (geom && geom->lockedSinceLastInst == rw::kPrelightLock && geom->repEntry)
+			ValidatePrelightInstanceSeh(self, *geom);
+	}
 
 	// Early-intercept rigid Retained atomics when RetainedStatic=1; when RetainedStatic=0,
 	// still wrap external (non-vanilla) rcb pipelines with ScopedPassthroughMotion at SimHz > 1:1.
@@ -858,7 +878,7 @@ int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodePar
 				const bool prevCap = g_leafCapturedInNode; g_leafCapturedInNode = false;
 				g_inAllInOneFallback = !allowDeleg;
 				int32_t r;
-				if (route == PrelightRoute::Observe) {
+				if (route == PrelightRoute::Observe && atomic->geometry) {
 					g_instancePrelight.Evict(atomic->geometry);
 					InstancePrelightProbe probe(*atomic->geometry);
 					r = g_origAllInOneNode(self, params);

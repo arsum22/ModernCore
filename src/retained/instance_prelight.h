@@ -1,10 +1,35 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "../core/gta_addrs.h"
 #include "../core/rw_types.h"
 #include "../gfx/vertex_write.h"
 
 namespace mc::retained {
+
+// [SimThread] GTA 0x757A9F creates COLOR0 and its stream's lock bit together.
+// Without the bit 0x757DB7 leaves both write bases null and 0x75803C still scans for COLOR0.
+inline bool InvalidateStalePrelight(const rw::RpGeometry &geom, const uintptr_t *callbacks)
+{
+	if (geom.lockedSinceLastInst != rw::kPrelightLock || !geom.repEntry ||
+	    (geom.flags & (0x03000000u | rw::kRpGeomPrelit)) != rw::kRpGeomPrelit ||
+	    geom.numMorphTargets != 1 || geom.numVertices <= 0 || !geom.preLitLum ||
+	    !geom.mesh || !geom.mesh->numMeshes || !callbacks ||
+	    callbacks[0] != gta::kD3D9DefaultInstance || callbacks[1] != gta::kD3D9DefaultReinstance)
+		return false;
+
+	auto &entry = *static_cast<rw::D3D9GeometryEntry *>(geom.repEntry);
+	if (entry.owner != &geom || entry.ownerRef != &geom.repEntry || entry.destroyNotify != gta::kRwResEntryDestroy ||
+	    entry.size != 0x40u + 0x24u * geom.mesh->numMeshes || entry.serialNumber != geom.mesh->serialNum ||
+	    entry.numMeshes != geom.mesh->numMeshes || !entry.vertexDeclaration ||
+	    ((entry.streams[0].geometryFlags | entry.streams[1].geometryFlags) & rw::kPrelightLock))
+		return false;
+
+	// 0x757646 compares against the zero-extended 16-bit mesh serial. Let RW own
+	// the free, full reinstance and lock consumption, including for offscreen passes.
+	entry.serialNumber = UINT32_MAX;
+	return true;
+}
 
 enum class PrelightRoute : uint8_t { Ordinary, Observe, Client };
 
