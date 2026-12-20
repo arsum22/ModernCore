@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "vertex_alpha.h"
 #include <stdint.h>
 
 namespace mc::retained {
@@ -25,7 +26,7 @@ enum class DrawPassKind : uint8_t {
 
 inline bool BlendsVertexAlpha(const DrawPassInputs &in)
 {
-	return in.hasVertexAlpha && in.hasPrelit;
+	return VertAlphaBlends(in.hasVertexAlpha, in.hasPrelit);
 }
 
 inline bool IsTranslucentDraw(const DrawPassInputs &in)
