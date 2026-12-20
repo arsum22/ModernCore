@@ -25,13 +25,16 @@ int main()
 		}
 	}
 	// Extra sectors run before the native scan. An unloaded model must not consume its scan code.
-	alignas(void *) uint8_t entity[64]{}, model[64]{};
+	// A resident RenderWare object can have a zero low address byte.
+	alignas(256) uint8_t entity[64]{};
+	alignas(void *) uint8_t model[64]{};
+	auto &modelObject = *reinterpret_cast<void **>(model + 0x1C);
 	void *models[] = {nullptr, model};
 	int marked = 0, requests = 0, draws = 0;
 	auto scan = [&](int frame, bool extra) {
 		if (marked == frame || (extra && !mc::sim::ReplayEntityResident(entity, 1, models, 2, models))) return;
 		marked = frame;
-		if (model[0x1C]) ++draws;
+		if (modelObject) ++draws;
 		else ++requests;
 	};
 	scan(1, true);
@@ -39,7 +42,7 @@ int main()
 	scan(1, false);
 	scan(1, false);
 	if (requests != 1 || marked != 1) ++failures;
-	*reinterpret_cast<void **>(model + 0x1C) = entity;
+	modelObject = entity;
 	scan(2, true);
 	scan(2, false);
 	if (draws != 1 || requests != 1) ++failures;
