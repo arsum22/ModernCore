@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "overlay_controller.h"
 #include "overlay_model.h"
+#include "numeric_edit.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -713,31 +714,25 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 				return true;
 			}
 			char typed = 0;
-			const bool mods = ((GetKeyState(VK_CONTROL) & 0x8000) != 0) ||
-			                  ((GetKeyState(VK_MENU) & 0x8000) != 0) ||
-			                  ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
-			if (editingCommand) {
-				BYTE keys[256]{};
-				wchar_t text[4]{};
-				// The message hook consumes key-down before TranslateMessage can generate WM_CHAR.
-				if (GetKeyboardState(keys) &&
-				    ToUnicodeEx(static_cast<UINT>(wp), (static_cast<UINT>(lp) >> 16u) & 0xFFu,
-				                keys, text, _countof(text), 4u, GetKeyboardLayout(0)) == 1 &&
-				    text[0] <= L'~') {
+			BYTE keys[256]{};
+			wchar_t text[4]{};
+			// This hook consumes the key before TranslateMessage can generate WM_CHAR.
+			if (GetKeyboardState(keys) &&
+			    ToUnicodeEx(static_cast<UINT>(wp), (static_cast<UINT>(lp) >> 16u) & 0xFFu,
+			                keys, text, _countof(text), 4u, GetKeyboardLayout(0)) == 1) {
+				if (!editingCommand) {
+					typed = NumericEditChar(text[0], g_st.editSelectAll ? 0 : g_st.editLen);
+				} else if (text[0] <= L'~') {
 					const char keyText[] = {static_cast<char>(text[0]), '\0'};
 					if (IsValidSampCommandName(keyText)) typed = keyText[0];
 				}
-			} else if (!mods && wp >= '0' && wp <= '9') {
-				typed = static_cast<char>(wp);
-			} else if (!mods && wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) {
-				typed = static_cast<char>('0' + (wp - VK_NUMPAD0));
 			}
 			if (typed != 0) {
 				if (g_st.editSelectAll) {
 					g_st.editLen = 0;
 					g_st.editSelectAll = false;
 				}
-				if (g_st.editLen < (editingCommand ? static_cast<int32_t>(sizeof(g_st.editBuf) - 1u) : 5)) {
+				if (g_st.editLen < (editingCommand ? static_cast<int32_t>(sizeof(g_st.editBuf) - 1u) : 6)) {
 					g_st.editBuf[g_st.editLen++] = typed;
 					g_st.editBuf[g_st.editLen]   = '\0';
 				}
