@@ -425,7 +425,7 @@ void D3D11Presenter::AcquireBackbuffer()
 {
 	if (m_bbRtv) { m_bbRtv->Release(); m_bbRtv = nullptr; }
 	if (m_bbTex) { m_bbTex->Release(); m_bbTex = nullptr; }
-	if (!m_swapChain || !m_dev || IsDeviceRemoved()) return;
+	if (!m_swapChain || !m_dev || IsDeviceRemoved() || m_needSwapRecreate.load(std::memory_order_acquire)) return;
 	if (SUCCEEDED(m_swapChain->GetBuffer(0, IID_PPV_ARGS(&m_bbTex))) && m_bbTex)
 		m_dev->CreateRenderTargetView(m_bbTex, nullptr, &m_bbRtv);
 	m_replayMatchSwap     = false;
@@ -590,6 +590,21 @@ void D3D11Presenter::HandleDeviceLoss(const char *source, HRESULT hr, HRESULT re
 	SentinelOnTdr();
 }
 
+void D3D11Presenter::NoteSwapChainLoss(const char *source, HRESULT hr)
+{
+	const HRESULT reason = m_dev ? m_dev->GetDeviceRemovedReason() : hr;
+	if (FAILED(reason)) {
+		HandleDeviceLoss(source, hr, reason);
+		return;
+	}
+	// A display/MUX switch can invalidate just the swap chain. Never clear a concurrent device loss.
+	if (!IsDeviceRemoved() && !m_needSwapRecreate.exchange(true, std::memory_order_acq_rel)) {
+		m_fseSyncDue.store(true, std::memory_order_release);
+		LogWarn("D3D11Presenter: %s invalidated swapchain (hr=0x%08X, reason=0x%08X) -> auto-recreating",
+		        source, static_cast<unsigned>(hr), static_cast<unsigned>(reason));
+	}
+}
+
 void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs)
 {
 	if (!m_swapChain || !m_bbRtv || m_deviceRemoved.load(std::memory_order_acquire)) {
@@ -732,17 +747,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 		m_emaPresentMs.store(m_localEmaPresMs, std::memory_order_relaxed);
 	}
 
-	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-		const HRESULT reason = m_dev ? m_dev->GetDeviceRemovedReason() : hr;
-		if (reason == S_OK && !m_deviceRemoved.load(std::memory_order_acquire)) {
-			if (!m_needSwapRecreate.exchange(true, std::memory_order_acq_rel)) {
-				m_fseSyncDue.store(true, std::memory_order_release);
-				LogWarn("D3D11Presenter: display/MUX switch invalidated swapchain (hr=0x%08X, reason=0x00000000) -> auto-recreating", static_cast<unsigned>(hr));
-			}
-		} else {
-			HandleDeviceLoss("Present", hr, reason);
-		}
-	}
+	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+		NoteSwapChainLoss("Present", hr);
 	UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, presMs, endQpc, fromReplay, hr);
 }
 

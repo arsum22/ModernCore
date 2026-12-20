@@ -817,11 +817,8 @@ void D3D11Presenter::FinishSwapResize(HRESULT hr, UINT width, UINT height)
 		return;
 	}
 	if (IsTextureDeviceLoss(hr)) {
-		const HRESULT reason = m_dev ? m_dev->GetDeviceRemovedReason() : hr;
-		if (FAILED(reason)) {
-			HandleDeviceLoss("ResizeBuffers", hr, reason);
-			return;
-		}
+		NoteSwapChainLoss("ResizeBuffers", hr);
+		return;
 	}
 	Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed);
 	LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X)",
@@ -830,39 +827,53 @@ void D3D11Presenter::FinishSwapResize(HRESULT hr, UINT width, UINT height)
 
 void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 {
-	if (!m_swapChain || IsDeviceRemoved() || m_inMainSwapOp.load(std::memory_order_acquire)) return;
+	if (IsDeviceRemoved() || m_inMainSwapOp.load(std::memory_order_acquire)) return;
 	const UINT w = (std::max)(width, 64u), h = (std::max)(height, 64u);
 	if (!force && m_isExclusiveFs.load(std::memory_order_acquire)) {
 		const UINT gw = m_gameW.load(std::memory_order_relaxed), gh = m_gameH.load(std::memory_order_relaxed);
 		if (gw >= 64u && gh >= 64u && (w != gw || h != gh)) return;
 	}
-	if (!NeedsSwapResize(force, w, h, m_swapW, m_swapH)) return;
+	// WM_SIZE can arrive again before the next Present services a pending recreation.
+	auto deferResize = [&]() {
+		if (!m_needSwapRecreate.load(std::memory_order_acquire)) return false;
+		m_recreateW = w;
+		m_recreateH = h;
+		return true;
+	};
+	if (deferResize() || !m_swapChain || !NeedsSwapResize(force, w, h, m_swapW, m_swapH)) return;
 	IssueReportNotifyDeviceReset();
 	if (GetCurrentThreadId() == m_hwndThreadId && PauseForMainThreadSwapOp()) {
-		if (!IsDeviceRemoved()) {
+		if (!IsDeviceRemoved() && !m_needSwapRecreate.load(std::memory_order_acquire)) {
 			const HRESULT hr = m_swapChain->ResizeBuffers(SwapBufferCount(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
 			DebugSessionRecordResetEvent(w, h, !m_isExclusiveFs.load(std::memory_order_relaxed), m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeMain");
 			FinishSwapResize(hr, w, h);
 		}
 		ResumeFromMainThreadSwapOp();
+		deferResize();
 		return;
 	}
 	struct ResizeCtx { D3D11Presenter *self; UINT w, h; bool force; };
 	ResizeCtx rc{ this, w, h, force };
 	RunSyncOnRenderThread([](void *u, ID3D11Device *, ID3D11DeviceContext *) {
 		auto *c = static_cast<ResizeCtx *>(u); auto *s = c->self;
-		if (!s->m_swapChain || s->IsDeviceRemoved() || (!c->force && c->w == s->m_swapW && c->h == s->m_swapH)) return;
+		if (!s->m_swapChain || s->IsDeviceRemoved() || s->m_needSwapRecreate.load(std::memory_order_acquire) ||
+		    (!c->force && c->w == s->m_swapW && c->h == s->m_swapH)) return;
 		s->ReleaseBackbuffer();
 		const HRESULT hr = s->m_swapChain->ResizeBuffers(s->SwapBufferCount(), c->w, c->h, DXGI_FORMAT_B8G8R8A8_UNORM, s->m_swapChainFlags);
 		DebugSessionRecordResetEvent(c->w, c->h, !s->m_isExclusiveFs.load(std::memory_order_relaxed), s->m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeSync");
 		s->FinishSwapResize(hr, c->w, c->h);
 		s->AcquireBackbuffer();
 	}, &rc);
+	deferResize();
 }
 
 bool D3D11Presenter::RecreateSwapChainMain()
 {
-	if (!m_dev || !m_hwnd || !PauseForMainThreadSwapOp()) return false;
+	if (!m_dev || !m_hwnd || IsDeviceRemoved() || !PauseForMainThreadSwapOp()) return false;
+	if (IsDeviceRemoved()) {
+		ResumeFromMainThreadSwapOp();
+		return false;
+	}
 	// Keep Present blocked until the render thread has actually parked.
 	m_needSwapRecreate.store(false, std::memory_order_release);
 	if (m_swapChain) {
@@ -873,8 +884,16 @@ bool D3D11Presenter::RecreateSwapChainMain()
 	m_isExclusiveFs.store(false, std::memory_order_release);
 	IDXGIFactory1 *newFac = nullptr;
 	if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&newFac))) && newFac) { if (m_factory) m_factory->Release(); m_factory = newFac; }
-	const UINT rw = (std::max)(m_swapW, 64u), rh = (std::max)(m_swapH, 64u);
+	const UINT rw = m_recreateW ? m_recreateW : (std::max)(m_swapW, 64u);
+	const UINT rh = m_recreateH ? m_recreateH : (std::max)(m_swapH, 64u);
 	const bool ok = CreateSwapChainAndBackbuffer(rw, rh);
+	if (ok) {
+		m_swapW = rw;
+		m_swapH = rh;
+		m_recreateW = m_recreateH = 0;
+	} else {
+		m_needSwapRecreate.store(true, std::memory_order_release);
+	}
 	ResumeFromMainThreadSwapOp();
 	if (ok) { m_swapRecreateFailCnt = 0u; LogInfo("D3D11Presenter: swapchain recreated after display/MUX switch (%ux%u)", rw, rh); }
 	else {
@@ -882,7 +901,7 @@ bool D3D11Presenter::RecreateSwapChainMain()
 		if (nowMs - m_swapRecreateLastFailMs > 10000ull) m_swapRecreateFailCnt = 0u;
 		m_swapRecreateLastFailMs = nowMs;
 		if (++m_swapRecreateFailCnt >= 3u) { m_deviceRemoved.store(true, std::memory_order_release); LogError("D3D11Presenter: swapchain recreate failed %u times", m_swapRecreateFailCnt); SentinelOnTdr(); }
-		else { m_needSwapRecreate.store(true, std::memory_order_release); m_fseSyncDue.store(true, std::memory_order_release); }
+		else m_fseSyncDue.store(true, std::memory_order_release);
 	}
 	return ok;
 }
@@ -895,7 +914,7 @@ bool D3D11Presenter::FseOwnsDisplayMode() const
 
 void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit)
 {
-	if (!m_dev || !m_hwnd || GetCurrentThreadId() != m_hwndThreadId) return;
+	if (!m_dev || !m_hwnd || IsDeviceRemoved() || GetCurrentThreadId() != m_hwndThreadId) return;
 	if (m_inSyncWait || m_inMainSwapOp.load(std::memory_order_acquire)) { m_fseSyncDue.store(true, std::memory_order_release); return; }
 	if (m_needSwapRecreate.load(std::memory_order_acquire)) {
 		if (!RecreateSwapChainMain()) return;

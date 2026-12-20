@@ -100,15 +100,56 @@ int main()
 
 	p.m_deviceRemoved.store(false);
 	chain.resizes = chain.acquires = 0;
-	chain.resizeResult = DXGI_ERROR_INVALID_CALL;
-	p.ResizeSwapChain(1920, 1200, true);
-	check(!p.IsDeviceRemoved() && chain.resizes == 1 && chain.acquires == 1,
-	      "FAIL: transient resize stopped a usable swap chain");
+	for (const auto failure : {DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_ERROR_ACCESS_LOST,
+	                           DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI_ERROR_NONEXCLUSIVE, E_OUTOFMEMORY}) {
+		chain.resizes = chain.acquires = 0;
+		chain.resizeResult = failure;
+		p.ResizeSwapChain(1920, 1200, true);
+		check(!p.IsDeviceRemoved() && !p.m_needSwapRecreate.load() && chain.resizes == 1 && chain.acquires == 1,
+		      "FAIL: transient resize stopped a usable swap chain");
+	}
 	chain.resizeResult = S_OK;
 	p.ResizeSwapChain(1280, 720, true);
 	check(p.SwapWidth() == 1280 && p.SwapHeight() == 720 && !p.IsDeviceRemoved(),
 	      "FAIL: successful resize lost its dimensions or marked device lost");
 
+	// During a display switch DXGI can lose just the swap chain. WARP still reports S_OK.
+	for (const auto failure : {DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET}) {
+		for (const DWORD owner : {GetCurrentThreadId(), DWORD{0}}) {
+			p.m_hwndThreadId = owner;
+			p.m_needSwapRecreate.store(false);
+			p.m_fseSyncDue.store(false);
+			chain.resizes = chain.acquires = 0;
+			chain.resizeResult = failure;
+			p.ResizeSwapChain(1920, 1200, true);
+			check(!p.IsDeviceRemoved() && p.m_needSwapRecreate.load() && p.m_fseSyncDue.load(),
+			      "FAIL: invalid swap chain on a healthy device did not schedule recreation");
+			check(chain.resizes == 1 && chain.acquires == 0 && p.SwapWidth() == 1280,
+			      "FAIL: attempted GetBuffer on an invalidated swap chain");
+			p.ResizeSwapChain(1920, 1200, true);
+			check(chain.resizes == 1, "FAIL: repeated resize before scheduled recreation");
+		}
+	}
+	p.m_hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 640, 360, nullptr, nullptr, nullptr, nullptr);
+	if (!p.m_hwnd || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&p.m_factory)))) return 6;
+	p.m_hwndThreadId = GetCurrentThreadId();
+	p.ResizeSwapChain(640, 360, true);
+	p.SyncExclusiveFullscreenMain(false);
+	check(!p.m_needSwapRecreate.load() && p.m_bbRtv && p.m_bbTex,
+	      "FAIL: real WARP backbuffer unavailable after display transition");
+	D3D11_TEXTURE2D_DESC desc{};
+	if (p.m_bbTex) p.m_bbTex->GetDesc(&desc);
+	check(desc.Width == 640 && desc.Height == 360 && p.SwapWidth() == 640 && p.SwapHeight() == 360,
+	      "FAIL: recreation dropped the most recent resize");
+	if (p.m_bbRtv) { p.m_bbRtv->Release(); p.m_bbRtv = nullptr; }
+	if (p.m_bbTex) { p.m_bbTex->Release(); p.m_bbTex = nullptr; }
+	if (p.m_swapChain) p.m_swapChain->Release();
+	p.m_factory->Release();
+	p.m_factory = nullptr;
+	DestroyWindow(p.m_hwnd);
+	p.m_hwnd = nullptr;
+	p.m_swapChain = &chain;
+	p.m_hwndThreadId = 0;
 	p.m_dev = nullptr;
 	chain.resizes = chain.acquires = 0;
 	chain.resizeResult = DXGI_ERROR_DEVICE_REMOVED;
@@ -116,7 +157,7 @@ int main()
 	check(p.IsDeviceRemoved() && chain.resizes == 1 && chain.acquires == 0,
 	      "FAIL: device loss during ResizeBuffers was ignored");
 	p.ResizeSwapChain(1920, 1200, true);
-	check(chain.resizes == 1 && p.SwapWidth() == 1280 && p.SwapHeight() == 720,
+	check(chain.resizes == 1 && p.SwapWidth() == 640 && p.SwapHeight() == 360,
 	      "FAIL: loss was retried or published an unsuccessful size");
 
 	p.m_stop.store(true, std::memory_order_release);

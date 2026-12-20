@@ -155,6 +155,7 @@ private:
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
+	void NoteSwapChainLoss(const char *source, HRESULT hr);
 	void FinishSwapResize(HRESULT hr, UINT width, UINT height);
 	void SyncGammaLutOnRenderThread();
 	HRESULT PresentSwapChain(UINT flags, bool fromReplay, bool recordPace, float &outPresMs, int64_t &outEndQpc);
@@ -334,6 +335,7 @@ private:
 	std::atomic<bool>         m_fseOverlayActive{false};
 	FseExternalDropState      m_fseDropState{};
 	std::atomic<bool>         m_needSwapRecreate{false};
+	UINT                      m_recreateW = 0, m_recreateH = 0; // [MainThread] latest deferred resize
 	std::atomic<bool>         m_trimRequested{false};
 	uint32_t                  m_swapRecreateFailCnt = 0u;
 	uint64_t                  m_swapRecreateLastFailMs = 0ull;
