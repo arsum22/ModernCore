@@ -20,20 +20,20 @@ inline constexpr int32_t kHrAccessLost            = static_cast<int32_t>(0x887A0
 inline constexpr int32_t kHrStatusOccluded        = static_cast<int32_t>(0x087A0001u);
 
 // The device is gone for good: Present reports the same HRESULTs, and nothing can be recreated in place.
-inline bool IsSwapChainDeviceLoss(int32_t hr)
+inline constexpr bool IsSwapChainDeviceLoss(int32_t hr)
 {
 	return hr == kHrDeviceRemoved || hr == kHrDeviceReset || hr == kHrDeviceHung;
 }
 
 // Resolves itself once the in-flight frame or the pending mode change completes. Latching these would
 // disable the D3D11 path on an ordinary windowed resize, which races the render thread by design.
-inline bool IsTransientSwapFailure(int32_t hr)
+inline constexpr bool IsTransientSwapFailure(int32_t hr)
 {
 	return hr == kHrInvalidCall || hr == kHrWasStillDrawing || hr == kHrAccessLost ||
 	       hr == kHrNotCurrentlyAvailable || hr == kHrNonexclusive || hr == kHrStatusOccluded;
 }
 
-inline bool ShouldLatchSwapChainLoss(int32_t hr)
+inline constexpr bool ShouldLatchSwapChainLoss(int32_t hr)
 {
 	return hr < 0 && IsSwapChainDeviceLoss(hr);
 }
