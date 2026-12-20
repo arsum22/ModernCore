@@ -9,6 +9,9 @@ namespace mc {
 JobSystem &JobSystem::Instance() { static JobSystem pool; return pool; }
 void JobSystem::Shutdown() {}
 void JobSystem::ParallelFor(uint32_t count, uint32_t, RangeFn fn, void *ctx) { fn(0, count, ctx); }
+// d3d11_formats.cpp is compiled in directly; RefuseUnsupportedFormat() logs one line per format.
+void LogWarn(const char *, ...) {}
+void LogInfo(const char *, ...) {}
 }
 
 namespace mc::gfx {
