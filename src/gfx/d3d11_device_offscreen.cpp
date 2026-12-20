@@ -521,7 +521,7 @@ ID3D11Texture2D *D3D11Presenter::ResolveMainReadbackTex(ID3D11Texture2D *fallbac
 bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uint32_t subres, uint32_t w, uint32_t h,
                                               uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times)
 {
-	if (!mainColorTex || !dst || w == 0 || h == 0) return false;
+	if (!mainColorTex || !dst || w == 0 || h == 0 || IsDeviceRemoved()) return false;
 	struct FbCtx {
 		D3D11Presenter  *self;
 		ID3D11Texture2D *mainTex;
@@ -534,6 +534,7 @@ bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uin
 	RunSyncOnRenderThread([](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 		auto *c = static_cast<FbCtx *>(u);
 		auto *self = c->self;
+		if (self->IsDeviceRemoved()) return;
 		ID3D11Texture2D *srcTex = c->mainTex;
 		uint32_t srcSub = c->subres;
 		if (self->m_lastPresentDirectBb) {

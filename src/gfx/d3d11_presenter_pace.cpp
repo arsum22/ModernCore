@@ -720,7 +720,7 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 			m_hasStaticUploads.store(false, std::memory_order_release);
 		ReleaseSRWLockExclusive(&m_staticUpLock);
 
-		if (m_ctx && op.tex && op.data && op.w && op.h) {
+		if (m_ctx && op.tex && op.data && op.w && op.h && !IsDeviceRemoved()) {
 			if (op.isBC) {
 				m_ctx->UpdateSubresource(op.tex, op.subres, nullptr, op.data, op.rowPitch, 0);
 			} else {
@@ -1191,7 +1191,8 @@ void D3D11Presenter::ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTa
 	RunSyncOnRenderThread([](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 		auto *c = static_cast<OffCtx *>(u);
 		if (c->buf && c->buf->CmdBytes() > 0u) {
-			c->self->m_exec.ExecuteIsolatedOffscreen(*c->buf, c->mainRtv);
+			if (!c->self->IsDeviceRemoved())
+				c->self->m_exec.ExecuteIsolatedOffscreen(*c->buf, c->mainRtv);
 			c->buf->ReleaseRetained();
 		}
 		if (c->afterFn)

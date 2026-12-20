@@ -452,7 +452,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
                                         ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
                                         uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times)
 {
-	if (!dev || !dctx || !tex || !dst || w == 0 || h == 0)
+	if (!dev || !dctx || !tex || !dst || w == 0 || h == 0 || IsDeviceRemoved())
 		return false;
 	D3D11_TEXTURE2D_DESC td{};
 	tex->GetDesc(&td);
@@ -492,6 +492,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 		const int64_t fastPollLimit = (m_qpcFreq * 2LL) / 1000LL; // 2.0 ms fast-poll before interleaving a live Replay frame
 		int64_t nextReplayQpc = rbT0.QuadPart + fastPollLimit;
 		for (;;) {
+			if (IsDeviceRemoved()) return false;
 			hr = dctx->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
 			if (hr != DXGI_ERROR_WAS_STILL_DRAWING) break;
 			QueryPerformanceCounter(&rbNow);
@@ -501,6 +502,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 			}
 			RenderHeartbeat();
 			if (m_stop.load(std::memory_order_acquire) || !ExecuteDecoupledReplay(false)) {
+				if (IsDeviceRemoved()) return false;
 				hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
 				break;
 			}
@@ -529,7 +531,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 bool D3D11Presenter::ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
                                       uint8_t *dst, uint32_t dstPitch, bool preserveReplay, bool resolveMain, ReadbackTimes *times)
 {
-	if (!tex || !dst || w == 0 || h == 0)
+	if (!tex || !dst || w == 0 || h == 0 || IsDeviceRemoved())
 		return false;
 	struct RbCtx {
 		D3D11Presenter  *self;
@@ -607,7 +609,7 @@ void D3D11Presenter::NoteSwapChainLoss(const char *source, HRESULT hr)
 
 void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs)
 {
-	if (!m_swapChain || !m_bbRtv || m_deviceRemoved.load(std::memory_order_acquire)) {
+	if (!m_swapChain || !m_bbRtv || IsDeviceRemoved()) {
 		if (endRepTs && m_ctx && m_repTsEnd[m_repTsWriteIdx] && m_repTsDisjoint[m_repTsWriteIdx]) {
 			m_ctx->End(m_repTsEnd[m_repTsWriteIdx]);
 			m_ctx->End(m_repTsDisjoint[m_repTsWriteIdx]);
@@ -769,10 +771,14 @@ void D3D11Presenter::ReleaseReplaySlot()
 
 void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 {
-	// Fast non-destructive offscreen flush path: executes offscreen RT/upload commands WITHOUT destroying
-	// the pinned m_replaySlot so RenderThread keeps presenting 1000+ FPS during streaming & readback bursts!
-	if (wi.preserveReplay) {
-		m_exec.Execute(m_cmdBufs[wi.slot], false, nullptr, wi.mainRtv, nullptr, nullptr, 1.0f, true);
+	// Replay can lose the device while the next simulation slot is already queued.
+	// Retire the slot normally so both synchronous submissions and slot waiters can finish.
+	const bool removed = IsDeviceRemoved();
+	if (removed || wi.preserveReplay) {
+		if (!removed)
+			m_exec.Execute(m_cmdBufs[wi.slot], false, nullptr, wi.mainRtv, nullptr, nullptr, 1.0f, true);
+		else if (!wi.preserveReplay && wi.releaseQueue && wi.frameId >= 3u)
+			wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
 		if (wi.colorSrv) wi.colorSrv->Release();
 		if (wi.mainRtv)  wi.mainRtv->Release();
 		m_cmdBufs[wi.slot].ReleaseRetained();
