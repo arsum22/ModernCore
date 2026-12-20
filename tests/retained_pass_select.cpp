@@ -4,6 +4,7 @@
 // is set — and the lit rigid vertex shaders must keep that alpha byte.
 #include "retained/draw_pass.h"
 
+#include <fstream>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,12 +65,13 @@ void ExpectTranslucent(DrawPassInputs in, bool want, const char *what)
 }
 
 // Reads a whole source file so the shader half of the fix is guarded too.
+// std::ifstream, not fopen: MSVC /W4 /WX rejects the CRT deprecation warning (C4996).
 bool ReadFile(const char *path, char *out, size_t cap)
 {
-	FILE *f = fopen(path, "rb");
+	std::ifstream f(path, std::ios::binary);
 	if (!f) return false;
-	const size_t n = fread(out, 1u, cap - 1u, f);
-	fclose(f);
+	f.read(out, static_cast<std::streamsize>(cap - 1u));
+	const auto n = static_cast<size_t>(f.gcount());
 	out[n] = '\0';
 	return n > 0u;
 }
