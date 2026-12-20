@@ -250,7 +250,10 @@ public:
 	void ResetMotionDeltas();
 	void ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctxOverride = nullptr, uint32_t frameSeqOverride = 0u);
 	bool GetMotionDelta(uint32_t motionId, GpuMotionDelta &out) const;
-	ID3D11ShaderResourceView *MotionDeltaSrv() const { return m_motionSrv[m_ringIdx]; }
+	ID3D11ShaderResourceView *MotionDeltaSrv() const
+	{
+		return m_motionInvalid[m_ringIdx] ? nullptr : m_motionSrv[m_ringIdx];
+	}
 	uint32_t MotionDeltaCount() const { return static_cast<uint32_t>(m_motionCpuCache.size()); }
 	void EvictTexture(uint64_t texKey);
 	void TrimPools();
@@ -495,6 +498,7 @@ private:
 	void ShutdownMegaDrawResources();
 	bool InitMotionResources();
 	void ShutdownMotionResources();
+	bool WriteMotionDeltas(ID3D11DeviceContext *ctx, const GpuMotionDelta *deltas, uint32_t count);
 	void EnsureFrameCbUploaded(const RetainedFrameEnv &env, FrameCB &outCb, bool wideGpuFrustum = false);
 	bool UploadCsCb(const RetainedCsCB &csCb);
 	bool IsCpuHiZUsableFor(const RetainedFrameEnv &env, float &outDCam) const;
@@ -631,6 +635,9 @@ private:
 	uint32_t                    m_clLocalPedDrawCount     = 0u;
 	ID3D11Buffer               *m_motionBuf[kRingCount]   = {};
 	ID3D11ShaderResourceView   *m_motionSrv[kRingCount]   = {};
+	bool                       m_motionUseDefault[kRingCount] = {}; // [RenderThread]
+	bool                       m_motionInvalid[kRingCount] = {}; // [RenderThread] A DISCARD write lost this slot.
+	bool                       m_motionBindingChanged = false; // [RenderThread] Cached replay cannot use the old binding.
 	uint32_t                    m_ringIdx                 = 0;
 	uint32_t                    m_ringCount               = kRingCount;
 	bool                        m_useDefaultSrvRing       = false;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
+#include "mapped_upload.h"
 #include "../core/log.h"
 #include "../core/debug_drive.h"
 #include "../input/camera_1000hz.h"
@@ -32,6 +33,7 @@ bool RetainedGpuRenderer::InitMotionResources()
 	ResetMotionDeltas();
 
 	for (uint32_t i = 0; i < m_ringCount; ++i) {
+		m_motionUseDefault[i] = m_useDefaultSrvRing;
 		if (FAILED(m_dev->CreateBuffer(&bd, nullptr, &m_motionBuf[i])) || !m_motionBuf[i] ||
 		    FAILED(m_dev->CreateShaderResourceView(m_motionBuf[i], &sd, &m_motionSrv[i])) || !m_motionSrv[i]) {
 			LogWarn("RetainedGpu: MotionDelta buffer creation failed (slot=%u)", i);
@@ -45,8 +47,13 @@ bool RetainedGpuRenderer::InitMotionResources()
 			} else {
 				D3D11_MAPPED_SUBRESOURCE ms{};
 				if (SUCCEEDED(m_ctx->Map(m_motionBuf[i], 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-					if (ms.pData) memcpy(ms.pData, &ident, sizeof(ident));
+					const bool initialized = TryWriteMappedUpload(ms.pData, &ident, sizeof(ident));
 					m_ctx->Unmap(m_motionBuf[i], 0);
+					if (!initialized) {
+						LogWarn("RetainedGpu: cannot initialize motion slot %u", i);
+						ShutdownMotionResources();
+						return false;
+					}
 				}
 			}
 		}
@@ -59,6 +66,8 @@ void RetainedGpuRenderer::ShutdownMotionResources()
 	for (uint32_t i = 0; i < kRingCount; ++i) {
 		if (m_motionSrv[i]) { m_motionSrv[i]->Release(); m_motionSrv[i] = nullptr; }
 		if (m_motionBuf[i]) { m_motionBuf[i]->Release(); m_motionBuf[i] = nullptr; }
+		m_motionUseDefault[i] = false;
+		m_motionInvalid[i] = false;
 	}
 	m_motionCpuBase.clear();
 	m_motionCpuCache.clear();
@@ -72,6 +81,51 @@ void RetainedGpuRenderer::ResetMotionDeltas()
 	m_motionCpuBase.assign(1u, ident);
 	m_motionCpuCache.assign(1u, ident);
 	m_motionHasLiveOverrides = false;
+	m_motionBindingChanged = false;
+}
+
+bool RetainedGpuRenderer::WriteMotionDeltas(ID3D11DeviceContext *ctx, const GpuMotionDelta *deltas, uint32_t count)
+{
+	auto *&buf = m_motionBuf[m_ringIdx];
+	auto *&srv = m_motionSrv[m_ringIdx];
+	if (!buf) return false;
+	const UINT bytes = count * static_cast<UINT>(sizeof(GpuMotionDelta));
+	if (!m_motionUseDefault[m_ringIdx]) {
+		D3D11_MAPPED_SUBRESOURCE ms{};
+		if (FAILED(ctx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return false;
+		const bool copied = TryWriteMappedUpload(ms.pData, deltas, bytes);
+		ctx->Unmap(buf, 0);
+		if (copied) {
+			m_motionInvalid[m_ringIdx] = false;
+			return true;
+		}
+		if (!m_motionInvalid[m_ringIdx])
+			LogWarn("RetainedGpu: motion slot %u write failed, recreating it for UpdateSubresource", m_ringIdx);
+		m_motionInvalid[m_ringIdx] = true;
+		m_motionBindingChanged = true;
+		D3D11_BUFFER_DESC desc{};
+		buf->GetDesc(&desc);
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.CPUAccessFlags = 0;
+		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+		srv->GetDesc(&view);
+		ID3D11Buffer *replacement = nullptr;
+		if (FAILED(m_dev->CreateBuffer(&desc, nullptr, &replacement))) return false;
+		ID3D11ShaderResourceView *replacementView = nullptr;
+		if (FAILED(m_dev->CreateShaderResourceView(replacement, &view, &replacementView))) {
+			replacement->Release();
+			return false;
+		}
+		srv->Release();
+		buf->Release();
+		srv = replacementView;
+		buf = replacement;
+		m_motionUseDefault[m_ringIdx] = true;
+	}
+	const D3D11_BOX box{ 0u, 0u, 0u, bytes, 1u, 1u };
+	ctx->UpdateSubresource(buf, 0, &box, deltas, 0, 0);
+	m_motionInvalid[m_ringIdx] = false;
+	return true;
 }
 
 void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *deltas, uint32_t count)
@@ -80,24 +134,9 @@ void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *deltas, uint3
 	const uint32_t clamped = (std::min)(count, kMaxMotionEntities);
 	m_motionCpuBase.assign(deltas, deltas + clamped);
 	m_motionCpuCache = m_motionCpuBase;
-	ID3D11Buffer *buf = m_motionBuf[m_ringIdx];
-	if (!buf) return;
-	if (m_useDefaultSrvRing) {
-		const D3D11_BOX bx{ 0u, 0u, 0u, clamped * static_cast<UINT>(sizeof(GpuMotionDelta)), 1u, 1u };
-		m_ctx->UpdateSubresource(buf, 0, &bx, deltas, 0, 0);
-		m_motionBufDiscarded = true;
-		m_motionHasLiveOverrides = false;
-	} else {
-		D3D11_MAPPED_SUBRESOURCE ms{};
-		if (SUCCEEDED(m_ctx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-			if (ms.pData) {
-				memcpy(ms.pData, deltas, static_cast<size_t>(clamped) * sizeof(GpuMotionDelta));
-				m_motionHasLiveOverrides = false;
-			}
-			m_ctx->Unmap(buf, 0);
-			m_motionBufDiscarded = true;
-		}
-	}
+	if (!WriteMotionDeltas(m_ctx, deltas, clamped)) return;
+	m_motionBufDiscarded = true;
+	m_motionHasLiveOverrides = false;
 	// On origIdle() (isReplay==false), patch local weapon/vehicle slots ONLY when Camera is also on the live timeline!
 	// When liveViewOverride==nullptr (e.g. MaxFps <= SimHz / downsample), camera+world+ped+weapon are already 1:1 synced.
 	if (!m_prepSkipDraw && m_curHasLiveView && mc::retained::HasLocalLivePose())
@@ -106,7 +145,7 @@ void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *deltas, uint3
 
 bool RetainedGpuRenderer::GetMotionDelta(uint32_t motionId, GpuMotionDelta &out) const
 {
-	if (motionId == 0u || motionId >= m_motionCpuCache.size())
+	if (m_motionInvalid[m_ringIdx] || motionId == 0u || motionId >= m_motionCpuCache.size())
 		return false;
 	out = m_motionCpuCache[motionId];
 	return true;
@@ -177,20 +216,9 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 	if (!patched && !m_motionHasLiveOverrides) return;
 
 	const uint32_t count = static_cast<uint32_t>(m_motionCpuCache.size());
-	if (m_useDefaultSrvRing) {
-		const D3D11_BOX bx{ 0u, 0u, 0u, count * static_cast<UINT>(sizeof(GpuMotionDelta)), 1u, 1u };
-		ctx->UpdateSubresource(buf, 0, &bx, m_motionCpuCache.data(), 0, 0);
+	if (WriteMotionDeltas(ctx, m_motionCpuCache.data(), count)) {
 		m_motionHasLiveOverrides = patched;
 		return;
-	}
-	D3D11_MAPPED_SUBRESOURCE ms{};
-	if (SUCCEEDED(ctx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-		if (ms.pData) {
-			memcpy(ms.pData, m_motionCpuCache.data(), static_cast<size_t>(count) * sizeof(GpuMotionDelta));
-			m_motionHasLiveOverrides = patched;
-		}
-		ctx->Unmap(buf, 0);
-		if (ms.pData) return;
 	}
 	if (diag) {
 		diag->applied = 0;

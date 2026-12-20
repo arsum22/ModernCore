@@ -83,7 +83,8 @@ bool IsPersp3DStatic(const D3DMATRIX &p)
 }
 
 template <typename FrameCbT>
-void FillFrameCbNoFrustum(const RetainedFrameEnv &env, float subTickBackAlpha, const float cfMul[3], FrameCbT &cb)
+void FillFrameCbNoFrustum(const RetainedFrameEnv &env, float subTickBackAlpha, const float cfMul[3],
+                          bool motionInvalid, FrameCbT &cb)
 {
 	cb.mView           = env.view;
 	cb.mViewProj       = BuildCamRelRevZViewProj(env.view, env.proj, env.camPos);
@@ -94,6 +95,7 @@ void FillFrameCbNoFrustum(const RetainedFrameEnv &env, float subTickBackAlpha, c
 	cb.sunDirFlags[0]  = env.sunDir[0];
 	cb.sunDirFlags[1]  = env.sunDir[1];
 	cb.sunDirFlags[2]  = env.sunDir[2];
+	cb.sunDirFlags[3]  = motionInvalid ? -1.0f : 0.0f;
 	cb.sunColor[0]     = env.sunColor[0];
 	cb.sunColor[1]     = env.sunColor[1];
 	cb.sunColor[2]     = env.sunColor[2];
@@ -166,6 +168,8 @@ bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx,
 	const bool livePose = liveViewOverride && mc::retained::HasLocalLivePose();
 	if (livePose)
 		ApplyLiveLocalMotionOverrides(immCtx, (frameSeq != 0u) ? frameSeq : m_curFrameSeq);
+	// A recorded list owns the old SRV even after we replace a failed buffer.
+	if (m_motionBindingChanged || m_motionInvalid[m_ringIdx]) return false;
 	if (m_clLocalPedDrawCount > 0u) {
 		// Recorded draws bind the live palette, so ordinary replay must handle missing poses.
 		if (!livePose || !m_localPedBoneBuf || !m_localPedDrawBuf) return false;
@@ -215,7 +219,7 @@ bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx,
 		}
 
 		FrameCB cb{};
-		FillFrameCbNoFrustum(e, subTickBackAlpha, slot.cfMul, cb);
+		FillFrameCbNoFrustum(e, subTickBackAlpha, slot.cfMul, false, cb);
 		D3D11_MAPPED_SUBRESOURCE ms{};
 		if (SUCCEEDED(immCtx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
 			if (ms.pData) memcpy(ms.pData, &cb, sizeof(cb));
@@ -322,7 +326,7 @@ void RetainedGpuRenderer::EnsureFrameCbUploaded(const RetainedFrameEnv &env, Fra
 
 		// Compute CPU-only FrameCB with WIDE frustum planes (ZERO Map() calls on deferred context!).
 		FrameCB cb{};
-		FillFrameCbNoFrustum(env, m_subTickBackAlpha, m_cfMul, cb);
+		FillFrameCbNoFrustum(env, m_subTickBackAlpha, m_cfMul, m_motionInvalid[m_ringIdx], cb);
 		const float ws = ActiveWideScale();
 		D3DMATRIX wideProj = env.proj;
 		wideProj._11 *= ws;
@@ -347,7 +351,7 @@ void RetainedGpuRenderer::EnsureFrameCbUploaded(const RetainedFrameEnv &env, Fra
 	}
 
 	FrameCB cb{};
-	FillFrameCbNoFrustum(env, m_subTickBackAlpha, m_cfMul, cb);
+	FillFrameCbNoFrustum(env, m_subTickBackAlpha, m_cfMul, m_motionInvalid[m_ringIdx], cb);
 	ExtractFrustumPlanesStatic(MulMat4Static(env.view, env.proj), cb.frustumPlanes);
 
 	FrameCB gpuCb = cb;

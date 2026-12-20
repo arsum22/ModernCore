@@ -50,7 +50,7 @@ cbuffer RetainedFrameCB : register(b0) {
 	row_major float4x4 mView;
 	float4 frustumPlanes[6];
 	float4 camPosDn;     // xyz=camPos, w=dnBalance (0=day..1=night)
-	float4 sunDirFlags;  // xyz=sunDir, w=useHiZ
+	float4 sunDirFlags;  // xyz=sunDir, w<0 skips a failed motion buffer
 	float4 sunColor;     // rgb=sun diffuse
 	float4 ambientColor; // rgb=ambient
 	float4 fogColor;     // rgb=fog color, w=fogStart
@@ -92,7 +92,7 @@ float3 UnpackSnorm10(uint p)
 
 void ApplySubTickMotionRel(uint motionId, inout float3 posRel, inout float3 nW, bool hasNorm)
 {
-	if (motionId == 0u) return;
+	if (motionId == 0u || sunDirFlags.w < 0.0f) return;
 	GpuMotionDelta m = g_motions[motionId];
 	float u = (m.pivot.w < 0.0f) ? 1.0f : motionParams.x;
 	if (abs(u) > 1e-4f) {
@@ -465,7 +465,7 @@ VsOut VsRetainedSkinned(SkinnedVsIn inp)
 	bool isLit = (d.flags & 4u) != 0u;
 	float3 nL = isLit ? UnpackSnorm10(inp.packNorm) : float3(0.0f, 0.0f, 1.0f);
 	float u = motionParams.x;
-	bool liveVehLock = (d.groupId != 0u && g_motions[d.groupId].pivot.w < 0.0f);
+	bool liveVehLock = (sunDirFlags.w >= 0.0f && d.groupId != 0u && g_motions[d.groupId].pivot.w < 0.0f);
 	bool doInterp = (!liveVehLock && abs(u) > 1e-4f && prevBoneBase != boneBase);
 	float3 bp, bn;
 	EvalSkinnedBone(boneBase, prevBoneBase, b0, posL, nL, isLit, u, doInterp, bp, bn);
@@ -542,7 +542,7 @@ Im3DVsOut VsRetainedIm3D(Im3DVsIn inp)
 	Im3DVsOut o;
 	float3 posRel = inp.posW - camPosDn.xyz;
 	float3 dummyN = float3(0.0f, 0.0f, 1.0f);
-	if (inp.motionId != 0u) {
+	if (inp.motionId != 0u && sunDirFlags.w >= 0.0f) {
 		if (d.flags & 128u) {
 			GpuMotionDelta m = g_motions[inp.motionId]; float u = (m.pivot.w < 0.0f) ? 1.0f : motionParams.x;
 			if (abs(u) > 1e-4f) {
