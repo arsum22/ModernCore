@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "rw_math_opt.h"
 
+#include "../core/gta_addrs.h"
 #include "../core/job_system.h"
 #include "../core/log.h"
 #include "../core/patch.h"
@@ -45,7 +46,6 @@ constexpr uintptr_t kRwV3dTransformPoint   = 0x7EDD60u;
 constexpr uintptr_t kRwV3dTransformPoints  = 0x7EDD90u;
 constexpr uintptr_t kRwV3dTransformVector  = 0x7EDDC0u;
 constexpr uintptr_t kRwV3dTransformVectors = 0x7EDDF0u;
-constexpr uintptr_t kRwMatrixMultiply      = 0x7F18B0u;
 constexpr uintptr_t kRwMatrixRotate        = 0x7F1FD0u;
 constexpr uintptr_t kRwMatrixRotateInt     = 0x7F1D00u;
 constexpr uintptr_t kRwMatrixInvert        = 0x7F2070u;
@@ -522,7 +522,7 @@ void InstallRwMathOpt()
 	const bool okTrPs = tryHook(kRwV3dTransformPoints,  kSigTrPs, sizeof(kSigTrPs), reinterpret_cast<const void *>(&HkRwV3dTransformPoints));
 	const bool okTrV  = tryHook(kRwV3dTransformVector,  kSigTrPt, sizeof(kSigTrPt), reinterpret_cast<const void *>(&HkRwV3dTransformVector));
 	const bool okTrVs = tryHook(kRwV3dTransformVectors, kSigTrPs, sizeof(kSigTrPs), reinterpret_cast<const void *>(&HkRwV3dTransformVectors));
-	const bool okMatM = tryHook(kRwMatrixMultiply,      kSigMatM, sizeof(kSigMatM), reinterpret_cast<const void *>(&HkRwMatrixMultiply));
+	const bool okMatM = tryHook(gta::kRwMatrixMultiply, kSigMatM, sizeof(kSigMatM), reinterpret_cast<const void *>(&HkRwMatrixMultiply));
 	const bool okSync = tryHook(kRwFrameSyncLtm,        kSigSync, sizeof(kSigSync), reinterpret_cast<const void *>(&HkRwFrameSyncHierarchyLtm));
 	const bool okUpdI = tryHook(kRwFrameUpdateInt,      kSigUpdI, sizeof(kSigUpdI), reinterpret_cast<const void *>(&HkRwFrameInternalUpdateObjects));
 	const bool okRot  = tryHook(kRwMatrixRotate,        kSigRot,  sizeof(kSigRot),  reinterpret_cast<const void *>(&HkRwMatrixRotate));

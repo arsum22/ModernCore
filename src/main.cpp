@@ -34,6 +34,7 @@
 #include "sim/ref_pool_fix.h"
 #include "sim/renderer_opt.h"
 #include "sim/rw_math_opt.h"
+#include "sim/fx_parent_lifetime.h"
 #include "sim/subtick_engine.h"
 #include "sim/world_priority_budget.h"
 #include "ui/overlay_controller.h"
@@ -362,6 +363,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::sim::InstallMathSse2();
 	mc::sim::InstallRendererOpt(dev->IsRetainedReady() && !dev->IsVirtualGpu());
 	mc::sim::InstallRwMathOpt();
+	mc::sim::InstallFxParentLifetimeFix();
 	mc::sim::InstallArizonaSjljFast();
 	mc::sim::InstallArizonaApiCaches();
 	mc::sim::DecoupledLoop::Instance().InstallSampFpsLimitHook();
