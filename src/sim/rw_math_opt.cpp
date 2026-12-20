@@ -4,6 +4,7 @@
 #include "../core/job_system.h"
 #include "../core/log.h"
 #include "../core/patch.h"
+#include "../core/rw_types.h"
 
 #include <immintrin.h>
 #include <intrin.h>
@@ -95,11 +96,15 @@ inline void CopyRwMatSse2(RwMat *dst, const RwMat *src)
 	_mm_storeu_ps(d + 12, r3);
 }
 
-inline void MulRwMatSse2(RwMat *dst, const RwMat *a, const RwMat *b)
+inline uint32_t RwMatrixOptMask()
 {
 	const uint8_t *rwEngine = *reinterpret_cast<const uint8_t *const *>(0x00C97B24u);
 	const uint32_t matOff   = *reinterpret_cast<const uint32_t *>(0x00C979BCu);
-	const uint32_t optMask  = rwEngine ? *reinterpret_cast<const uint32_t *>(rwEngine + matOff + 4u) : 0u;
+	return rwEngine ? *reinterpret_cast<const uint32_t *>(rwEngine + matOff + 4u) : 0u;
+}
+
+inline void MulRwMatSse2(RwMat *dst, const RwMat *a, const RwMat *b, uint32_t optMask)
+{
 	if ((optMask & a->flags & 0x20000u) != 0u) {
 		if (dst != b) CopyRwMatSse2(dst, b);
 		return;
@@ -142,6 +147,11 @@ inline void MulRwMatSse2(RwMat *dst, const RwMat *a, const RwMat *b)
 	_mm_storeu_ps(&dst->ux, _mm_and_ps(r1, mMask));
 	_mm_storeu_ps(&dst->ax, _mm_and_ps(r2, mMask));
 	_mm_storeu_ps(&dst->px, _mm_and_ps(r3, mMask));
+}
+
+inline void MulRwMatSse2(RwMat *dst, const RwMat *a, const RwMat *b)
+{
+	MulRwMatSse2(dst, a, b, RwMatrixOptMask());
 }
 
 float __cdecl HkRwV3dLength(const Vec3 *v)
@@ -272,72 +282,47 @@ RwMat *__cdecl HkRwMatrixMultiply(RwMat *dst, const RwMat *a, const RwMat *b)
 	return dst;
 }
 
-void SyncSubtreeOverflow(uint8_t *frame, uint8_t parentFlags)
+void SyncHierarchyLtm(rw::RwFrame *root, uint32_t optMask)
 {
-	while (frame) {
-		const uint8_t f = static_cast<uint8_t>(*(frame + 3) | parentFlags);
-		if ((f & 4u) != 0u) {
-			const uint8_t *parent = *reinterpret_cast<const uint8_t *const *>(frame + 4);
-			MulRwMatSse2(reinterpret_cast<RwMat *>(frame + 0x50),
-			             reinterpret_cast<const RwMat *>(frame + 0x10),
-			             reinterpret_cast<const RwMat *>(parent + 0x50));
-			*(frame + 3) &= 0xFBu;
-		}
-		uint8_t *child = *reinterpret_cast<uint8_t **>(frame + 0x98);
-		if (child) SyncSubtreeOverflow(child, f);
-		frame = *reinterpret_cast<uint8_t **>(frame + 0x9C);
+	if (!root) return;
+	constexpr uint8_t kLtmDirty = 4u;
+	rw::RwFrame *dirtyAncestor = nullptr;
+	if (root->object.privateFlags & kLtmDirty) {
+		CopyRwMatSse2(reinterpret_cast<RwMat *>(&root->ltm),
+		              reinterpret_cast<const RwMat *>(&root->modelling));
+		dirtyAncestor = root;
 	}
+
+	// Parent links bound stack use regardless of depth. Dirty state only propagates inside its subtree.
+	for (rw::RwFrame *frame = root->child; frame;) {
+		rw::RwFrame *next = frame->child ? frame->child : frame->next;
+		if (next) _mm_prefetch(reinterpret_cast<const char *>(next), _MM_HINT_T0);
+		if (!dirtyAncestor && (frame->object.privateFlags & kLtmDirty)) dirtyAncestor = frame;
+		if (dirtyAncestor) {
+			const auto *parent = static_cast<const rw::RwFrame *>(frame->object.parent);
+			if (!parent) return;
+			MulRwMatSse2(reinterpret_cast<RwMat *>(&frame->ltm),
+			             reinterpret_cast<const RwMat *>(&frame->modelling),
+			             reinterpret_cast<const RwMat *>(&parent->ltm), optMask);
+			frame->object.privateFlags &= static_cast<uint8_t>(~kLtmDirty);
+		}
+		if (!frame->child) {
+			while (frame && frame != root) {
+				if (frame == dirtyAncestor) dirtyAncestor = nullptr;
+				if (frame->next) break;
+				frame = static_cast<rw::RwFrame *>(frame->object.parent);
+			}
+			next = frame && frame != root ? frame->next : nullptr;
+		}
+		frame = next;
+	}
+
+	root->object.privateFlags &= 0xFAu;
 }
 
-void __cdecl HkRwFrameSyncHierarchyLtm(uint8_t *root)
+void __cdecl HkRwFrameSyncHierarchyLtm(rw::RwFrame *root)
 {
-	const uint8_t rootFlags = *(root + 3);
-	if ((rootFlags & 4u) != 0u) {
-		CopyRwMatSse2(reinterpret_cast<RwMat *>(root + 0x50),
-		              reinterpret_cast<const RwMat *>(root + 0x10));
-	}
-
-	uint8_t *child = *reinterpret_cast<uint8_t **>(root + 0x98);
-	if (child) {
-		struct FrameWork {
-			uint8_t *frame;
-			uint8_t  flags;
-		};
-		FrameWork stack[64];
-		int sp = 0;
-		stack[sp++] = { child, rootFlags };
-		while (sp > 0) {
-			const FrameWork cur = stack[--sp];
-			uint8_t *f = cur.frame;
-			uint8_t pf = cur.flags;
-			while (f) {
-				uint8_t *nextChild = *reinterpret_cast<uint8_t **>(f + 0x98);
-				uint8_t *sibling   = *reinterpret_cast<uint8_t **>(f + 0x9C);
-				if (nextChild) _mm_prefetch(reinterpret_cast<const char *>(nextChild), _MM_HINT_T0);
-				else if (sibling) _mm_prefetch(reinterpret_cast<const char *>(sibling), _MM_HINT_T0);
-				const uint8_t eff = static_cast<uint8_t>(*(f + 3) | pf);
-				if ((eff & 4u) != 0u) {
-					const uint8_t *parent = *reinterpret_cast<const uint8_t *const *>(f + 4);
-					MulRwMatSse2(reinterpret_cast<RwMat *>(f + 0x50),
-					             reinterpret_cast<const RwMat *>(f + 0x10),
-					             reinterpret_cast<const RwMat *>(parent + 0x50));
-					*(f + 3) &= 0xFBu;
-				}
-				if (nextChild) {
-					if (sibling) {
-						if (sp < 64) stack[sp++] = { sibling, pf };
-						else SyncSubtreeOverflow(sibling, pf);
-					}
-					f  = nextChild;
-					pf = eff;
-					continue;
-				}
-				f = sibling;
-			}
-		}
-	}
-
-	*(root + 3) = static_cast<uint8_t>(rootFlags & 0xFAu);
+	if (root) SyncHierarchyLtm(root, root->child ? RwMatrixOptMask() : 0u);
 }
 
 using RwObjSyncFn = void(__cdecl *)(void *obj);
