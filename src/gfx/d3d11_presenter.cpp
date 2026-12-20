@@ -116,7 +116,6 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 		LogError("D3D11Presenter: failed to create slot events");
 		return false;
 	}
-	for (auto &slot : m_slotFree) slot.store(true, std::memory_order_relaxed);
 
 	m_heartbeatMs.store(GetTickCount64(), std::memory_order_release);
 	m_stop.store(false, std::memory_order_release);
@@ -302,19 +301,9 @@ void D3D11Presenter::WaitWithMsgPump(HANDLE ev)
 
 FrameCmdBuffer &D3D11Presenter::AcquireWriteSlot(int &outSlot)
 {
-	// Scan for an already-free slot first so SimThread never stalls on a pinned m_replaySlot during offscreen flushes.
-	int slot = -1;
-	for (int i = 0; i < kNumSlots; ++i) {
-		const int cand = (m_nextSlot + i) % kNumSlots;
-		if (m_slotFree[cand].load(std::memory_order_acquire)) {
-			slot = cand;
-			break;
-		}
-	}
-	if (slot < 0) {
-		// Wait on ALL kNumSlots free-events simultaneously (bWaitAll=FALSE): even if RenderThread pins
-		// any slot as m_replaySlot concurrently, the other 3 slots still complete and wake us immediately
-		// (mathematically eliminates ABBA deadlock on a newly-pinned replaySlot).
+	int slot = m_nextSlot;
+	if (WaitForSingleObject(m_slotEvents.free[slot], 0) != WAIT_OBJECT_0) {
+		// The next slot can stay pinned for replay while another slot becomes reusable.
 		const uint64_t t0 = GetTickCount64();
 		bool warned = false;
 		for (;;) {
@@ -353,7 +342,6 @@ void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID
 		return;
 	if (colorSrv) colorSrv->AddRef();
 	if (mainRtv)  mainRtv->AddRef();
-	m_slotFree[slot].store(false, std::memory_order_release);
 	const HANDLE executed = m_slotEvents.Begin(slot, g_cfg.asyncPresent);
 
 	AcquireSRWLockExclusive(&m_queueLock);
@@ -392,7 +380,6 @@ void D3D11Presenter::BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *m
 		return;
 	if (slot >= 0 && slot < kNumSlots) {
 		if (mainRtv) mainRtv->AddRef();
-		m_slotFree[slot].store(false, std::memory_order_release);
 		m_slotEvents.Begin(slot, true);
 	}
 	m_inSyncWait = true;
@@ -607,9 +594,10 @@ void D3D11Presenter::NoteSwapChainLoss(const char *source, HRESULT hr)
 	}
 }
 
-void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs)
+void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay, bool endRepTs, int releaseSlot)
 {
 	if (!m_swapChain || !m_bbRtv || IsDeviceRemoved()) {
+		if (releaseSlot >= 0) ReleaseCommandSlot(releaseSlot);
 		if (endRepTs && m_ctx && m_repTsEnd[m_repTsWriteIdx] && m_repTsDisjoint[m_repTsWriteIdx]) {
 			m_ctx->End(m_repTsEnd[m_repTsWriteIdx]);
 			m_ctx->End(m_repTsDisjoint[m_repTsWriteIdx]);
@@ -732,6 +720,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 
 	float presMs = 0.0f;
 	int64_t endQpc = 0;
+	// Compositing can still use retained bindings. DXGI Present only needs the finished backbuffer.
+	if (releaseSlot >= 0) ReleaseCommandSlot(releaseSlot);
 	if (m_needSwapRecreate.load(std::memory_order_acquire)) { UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, 0.0f, endQpc, fromReplay, E_FAIL); return; }
 	const HRESULT hr = PresentSwapChain(flags, fromReplay && (noTear == 0), true, presMs, endQpc);
 	g_stallProgress.Present(static_cast<uint32_t>(GetTickCount64()), static_cast<uint32_t>(m_lastFrameId),
@@ -754,6 +744,12 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	UpdateRenderFps(fromReplay ? m_lastRepExecMs : m_lastRenderMs, presMs, endQpc, fromReplay, hr);
 }
 
+void D3D11Presenter::ReleaseCommandSlot(int slot)
+{
+	m_cmdBufs[slot].ReleaseRetained();
+	SetEvent(m_slotEvents.free[slot]);
+}
+
 void D3D11Presenter::ReleaseReplaySlot()
 {
 	if (m_replaySlot < 0) return;
@@ -762,9 +758,7 @@ void D3D11Presenter::ReleaseReplaySlot()
 	if (m_replayColorSrv) { m_replayColorSrv->Release(); m_replayColorSrv = nullptr; }
 	if (m_replayColorTex) { m_replayColorTex->Release(); m_replayColorTex = nullptr; }
 	if (m_replayMainRtv)  { m_replayMainRtv->Release();  m_replayMainRtv  = nullptr; }
-	m_cmdBufs[m_replaySlot].ReleaseRetained();
-	m_slotFree[m_replaySlot].store(true, std::memory_order_release);
-	SetEvent(m_slotEvents.free[m_replaySlot]);
+	ReleaseCommandSlot(m_replaySlot);
 	m_replaySlot = -1; m_lastCanPinReplay = false; m_replayFrameId = 0; m_replayMatchSwap = false;
 	m_replaySlotAtomic.store(-1, std::memory_order_release);
 }
@@ -781,9 +775,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 			wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
 		if (wi.colorSrv) wi.colorSrv->Release();
 		if (wi.mainRtv)  wi.mainRtv->Release();
-		m_cmdBufs[wi.slot].ReleaseRetained();
-		m_slotFree[wi.slot].store(true, std::memory_order_release);
-		SetEvent(m_slotEvents.free[wi.slot]);
+		ReleaseCommandSlot(wi.slot);
 		return;
 	}
 
@@ -915,39 +907,32 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	m_localEmaSimLeadMs = (leadSample < m_localEmaSimLeadMs) ? (m_localEmaSimLeadMs * 0.75f + leadSample * 0.25f) : (m_localEmaSimLeadMs * 0.9f + leadSample * 0.1f);
 	if (wi.releaseQueue && wi.frameId >= 3u)
 		wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
-	bool gpuQEnded = !(doGpuQ && prepSkipped);
+	bool allowPresent = false;
+	bool directBb = simDirectBb;
 	if (visible) {
-		bool allowPresent = true;
-		if (subtickDownsample || presentStride == 1u) allowPresent = true;
-		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
-		else if (cap > 0 && (effCfgSimHz == 0u || cap != effCfgSimHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
+		allowPresent = true;
+		if (!subtickDownsample && presentStride != 1u) {
+			if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
+			else if (cap > 0 && (effCfgSimHz == 0u || cap != effCfgSimHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
+		}
 		if (allowPresent) {
 			const bool wantRef = prepSkipped || ((m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (canPinReplay && hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
-			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {
-				gpuQEnded = true;
-			} else {
-				bool fbDirect = simDirectBb;
-				if (prepSkipped)
-					fbDirect = m_exec.Execute(m_cmdBufs[wi.slot], true, nullptr, wi.mainRtv, simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr, 1.0f, false, 1.0f, 0.0f);
-				if (!gpuQEnded) {
-					m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
-					m_tsIssued[m_tsWriteIdx] = true; m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots; gpuQEnded = true;
-				}
-				PresentBackbuffer(fbDirect ? nullptr : wi.colorSrv);
-			}
+			if (!(wantRef && RefreshStaleSimFrame(wi, simCanDirectBb, directBb)) && prepSkipped)
+				directBb = m_exec.Execute(m_cmdBufs[wi.slot], true, nullptr, wi.mainRtv, simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr, 1.0f, false, 1.0f, 0.0f);
 		}
 	}
-	if (!gpuQEnded) {
+	if (doGpuQ && prepSkipped) {
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
 		m_tsIssued[m_tsWriteIdx] = true; m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots;
 	}
+	if (allowPresent) PresentBackbuffer(directBb ? nullptr : wi.colorSrv, false, false, canPinReplay ? -1 : wi.slot);
+	else if (!canPinReplay) ReleaseCommandSlot(wi.slot);
 	if (canPinReplay) {
 		m_replaySlot = wi.slot; m_replaySlotAtomic.store(wi.slot, std::memory_order_release);
 		m_replayFrameId = wi.frameId; m_replayExecForSim = 0u; m_replayColorSrv = wi.colorSrv; m_replayMainRtv = wi.mainRtv;
 		m_replayMatchSwap = simMatchSwap; m_replayColorTex = simColorTex;
 	} else {
 		if (simColorTex) simColorTex->Release(); if (wi.colorSrv) wi.colorSrv->Release(); if (wi.mainRtv) wi.mainRtv->Release();
-		m_cmdBufs[wi.slot].ReleaseRetained(); m_slotFree[wi.slot].store(true, std::memory_order_release); SetEvent(m_slotEvents.free[wi.slot]);
 	}
 }
 

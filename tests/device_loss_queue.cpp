@@ -29,7 +29,7 @@ struct Fixture {
 };
 
 template<auto Entry, auto Thread, auto Dev, auto Ctx, auto Exec, auto Wake, auto Sync, auto Events,
-         auto Slots, auto Uploads, auto Bytes, auto Pending, auto Lock>
+         auto Uploads, auto Bytes, auto Pending, auto Lock>
 struct Access {
 	friend bool Start(Fixture, P &p, ID3D11Device *dev, ID3D11DeviceContext *ctx)
 	{
@@ -38,7 +38,6 @@ struct Access {
 		p.*Dev = dev;
 		p.*Ctx = ctx;
 		if (!(p.*Exec).Init(dev, ctx) || !(p.*Events).Init()) return false;
-		for (auto &slot : p.*Slots) slot.store(true);
 		p.*Wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		p.*Sync = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		if (!(p.*Wake) || !(p.*Sync)) return false;
@@ -47,7 +46,7 @@ struct Access {
 	}
 	friend bool Free(Fixture, P &p, int slot)
 	{
-		return (p.*Slots)[slot].load() && WaitForSingleObject((p.*Events).free[slot], 0) == WAIT_OBJECT_0;
+		return WaitForSingleObject((p.*Events).free[slot], 0) == WAIT_OBJECT_0;
 	}
 	friend void QueueUpload(Fixture, P &p, ID3D11Texture2D *tex)
 	{
@@ -60,7 +59,7 @@ struct Access {
 	}
 };
 template struct Access<&P::ThreadEntry, &P::m_thread, &P::m_dev, &P::m_ctx, &P::m_exec, &P::m_evWake,
-                       &P::m_evSyncDone, &P::m_slotEvents, &P::m_slotFree, &P::m_staticUpQ,
+                       &P::m_evSyncDone, &P::m_slotEvents, &P::m_staticUpQ,
                        &P::m_staticUpBytes, &P::m_hasStaticUploads, &P::m_staticUpLock>;
 
 struct Removed {

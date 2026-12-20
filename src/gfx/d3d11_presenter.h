@@ -153,7 +153,7 @@ private:
 	bool PauseForMainThreadSwapOp();
 	void ResumeFromMainThreadSwapOp();
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
-	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
+	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false, int releaseSlot = -1);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
 	void NoteSwapChainLoss(const char *source, HRESULT hr);
 	void FinishSwapResize(HRESULT hr, UINT width, UINT height);
@@ -166,7 +166,8 @@ private:
 	void DiscardStaticTexUploads();
 	void ReleaseReplaySlot();
 	void ExecutePresent(const WorkItem &wi);
-	bool RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirectBb, bool endGpuQ);
+	bool RefreshStaleSimFrame(const WorkItem &wi, bool simCanDirectBb, bool &directBb);
+	void ReleaseCommandSlot(int slot);
 	bool ExecuteDecoupledReplay(bool sleepIfIdle = true, bool awaitingShader = false);
 	bool WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake, bool allowWait = true);
 	void UpdateRenderFps(float frameExecMs, float presMs, int64_t nowQpc, bool fromReplay, HRESULT result);
@@ -215,7 +216,6 @@ private:
 	HANDLE                  m_evWake = nullptr;
 	HANDLE                  m_paceTimer = nullptr;
 	SlotEvents<kNumSlots>   m_slotEvents;
-	std::atomic<bool>       m_slotFree[kNumSlots];
 	HANDLE                  m_evSyncDone   = nullptr;
 	HANDLE                  m_evMainPaused = nullptr;
 	HANDLE                  m_evMainResume = nullptr;

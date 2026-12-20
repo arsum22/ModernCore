@@ -1200,7 +1200,7 @@ void D3D11Presenter::ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTa
 	}, &ctx, /*preserveReplay=*/true);
 }
 
-bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirectBb, bool endGpuQ)
+bool D3D11Presenter::RefreshStaleSimFrame(const WorkItem &wi, bool simCanDirectBb, bool &directBb)
 {
 	if (!m_liveViewFn || !wi.mainRtv || !wi.colorSrv)
 		return false;
@@ -1215,16 +1215,9 @@ bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirec
 	float freshAlpha = 1.0f, freshProj = 1.0f, freshRadar = 0.0f;
 	if (!m_liveViewFn(freshView, freshAlpha, freshProj, freshRadar, evalQpc, wi.frameId))
 		return false;
-	const bool repDirect = m_exec.Execute(m_cmdBufs[wi.slot], true, &freshView, wi.mainRtv,
-	                                      simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,
-	                                      freshAlpha, false, freshProj, freshRadar);
-	if (endGpuQ) {
-		m_ctx->End(m_tsEnd[m_tsWriteIdx]);
-		m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
-		m_tsIssued[m_tsWriteIdx] = true;
-		m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots;
-	}
-	PresentBackbuffer(repDirect ? nullptr : wi.colorSrv);
+	directBb = m_exec.Execute(m_cmdBufs[wi.slot], true, &freshView, wi.mainRtv,
+	                         simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,
+	                         freshAlpha, false, freshProj, freshRadar);
 	return true;
 }
 

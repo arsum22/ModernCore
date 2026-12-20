@@ -30,8 +30,18 @@ using mc::gfx::D3D11Presenter;
 struct Chain : IDXGISwapChain {
 	UINT calls = 0;
 	UINT lastFlags = 0;
+	HANDLE slotFree = nullptr;
+	HANDLE executed = nullptr;
+	bool sawFreeSlot = false;
+	bool sawSyncCompletion = false;
 	HRESULT STDMETHODCALLTYPE Present(UINT, UINT flags) override {
 		lastFlags = flags;
+		if (slotFree) {
+			sawFreeSlot = WaitForSingleObject(slotFree, 0) == WAIT_OBJECT_0;
+			sawSyncCompletion = WaitForSingleObject(executed, 0) == WAIT_OBJECT_0;
+			++calls;
+			return S_OK;
+		}
 		return ++calls == 1 ? DXGI_ERROR_INVALID_CALL : S_OK;
 	}
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **) override { return E_NOINTERFACE; }
@@ -70,6 +80,60 @@ template<auto chain, auto submit> struct Probe {
 template<auto chain, auto submit> Probe<chain, submit> Probe<chain, submit>::instance{};
 template struct Probe<&D3D11Presenter::m_swapChain, &D3D11Presenter::PresentSwapChain>;
 
+bool (*g_checkSlot)(D3D11Presenter &, Chain &){};
+template<auto swapChain, auto dev, auto ctx, auto exec, auto bb, auto rtv, auto slots, auto submit>
+struct SlotProbe {
+	SlotProbe() {
+		g_checkSlot = [](D3D11Presenter &p, Chain &swap) {
+			if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+			                            D3D11_SDK_VERSION, &(p.*dev), nullptr, &(p.*ctx))) ||
+			    !(p.*exec).Init(p.*dev, p.*ctx) || !(p.*slots).Init())
+				return false;
+			D3D11_TEXTURE2D_DESC desc{ 16, 16, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 },
+			                          D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE };
+			if (FAILED((p.*dev)->CreateTexture2D(&desc, nullptr, &(p.*bb))) ||
+			    FAILED((p.*dev)->CreateRenderTargetView(p.*bb, nullptr, &(p.*rtv))))
+				return false;
+			ID3D11Texture2D *scene = nullptr;
+			ID3D11ShaderResourceView *srv = nullptr;
+			if (FAILED((p.*dev)->CreateTexture2D(&desc, nullptr, &scene))) return false;
+			const HRESULT hr = (p.*dev)->CreateShaderResourceView(scene, nullptr, &srv);
+			scene->Release();
+			if (FAILED(hr)) return false;
+			p.*swapChain = &swap;
+			swap.slotFree = (p.*slots).free[0];
+			swap.executed = (p.*slots).Begin(0, false);
+			(p.*submit)({ 0, srv, nullptr, nullptr, 1, false, false, false, swap.executed });
+			p.*swapChain = nullptr;
+			return swap.calls == 1 && WaitForSingleObject(swap.slotFree, 0) == WAIT_OBJECT_0;
+		};
+	}
+	static SlotProbe instance;
+};
+template<auto swapChain, auto dev, auto ctx, auto exec, auto bb, auto rtv, auto slots, auto submit>
+SlotProbe<swapChain, dev, ctx, exec, bb, rtv, slots, submit>
+	SlotProbe<swapChain, dev, ctx, exec, bb, rtv, slots, submit>::instance{};
+template struct SlotProbe<&D3D11Presenter::m_swapChain, &D3D11Presenter::m_dev, &D3D11Presenter::m_ctx,
+                          &D3D11Presenter::m_exec, &D3D11Presenter::m_bbTex, &D3D11Presenter::m_bbRtv,
+                          &D3D11Presenter::m_slotEvents, &D3D11Presenter::ExecutePresent>;
+
+bool TestSlotAtPresent()
+{
+	Chain swap;
+	auto p = std::make_unique<D3D11Presenter>();
+	const bool exercised = g_checkSlot(*p, swap);
+	p->Shutdown();
+	if (!exercised) {
+		std::puts("FAIL: could not exercise Present with a frame slot");
+		return false;
+	}
+	if (!swap.sawFreeSlot || swap.sawSyncCompletion) {
+		std::puts("FAIL: Present must release a non-replay command slot while retaining synchronous completion");
+		return false;
+	}
+	return true;
+}
+
 bool TestRetry()
 {
 	Chain swap;
@@ -92,6 +156,7 @@ bool TestRetry()
 int main()
 {
 	if (!TestRetry()) return 2;
+	if (!TestSlotAtPresent()) return 5;
 	using mc::gfx::PresentFpsAccounting;
 	PresentFpsAccounting stats{};
 	stats.RecordMode(S_OK, 0, true, false);
