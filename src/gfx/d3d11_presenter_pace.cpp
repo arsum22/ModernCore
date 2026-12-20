@@ -168,7 +168,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 	const uint32_t cap = GetMaxFps();
 	// The queue can change during an upload slice and even a successful GPU pace poll.
 	auto shouldYield = [&] {
-		if (m_stop.load(std::memory_order_acquire)) return true;
+		if (m_stop.load(std::memory_order_acquire) || IsDeviceRemoved()) return true;
 		if (awaitingShader || !m_hasPendingWork.load(std::memory_order_acquire)) return false;
 		// Idle replay yields to any work. During streaming, keep displaying frames
 		// unless a synchronous request has arrived since we dequeued the current batch.
@@ -243,6 +243,8 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 		if (sleepIfIdle) WaitForSingleObject(m_evWake, 8);
 		return false;
 	}
+	// Texture creation may report removal while the camera snapshot is being built.
+	if (IsDeviceRemoved()) return false;
 	m_presentSchedule = replaySchedule;
 	DebugSessionRecordReplaySkip(6u);
 	const bool doRepDiag = (++m_repDiagTick % GpuPaceDepthPolicy::kReplaySampleInterval) == 0u;

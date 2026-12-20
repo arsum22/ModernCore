@@ -32,6 +32,10 @@ struct Queue { inline static std::atomic<bool> D3D11Presenter::*value{}; };
 struct Wake { inline static HANDLE D3D11Presenter::*value{}; };
 struct Sync { inline static D3D11Presenter::SyncTaskFn D3D11Presenter::*value{}; };
 struct Schedule { inline static PresentSchedule D3D11Presenter::*value{}; };
+struct Executor { inline static D3D11Executor D3D11Presenter::*value{}; };
+struct ReplayCount { inline static uint32_t D3D11Presenter::*value{}; };
+template struct Access<Executor, &D3D11Presenter::m_exec>;
+template struct Access<ReplayCount, &D3D11Presenter::m_replayExecForSim>;
 template struct Access<Replay, &D3D11Presenter::ExecuteDecoupledReplay>;
 template struct Access<Slot, &D3D11Presenter::m_replaySlot>;
 template struct Access<Color, &D3D11Presenter::m_replayColorSrv>;
@@ -98,6 +102,31 @@ int main()
 	Check(WaitForSingleObject(wake, 0) == WAIT_OBJECT_0, "opportunistic replay waited on the frame cap");
 	schedule.nextQpc = 0;
 	Check(replay() == 1 && !schedule.nextQpc, "cancelled ready replay advanced pacing");
+
+	// A creation failure on the simulation thread can arrive after admission, before Execute.
+	ID3D11DeviceContext *ctx = nullptr;
+	dev->GetImmediateContext(&ctx);
+	if (!ctx || !(p.*Executor::value).Init(dev, ctx)) return 2;
+	mc::SetMaxFps(0, false);
+	p.SetLiveViewProvider([](D3DMATRIX &, float &, float &, float &, int64_t, uint64_t) {
+		++views;
+		return true;
+	});
+	Check(replay() == 1 && p.*ReplayCount::value == 1, "healthy replay did not execute");
+	const auto healthyClock = schedule.lastEvalQpc;
+	p.SetLiveViewProvider([](D3DMATRIX &, float &, float &, float &, int64_t, uint64_t) {
+		++views;
+		struct Removed { HRESULT GetDeviceRemovedReason() { return DXGI_ERROR_DRIVER_INTERNAL_ERROR; } } devLost;
+		p.TextureLoss().Observe(&devLost, DXGI_ERROR_DEVICE_REMOVED);
+		return true;
+	});
+	Check(replay() == 1 && p.IsDeviceRemoved(), "missing concurrent removal");
+	Check(p.*ReplayCount::value == 1 && schedule.lastEvalQpc == healthyClock, "replay executed after concurrent texture loss");
+	Check(replay() == 0, "upload replay started after loss");
+	Check(replay(true) == 0, "idle replay started after loss");
+	Check(replay(true, true) == 0, "shader wait kept replaying after loss");
+	(p.*Executor::value).Shutdown();
+	ctx->Release();
 
 	p.*Slot::value = -1;
 	(p.*Color::value)->Release();
