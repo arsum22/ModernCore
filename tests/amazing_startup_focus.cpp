@@ -87,6 +87,33 @@ int main()
 	run(true, 2, true, true, true, false);
 	run(true, 2, true, false, false, false);
 	run(true, 2, false, false, true, false);
+	// #170 log 7: deactivation was posted before Present but dispatched after it.
+	auto delayed = [&](bool amazing, uint64_t firstFrame, bool reactivate, bool expected) {
+		env.hasAmazing = amazing;
+		testVisible = true;
+		minimizes = 0;
+		Configure(Fixture{}, *dev, true, firstFrame);
+		dev->OnWindowActivated();
+		hkGameWndProc(hwnd, WM_ACTIVATEAPP, FALSE, 0);
+		MSG pending{};
+		if (!PeekMessageW(&pending, hwnd, kMsgDeferMinimize, kMsgDeferMinimize, PM_REMOVE)) {
+			puts("FAIL: missing deferred fullscreen deactivation");
+			++errors;
+			return;
+		}
+		Configure(Fixture{}, *dev, true, firstFrame + 1);
+		if (reactivate) dev->OnWindowActivated();
+		hkGameWndProc(hwnd, pending.message, pending.wParam, pending.lParam);
+		if (minimizes != int(expected) || dev->IsAppActive() != reactivate) {
+			printf("FAIL: delayed Amazing=%d frame=%llu restored=%d minimized=%d\n",
+			       amazing, firstFrame, reactivate, minimizes);
+			++errors;
+		}
+	};
+	delayed(true, 1, false, false);
+	delayed(true, 2, false, true);
+	delayed(false, 1, false, true);
+	delayed(true, 1, true, false);
 	g_mainDevice.store(nullptr);
 	g_hookedHwnd = nullptr;
 	g_prevWndProc = nullptr;

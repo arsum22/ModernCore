@@ -411,6 +411,7 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 constexpr UINT kMsgDeferResize   = WM_APP + 0x4D1u;
 constexpr UINT kMsgDeferRestore  = WM_APP + 0x4D2u;
 constexpr UINT kMsgDeferMinimize = WM_APP + 0x4D3u;
+constexpr LPARAM kBeforeFirstPresent = 1;
 
 bool IsGtaMainWindow(HWND hwnd, const D3DPRESENT_PARAMETERS *pPP)
 {
@@ -473,10 +474,10 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			}
 			const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
-			// Amazing can lose focus during initialization (#170). Leave its first frame drawable
-			// while still releasing the desktop mode and honoring subsequent Alt+Tab transitions.
+			// The first Present can complete between WM_ACTIVATEAPP and this message (#170).
 			const bool startingAmazing = SentinelEnv().hasAmazing && device->IsFullscreenEmulated() &&
-			                             !device->IsExclusiveFullscreenActive() && device->CurrentFrameId() == 1u;
+			                             !device->IsExclusiveFullscreenActive() &&
+			                             (lParam == kBeforeFirstPresent || device->CurrentFrameId() == 1u);
 			// Windows restores a window that is minimized while a mode change is still being applied.
 			const bool minimizeFirst = ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
@@ -510,6 +511,7 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			RecordLifecycle(LifecycleEvent::AltTabIn);
 			PostMessageA(hwnd, kMsgDeferRestore, static_cast<WPARAM>(actSeq), 0);
 		} else {
+			const bool beforePresent = device && device->CurrentFrameId() == 1u;
 			ClipCursor(nullptr);
 			const uint32_t deactSeq = device ? device->OnWindowDeactivated() : 0u;
 			const bool visible = IsWindowVisible(hwnd) != FALSE;
@@ -518,7 +520,7 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			const bool fsWin = device && (device->IsFullscreenEmulated() || device->IsExclusiveFullscreenActive());
 			if (ShouldPostFullscreenDeactivation(fsWin, visible, IsIconic(hwnd) != FALSE,
 			                                     (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) != 0, device && device->NeedsDisplayRelease()))
-				PostMessageA(hwnd, kMsgDeferMinimize, static_cast<WPARAM>(deactSeq), 0);
+				PostMessageA(hwnd, kMsgDeferMinimize, static_cast<WPARAM>(deactSeq), beforePresent ? kBeforeFirstPresent : 0);
 		}
 	}
 
