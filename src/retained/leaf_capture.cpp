@@ -342,6 +342,20 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	if (draws.cap < 4096u) draws.Reserve(4096u);
 	if (g_pendingCount == 0u) g_pendingStart = draws.size();
 	const uint32_t startCount = draws.size();
+	// Every rejection below must drop the submeshes pushed so far and undo the dirty proxy texture.
+	// Seven call sites repeated those two statements; one guard keeps a future rejection path from
+	// leaving a half-captured atomic in the draw stream.
+	struct DrawRollback {
+		decltype(draws) target;
+		uint32_t startCount;
+		bool armed = true;
+		~DrawRollback()
+		{
+			if (!armed) return;
+			target.resize(startCount);
+			g_dev->RestoreProxyTex0IfDirty();
+		}
+	} rollback{ draws, startCount };
 	bool atomicHasLit = false;
 	float dispPad = 0.0f;
 	const float posArr[3] = { ltm->pos.x, ltm->pos.y, ltm->pos.z };
@@ -380,8 +394,6 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			if (IsDebugSessionActive()) DebugDeepRecordLeafReject(5u);
 			if (mc::IsRenderDebugRecording())
 				RecordDebugReject(atomic, geom, 1u, isDnPipe, isBuildingPipe, isCarPipe, pm, mat, nullptr, nullptr);
-			draws.resize(startCount);
-			g_dev->RestoreProxyTex0IfDirty();
 			return false;
 		}
 		const auto &cs = cg->submeshes[m];
@@ -400,8 +412,6 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 				              isDnPipe ? 1 : 0, isBuildingPipe ? 1 : 0, swapped ? 1 : 0, static_cast<void *>(pTex), numMeshes);
 			if (mc::IsRenderDebugRecording())
 				RecordDebugReject(atomic, geom, 5u, isDnPipe, isBuildingPipe, isCarPipe, swapped ? 1u : 2u, mat, &rs, ltm);
-			draws.resize(startCount);
-			g_dev->RestoreProxyTex0IfDirty();
 			return false;
 		}
 
@@ -430,10 +440,10 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		uint32_t flags = 0;
 		const bool isLit = useLighting;
 		if (isCarPipe && mat && !FillCarMaterialRetained(g_dev, carEnv, mat, geomFlags, isLit, mCol, flags, item)) {
-			if (IsDebugSessionActive()) DebugDeepRecordLeafReject(7u); draws.resize(startCount); g_dev->RestoreProxyTex0IfDirty(); return false;
+			if (IsDebugSessionActive()) DebugDeepRecordLeafReject(7u); return false;
 		}
 		if (isMatFxPipe && mat && !FillMatFxMaterialRetained(g_dev, mat, isLit, flags, item)) {
-			if (IsDebugSessionActive()) DebugDeepRecordLeafReject(7u); draws.resize(startCount); g_dev->RestoreProxyTex0IfDirty(); return false;
+			if (IsDebugSessionActive()) DebugDeepRecordLeafReject(7u); return false;
 		}
 		if (!isCarPipe && !isMatFxPipe && isLit && mat) {
 			const float dProp = (geomFlags & rw::kRpGeomNormals) ? mat->surfaceProps.diffuse : 0.0f;
@@ -442,7 +452,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		}
 		item.matColor = static_cast<uint32_t>(mCol.r) | (static_cast<uint32_t>(mCol.g) << 8u) |
 		                (static_cast<uint32_t>(mCol.b) << 16u) | (static_cast<uint32_t>(mCol.a) << 24u);
-		if (!useLighting && !hasPrelit) { draws.resize(startCount); g_dev->RestoreProxyTex0IfDirty(); return false; }
+		if (!useLighting && !hasPrelit) return false;
 
 		const bool isTranslucent = texHasAlpha || (!isLit && cs.hasVertexAlpha) || (mCol.a < 255u);
 		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
@@ -500,6 +510,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			mc::RenderDebugRecordCaptured(dc);
 		}
 	}
+	rollback.armed = false;
 	g_pendingCount = static_cast<uint32_t>(draws.size()) - g_pendingStart;
 	if (atomicHasLit && curLights.valid && !g_pendingHasLit) {
 		g_pendingHasLit = true;
