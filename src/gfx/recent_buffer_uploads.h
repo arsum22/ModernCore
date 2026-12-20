@@ -14,15 +14,27 @@ public:
 	static constexpr size_t kBudget = 16u * 1024u * 1024u;
 	static constexpr size_t kSlots = 256u;
 
+	RecentBufferUploads()
+	{
+		for (unsigned i = 0; i < kSlots; ++i) m_slots[i].next = i + 1;
+	}
+
 	uint64_t Store(std::vector<uint8_t> &data)
 	{
 		const size_t bytes = data.capacity();
 		if (data.empty() || bytes > kBudget) return 0;
 		AcquireSRWLockExclusive(&m_lock);
-		while (m_next - m_oldest >= kSlots || m_bytes + bytes > kBudget)
-			Remove(m_oldest++, nullptr);
-		const uint64_t ticket = m_next++;
-		auto &slot = m_slots[ticket % kSlots];
+		while (m_free == kSlots || m_bytes + bytes > kBudget)
+			Remove(m_slots[m_oldest].ticket, nullptr);
+		const unsigned id = m_free;
+		auto &slot = m_slots[id];
+		m_free = slot.next;
+		slot.prev = m_newest;
+		slot.next = kSlots;
+		if (m_newest == kSlots) m_oldest = id;
+		else m_slots[m_newest].next = id;
+		m_newest = id;
+		const uint64_t ticket = m_generation++ * kSlots + id;
 		slot.ticket = ticket;
 		slot.data.swap(data);
 		m_bytes += bytes;
@@ -43,7 +55,7 @@ public:
 	void Trim()
 	{
 		AcquireSRWLockExclusive(&m_lock);
-		while (m_oldest < m_next) Remove(m_oldest++, nullptr);
+		while (m_oldest != kSlots) Remove(m_slots[m_oldest].ticket, nullptr);
 		ReleaseSRWLockExclusive(&m_lock);
 	}
 
@@ -51,17 +63,26 @@ private:
 	struct Entry {
 		std::vector<uint8_t> data;
 		uint64_t ticket = 0;
+		unsigned prev = kSlots, next = kSlots;
 	};
-	// [SimThread/Worker] Leaf lock. Never call the device or the presenter while holding it.
+	// [SimThread/Worker] Leaf lock. Only live tickets count toward the eviction order.
 	SRWLOCK m_lock = SRWLOCK_INIT;
 	Entry m_slots[kSlots]{};
 	size_t m_bytes = 0;
-	uint64_t m_oldest = 1, m_next = 1;
+	uint64_t m_generation = 1;
+	unsigned m_free = 0, m_oldest = kSlots, m_newest = kSlots;
 
 	bool Remove(uint64_t ticket, std::vector<uint8_t> *out)
 	{
-		auto &slot = m_slots[ticket % kSlots];
+		const unsigned id = static_cast<unsigned>(ticket % kSlots);
+		auto &slot = m_slots[id];
 		if (slot.ticket != ticket) return false;
+		if (slot.prev == kSlots) m_oldest = slot.next;
+		else m_slots[slot.prev].next = slot.next;
+		if (slot.next == kSlots) m_newest = slot.prev;
+		else m_slots[slot.next].prev = slot.prev;
+		slot.next = m_free;
+		m_free = id;
 		m_bytes -= slot.data.capacity();
 		slot.ticket = 0;
 		if (out) out->swap(slot.data);

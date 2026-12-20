@@ -84,6 +84,30 @@ static void CheckBudget()
 	data.assign(1, 3);
 	current = pool.Store(data);
 	Check(pool.Take(current, &out) && out[0] == 3, "reuse after VA trim");
+
+	// Editing the same mesh repeatedly must not age out an unrelated page in an otherwise empty cache.
+	std::vector<uint8_t> page(131080, 0x3D);
+	auto parked = pool.Store(page);
+	for (size_t i = 0; i < RecentBufferUploads::kSlots * 2; ++i) {
+		auto temp = pool.Store(out);
+		Check(pool.Take(temp, &out), "temporary mesh round trip");
+	}
+	Check(pool.Take(parked, &page) && page.size() == 131080 && page.back() == 0x3D,
+	      "empty entries must not evict live Arizona mesh data");
+	uint64_t keys[RecentBufferUploads::kSlots]{};
+	for (auto &key : keys) {
+		data.assign(64, 2);
+		key = pool.Store(data);
+	}
+	auto stale = keys[100];
+	Check(pool.Take(keys[100], &data), "unlink a middle entry");
+	auto replacement = pool.Store(data);
+	Check(!pool.Take(stale, &data), "stale ticket rejected after reusing a hole");
+	data.assign(64, 3);
+	auto tail = pool.Store(data);
+	Check(!pool.Take(keys[0], &out) && pool.Take(keys[1], &out), "real capacity evicts the oldest live entry");
+	Check(pool.Take(replacement, &out) && pool.Take(tail, &out), "newest entries survive oldest eviction");
+	pool.Trim();
 }
 
 int main()
