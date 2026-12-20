@@ -50,6 +50,11 @@ struct SwapChain : IDXGISwapChain {
 	HRESULT STDMETHODCALLTYPE GetLastPresentCount(UINT *) override { return E_NOTIMPL; }
 };
 
+std::atomic<bool> failAtPark{false};
+struct RemovedDevice {
+	HRESULT GetDeviceRemovedReason() { return DXGI_ERROR_DRIVER_INTERNAL_ERROR; }
+};
+
 DWORD WINAPI RenderSync(void *user)
 {
 	auto &p = *static_cast<D3D11Presenter *>(user);
@@ -62,6 +67,10 @@ DWORD WINAPI RenderSync(void *user)
 		p.m_syncFn = nullptr;
 		p.m_syncUser = nullptr;
 		ReleaseSRWLockExclusive(&p.m_queueLock);
+		if (fn && failAtPark.exchange(false)) {
+			RemovedDevice dev;
+			p.TextureLoss().Observe(&dev, DXGI_ERROR_DEVICE_REMOVED);
+		}
 		if (fn) fn(ctx, p.m_dev, nullptr);
 		SetEvent(p.m_evSyncDone);
 	}
@@ -113,7 +122,19 @@ int main()
 	check(p.SwapWidth() == 1280 && p.SwapHeight() == 720 && !p.IsDeviceRemoved(),
 	      "FAIL: successful resize lost its dimensions or marked device lost");
 
+	p.m_dev = nullptr;
+	chain.resizes = chain.acquires = 0;
+	chain.resizeResult = DXGI_ERROR_DEVICE_REMOVED;
+	p.ResizeSwapChain(1920, 1200, true);
+	check(p.IsDeviceRemoved() && chain.resizes == 1 && chain.acquires == 0,
+	      "FAIL: device loss during ResizeBuffers was ignored");
+	p.ResizeSwapChain(1920, 1200, true);
+	check(chain.resizes == 1 && p.SwapWidth() == 1280 && p.SwapHeight() == 720,
+	      "FAIL: loss was retried or published an unsuccessful size");
+
 	// During a display switch DXGI can lose just the swap chain. WARP still reports S_OK.
+	p.m_dev = device;
+	p.m_deviceRemoved.store(false);
 	for (const auto failure : {DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET}) {
 		for (const DWORD owner : {GetCurrentThreadId(), DWORD{0}}) {
 			p.m_hwndThreadId = owner;
@@ -141,6 +162,17 @@ int main()
 	if (p.m_bbTex) p.m_bbTex->GetDesc(&desc);
 	check(desc.Width == 640 && desc.Height == 360 && p.SwapWidth() == 640 && p.SwapHeight() == 360,
 	      "FAIL: recreation dropped the most recent resize");
+
+	// A texture upload can report a real removal between requesting the pause and parking RenderThread.
+	auto *before = p.m_swapChain;
+	p.m_needSwapRecreate.store(true);
+	failAtPark.store(true);
+	p.SyncExclusiveFullscreenMain(false);
+	check(!failAtPark.load() && p.m_swapChain == before && p.IsDeviceRemoved() && !p.m_bbRtv &&
+	      p.TextureLoss().Reason() == DXGI_ERROR_DRIVER_INTERNAL_ERROR, "FAIL: concurrent removal was ignored");
+	p.ResizeSwapChain(320, 240, true);
+	check(p.SwapWidth() == 640 && p.IsDeviceRemoved(), "FAIL: concurrent removal did not block next resize");
+
 	if (p.m_bbRtv) { p.m_bbRtv->Release(); p.m_bbRtv = nullptr; }
 	if (p.m_bbTex) { p.m_bbTex->Release(); p.m_bbTex = nullptr; }
 	if (p.m_swapChain) p.m_swapChain->Release();
@@ -148,17 +180,7 @@ int main()
 	p.m_factory = nullptr;
 	DestroyWindow(p.m_hwnd);
 	p.m_hwnd = nullptr;
-	p.m_swapChain = &chain;
-	p.m_hwndThreadId = 0;
 	p.m_dev = nullptr;
-	chain.resizes = chain.acquires = 0;
-	chain.resizeResult = DXGI_ERROR_DEVICE_REMOVED;
-	p.ResizeSwapChain(1920, 1200, true);
-	check(p.IsDeviceRemoved() && chain.resizes == 1 && chain.acquires == 0,
-	      "FAIL: device loss during ResizeBuffers was ignored");
-	p.ResizeSwapChain(1920, 1200, true);
-	check(chain.resizes == 1 && p.SwapWidth() == 640 && p.SwapHeight() == 360,
-	      "FAIL: loss was retried or published an unsuccessful size");
 
 	p.m_stop.store(true, std::memory_order_release);
 	SetEvent(p.m_evWake);
