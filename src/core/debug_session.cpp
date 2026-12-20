@@ -152,6 +152,7 @@ struct SessionState {
 	LARGE_INTEGER cadenceOrigin{};
 	double cadenceScale{};
 	DebugLatency simLatency{}, renderLatency{};
+	DebugSimRates simRates{};
 	DebugGpuSpans gpuSpans{};
 	double gpuPaceMs = 0;
 	float peakGpuPaceMs = 0;
@@ -377,6 +378,7 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	if (snap.rage.Enabled()) snap.rage.Index(out);
 	snap.renderLatency.Append(out, "render");
 	snap.simLatency.Append(out, "sim");
+	snap.simRates.Append(out);
 	snap.renderCadence.Append(out, "render");
 	snap.simCadence.Append(out, "sim");
 	sprintf_s(line, "[MC_PRESENT focused=%u gpuPaceMs=%.3f peakGpuPaceMs=%.3f peakFrame=%llu]\n",
@@ -939,7 +941,7 @@ void DebugSessionRecordSimTick(float simDtMs, float texCrMs, float texUpMs, floa
 		return;
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
-		g_sess.simLatency.Record(simDtMs);
+		g_sess.simLatency.Record(simDtMs, targetHz, &g_sess.simRates);
 		if (g_sess.rage.Enabled())
 			g_sess.rage.Sim(frameId, simDtMs, paceMs, presMs, targetHz, texCrMs, texUpMs, dRb, dFnt);
 		StampJitter(g_sess.simCadence.Record(true, frameId, simDtMs, targetHz, false, 0, presMs, paceMs));

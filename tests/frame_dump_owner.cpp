@@ -233,6 +233,24 @@ int main()
 		Check(tail.size() >= 65536 && tail.substr(65536 - 73, 73) == std::string(72, '=') + "\n", "exact 64 KiB tail");
 	}
 
+	// Arizona #181851 switches rates while recording. A complete 20 Hz tick normally takes 50 ms.
+	DebugSessionStart(3, "mixed rates", false);
+	auto tick = [](float dt, uint32_t hz) { DebugSessionRecordSimTick(dt, 0, 0, 0, 0, 0, 0, hz, 0); };
+	tick(50, 20);
+	tick(51, 20);
+	tick(10, 100);
+	tick(65.836f, 20);
+	tick(50, 100);
+	tick(50, 0);
+	if (!EndSession()) return 3;
+	Check(attached.find("stalls50=3 stallUs=165836") != attached.npos, "Expected 20 Hz intervals reported as stalls");
+	Check(attached.find("[MC_SIM_RATE hz=20 n=3 maxUs=65836 maxExtraUs=15836 intervals50=3 stalls50=1]") != attached.npos,
+	      "20 Hz timing or overrun lost");
+	Check(attached.find("[MC_SIM_RATE hz=100 n=2 maxUs=50000 maxExtraUs=40000 intervals50=1 stalls50=1]") != attached.npos,
+	      "100 Hz timing lost during rate switch");
+	Check(attached.find("[MC_SIM_RATE hz=0 n=1 maxUs=50000 maxExtraUs=0 intervals50=1 stalls50=1]") != attached.npos,
+	      "Uncapped spike hidden");
+
 	CloseHandle(finished);
 	DeleteFileA(stale.c_str());
 	DeleteFileA(g_logPath);
