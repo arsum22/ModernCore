@@ -173,6 +173,9 @@ int main()
 	g_debugSessionActive.store(true);
 	g_tickTimers.sectors.checked = 3;
 	g_tickTimers.sectors.replayMissing = 7;
+	g_tickTimers.sectors.steps = 4;
+	g_tickTimers.sectors.stepUs = 121;
+	g_tickTimers.sectors.deferred = 7;
 	g_tickTimers.sectors.blocked = 1;
 	g_tickTimers.sectors.Request(41, 1, 1);
 	g_tickTimers.sectors.Request(42, 1, 4);
@@ -187,6 +190,8 @@ int main()
 		puts("FAIL #173736 manual freeze report lacks sector requests and sampled process reads");
 		return 15;
 	}
+	if (out.find("[MC_STREAM_STEP frame=26584 streamSteps=4 stepUs=121 heldForIdleEnd=7]") == std::string::npos)
+		return 18;
 	puts("PASS #121520 scene window, distinct callers, missing history, focused gap and vehicle step");
 	return 0;
 }

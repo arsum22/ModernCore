@@ -24,6 +24,54 @@ void __cdecl FullUpdate()
 	++full;
 }
 
+bool CheckSectorSites()
+{
+	using namespace mc::gta;
+	constexpr uintptr_t base = 0x04CA0000;
+	uintptr_t corrupt = 0;
+	const auto read = [&](const void *at, void *out, size_t n) {
+		const auto addr = reinterpret_cast<uintptr_t>(at);
+		const auto copy = [&](const auto &bytes) {
+			if (n != sizeof(bytes)) return false;
+			memcpy(out, bytes, n);
+			if (addr == corrupt) static_cast<uint8_t *>(out)[n - 1] ^= 1;
+			return true;
+		};
+		const uint8_t list[] = {0xE8, 0xE2, 0x6C, 0x01, 0x00, 0xE8, 0x0D, 0x4F, 0x01, 0x00};
+		const uint8_t script[] = {0xE8, 0xF0, 0xDB, 0x0D, 0x00, 0x6A, 0x00, 0xE8, 0x29, 0xAC, 0xF8, 0xFF};
+		const uint8_t opcode[] = {0x8B, 0x03};
+		const uint8_t generic[] = {0x68, 0x28, 0xC5, 0xD8, 0x04, 0xE8, 0x26, 0x18, 0x01, 0x00};
+		const uint8_t object[] = {0x68, 0x28, 0xC5, 0xD8, 0x04, 0xE8, 0x76, 0x0F, 0x01, 0x00};
+		if (addr == kIdleConstructRenderCall) return copy(list);
+		if (addr == kScriptLoadAllModels) return copy(script);
+		if (addr == base + 0xEC528) return copy(opcode);
+		if (addr == base + 0xA0250) return copy(generic);
+		if (addr == base + 0xA0B00) return copy(object);
+		return false;
+	};
+	constexpr uintptr_t end = base + 0x100000;
+	if (!mc::sim::MatchesSectorHandoff(base, end, read) ||
+	    mc::sim::MatchesSectorHandoff(base, base + 0xEC529, read)) return false;
+	for (auto probe : {kIdleConstructRenderCall, kScriptLoadAllModels, base + 0xEC528, base + 0xA0250, base + 0xA0B00}) {
+		corrupt = probe;
+		if (mc::sim::MatchesSectorHandoff(base, end, read)) return false;
+	}
+	return true;
+}
+
+int issued = 0;
+void __cdecl IssueModel(int id, int flags)
+{
+	if (mc::sim::g_sectorHandoff || flags || id != 13532) issued = -100;
+	else ++issued;
+}
+
+void __cdecl WorldScan(void *)
+{
+	if (!mc::sim::g_sectorHandoff || !mc::sim::g_sectorHandoff->Hold(13532, 1, 0, IssueModel) || issued)
+		issued = -100;
+}
+
 void __cdecl AdvanceChannel()
 {
 	++steps;
@@ -34,6 +82,9 @@ void __cdecl AdvanceChannel()
 int main()
 {
 	using namespace mc::sim;
+	if (!CheckSectorSites()) return 7;
+	RunVehicleIdle(WorldScan, nullptr, IssueModel);
+	if (g_sectorHandoff || issued != 1) return 8;
 	auto &stream = g_guards[12];
 	if (stream.site != kCallStreamingUpdate) return 2;
 	stream.origTarget = reinterpret_cast<uintptr_t>(&FullUpdate);

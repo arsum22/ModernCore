@@ -399,7 +399,7 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 		? (static_cast<double>(g_stopQpc.QuadPart - g_startQpc.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart))
 		: 0.0;
 
-	char line[512]{};
+	char line[384]{};
 
 	const char *state = !requested ? "off" : g_failure ? g_failure : !g_samples.empty() ? "ok" : g_sleepCnt ? "idle" : "empty";
 	const double costMs = profiled && freq.QuadPart > 0 ? 1000.0 / freq.QuadPart : 0.0;
@@ -501,11 +501,17 @@ void AppendCpuProfilerReport(std::string &out, double avgSimWorkMs, const DebugS
 			const auto &st = t.activity.sectors;
 			_snprintf_s(line, sizeof(line), _TRUNCATE,
 			            "[MC_STREAM frame=%llu checked=%u occludedHeld=%u requests=%u queuedDelta=%u "
-			            "peakAfterRequest=%u firstModel=%d sceneReadSpanMs=%.3f procReadOps=%lld procReadBytes=%lld replayMissing=%u streamSteps=%u stepUs=%u]\n",
+			            "peakAfterRequest=%u firstModel=%d sceneReadSpanMs=%.3f procReadOps=%lld procReadBytes=%lld replayMissing=%u]\n",
 			            t.frameId, st.checked, st.blocked, st.requests, st.added, st.peak, st.firstModel,
 			            scene.readSpan * costMs, scene.readSpan ? static_cast<int64_t>(scene.readOps) : -1LL,
-			            scene.readSpan ? static_cast<int64_t>(scene.readBytes) : -1LL, st.replayMissing, st.steps, st.stepUs);
+			            scene.readSpan ? static_cast<int64_t>(scene.readBytes) : -1LL, st.replayMissing);
 			out += line;
+			if (st.steps || st.deferred) {
+				_snprintf_s(line, sizeof(line), _TRUNCATE,
+				            "[MC_STREAM_STEP frame=%llu streamSteps=%u stepUs=%u heldForIdleEnd=%u]\n",
+				            t.frameId, st.steps, st.stepUs, st.deferred);
+				out += line;
+			}
 		}
 	}
 

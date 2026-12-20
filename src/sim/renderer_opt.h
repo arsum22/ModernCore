@@ -39,6 +39,43 @@ inline bool InStreamingView(bool &wideScan, bool &widePhase, Check onScreen)
 	return visible;
 }
 
+// Ordinary map requests are consumed on a later streaming tick. A client 038B inside
+// the current draw would drain them synchronously along with its own urgent requests.
+struct SectorHandoff {
+	static constexpr unsigned kCapacity = 256;
+	uint16_t models[kCapacity];
+	unsigned count = 0;
+	bool overflow = false;
+
+	int32_t Pending(int32_t queued) const
+	{
+		return !queued && count ? 1 : queued;
+	}
+
+	template <typename Request>
+	void Flush(Request request)
+	{
+		const auto n = count;
+		count = 0;
+		for (unsigned i = 0; i < n; ++i) request(models[i], 0);
+	}
+
+	template <typename Request>
+	bool Hold(int id, unsigned type, unsigned state, Request request)
+	{
+		// Only unloaded buildings and dummies. Existing priority, residency and script requests stay native.
+		if (overflow || state || (type != 1 && type != 5) || id < 0 || id >= 0xFFFF) return false;
+		if (count == kCapacity) {
+			overflow = true;
+			Flush(request);
+			return false;
+		}
+		models[count++] = static_cast<uint16_t>(id);
+		return true;
+	}
+};
+inline thread_local SectorHandoff *g_sectorHandoff = nullptr; // [SimThread] Scoped to one outer idle call.
+
 // Installs SSE2 CCamera::IsSphereVisible, FLA-safe fused CEntity::GetIsOnScreen,
 // prefetched trig-free CRenderer::ScanSectorList / ScanBigBuildingList / SetupBigBuildingVisibility,
 // and finger-indexed CLinkList<AlphaObjectInfo>::InsertSorted (0x733910).

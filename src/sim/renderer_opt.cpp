@@ -4,6 +4,7 @@
 #include "decoupled_loop.h"
 
 #include "../core/config.h"
+#include "../core/gta_addrs.h"
 #include "../input/camera_mode.h"
 #include "../core/debug_activity.h"
 #include "../core/log.h"
@@ -85,11 +86,8 @@ constexpr uintptr_t kNoOfVisEnts          = 0xB76844u;
 constexpr uintptr_t kLoadingPriority      = 0xB76850u;
 constexpr uintptr_t kInTheSky             = 0xB76851u;
 constexpr uintptr_t kScanLists            = 0xC8E0C8u;
-constexpr uintptr_t kDisableStreaming     = 0x9654B0u;
-constexpr uintptr_t kNumModelsRequested   = 0x8E4CB8u;
 
 constexpr uintptr_t kFnSetupScanLists     = 0x553540u;
-constexpr uintptr_t kFnRequestModel       = 0x4087E0u;
 constexpr uintptr_t kFnAddEntityToRender  = 0x5534B0u;
 constexpr uintptr_t kFnAddToLodRenderList = 0x553710u;
 constexpr uintptr_t kFnIsInTimeRange      = 0x52CEE0u;
@@ -562,7 +560,7 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				reinterpret_cast<AddEntityToRenderFn>(kFnAddEntityToRender)(ent, dist);
 				break;
 			case 3: {
-				if (*reinterpret_cast<const uint8_t *>(kDisableStreaming) != 0u)
+				if (*reinterpret_cast<const uint8_t *>(gta::kStreamingDisabled) != 0u)
 					break;
 				auto *stats = g_manualTrace.load(std::memory_order_relaxed) ? &g_tickTimers.sectors : nullptr;
 				if (stats) ++stats->checked;
@@ -577,15 +575,25 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				const bool loaded = loadSt == 1u;
 				const bool occluded = bRequest && !loaded && *reinterpret_cast<const int32_t *>(kNumActiveOccluders) != 0 &&
 				                      reinterpret_cast<IsOccludedFn>(kFnIsOccluded)(ent, nullptr);
-				const auto *queued = reinterpret_cast<const int32_t *>(kNumModelsRequested);
+				const auto *queued = reinterpret_cast<const int32_t *>(gta::kNumModelsRequested);
 				const int32_t before = *queued;
+				auto *batch = g_sectorHandoff;
+				const int32_t pending = batch ? batch->Pending(before) : before;
 				if (!ShouldRequestSectorModel(bRequest, loaded, occluded,
-				                              *reinterpret_cast<uint8_t *>(kLoadingPriority), before)) {
+				                              *reinterpret_cast<uint8_t *>(kLoadingPriority), pending)) {
 					if (stats && occluded) ++stats->blocked;
 					break;
 				}
 				const int midR = ReadModelId(ent, g_unsignedIdReq);
-				reinterpret_cast<RequestModelFn>(kFnRequestModel)(midR, 0);
+				const auto request = reinterpret_cast<RequestModelFn>(gta::kRequestModel);
+				if (batch && !g_inExtraSectorScan && midR == midS &&
+				    !*reinterpret_cast<const uint8_t *>(gta::kStreamingScene) &&
+				    !*reinterpret_cast<const uint8_t *>(gta::kStreamingLoadAll) &&
+				    batch->Hold(midR, ent[0x36] & 7u, loadSt, request)) {
+					if (stats) ++stats->deferred;
+					break;
+				}
+				request(midR, 0);
 				if (stats) stats->Request(midR, before, *queued);
 				break;
 			}
@@ -661,9 +669,9 @@ void __cdecl HkScanBigBuildingList(int sx, int sy)
 			reinterpret_cast<AddEntityToRenderFn>(kFnAddEntityToRender)(ent, dist + 0.01f);
 			*reinterpret_cast<uint32_t *>(ent + 0x1C) &= 0xFFFDFFFFu;
 		} else if (vis == 3) {
-			if (bRequest && *reinterpret_cast<const uint8_t *>(kDisableStreaming) == 0u) {
+			if (bRequest && *reinterpret_cast<const uint8_t *>(gta::kStreamingDisabled) == 0u) {
 				const int mid = ReadModelId(ent, g_unsignedIdLodReq);
-				reinterpret_cast<RequestModelFn>(kFnRequestModel)(mid, 0);
+				reinterpret_cast<RequestModelFn>(gta::kRequestModel)(mid, 0);
 			}
 		}
 	}

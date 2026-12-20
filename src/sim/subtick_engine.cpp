@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "subtick_engine.h"
+#include "renderer_opt.h"
 #include "../core/debug_activity.h"
 #include "subtick_policy.h"
 #include "subtick_scroll.h"
@@ -229,7 +230,7 @@ struct VehicleStreamingStep {
 	VoidFn advance = nullptr;
 	const int32_t *pending = nullptr;
 	const uint8_t *disabled = nullptr, *scene = nullptr, *draining = nullptr;
-	bool driving = false;
+	bool driving = false, handoff = false;
 };
 VehicleStreamingStep g_streamStep; // [SimThread]
 
@@ -300,6 +301,46 @@ Rel32Guard g_guards[] = {
 	{ kCallUpdatePads,         0xE8, reinterpret_cast<void *>(&HookedUpdatePads),           0, false },
 };
 
+// Arizona R3 invokes the same 038B descriptor from both the generic and object-specific paths.
+template <typename Read>
+bool MatchesSectorHandoff(uintptr_t base, uintptr_t end, Read read)
+{
+	if (!base || end <= base || end - base < 0xEC52Au) return false;
+	constexpr uint8_t world[] = {0xE8, 0xE2, 0x6C, 0x01, 0x00, 0xE8, 0x0D, 0x4F, 0x01, 0x00};
+	constexpr uint8_t drain[] = {0xE8, 0xF0, 0xDB, 0x0D, 0x00, 0x6A, 0x00, 0xE8, 0x29, 0xAC, 0xF8, 0xFF};
+	const auto matches = [&](uintptr_t at, const auto &signature) {
+		uint8_t bytes[sizeof(signature)]{};
+		return read(reinterpret_cast<const void *>(at), bytes, sizeof(bytes)) &&
+		       memcmp(bytes, signature, sizeof(bytes)) == 0;
+	};
+	const auto descriptor = base + 0xEC528u;
+	constexpr uint8_t opcode[] = {0x8B, 0x03};
+	if (!matches(gta::kIdleConstructRenderCall, world) || !matches(gta::kScriptLoadAllModels, drain) ||
+	    !matches(descriptor, opcode)) return false;
+	for (uintptr_t offset : {0xA0250u, 0xA0B00u}) {
+		uint8_t code[10]{};
+		if (!read(reinterpret_cast<const void *>(base + offset), code, sizeof(code))) return false;
+		uint32_t operand = 0, relative = 0;
+		memcpy(&operand, code + 1, 4);
+		memcpy(&relative, code + 6, 4);
+		if (code[0] != 0x68 || operand != descriptor || code[5] != 0xE8 ||
+		    offset + 10u + relative != 0xB1A80u) return false;
+	}
+	return true;
+}
+
+void RunVehicleIdle(IdleFn idle, void *param, void(__cdecl *request)(int, int))
+{
+	SectorHandoff batch;
+	g_sectorHandoff = &batch;
+	__try {
+		idle(param);
+	} __finally {
+		g_sectorHandoff = nullptr;
+	}
+	batch.Flush(request);
+}
+
 void BindVehicleStreamingStep()
 {
 	g_streamStep = {};
@@ -314,6 +355,9 @@ void BindVehicleStreamingStep()
 	                reinterpret_cast<const uint8_t *>(gta::kStreamingDisabled),
 	                reinterpret_cast<const uint8_t *>(gta::kStreamingScene),
 	                reinterpret_cast<const uint8_t *>(gta::kStreamingLoadAll)};
+	uintptr_t base = 0, end = 0;
+	g_streamStep.handoff = GetModuleImageRange(GetModuleHandleW(L"samp.dll"), base, end) &&
+	                       MatchesSectorHandoff(base, end, SafeReadBytes);
 }
 
 void __cdecl GuardStreamingUpdate()
@@ -891,7 +935,12 @@ void __cdecl HookedIdle(void *param)
 		g_simTicksSinceRender = 0;
 		g_lastTickQpc = tStart;
 		g_lastAudioServiceQpc = tStart;
-		origIdle(param); SubtickScrollObserveSlot(false);
+		if (vehicle && modePedTick && forcedLowTick && g_streamStep.handoff &&
+		    !*g_streamStep.disabled && !*g_streamStep.scene && !*g_streamStep.draining)
+			RunVehicleIdle(origIdle, param, reinterpret_cast<void(__cdecl *)(int, int)>(gta::kRequestModel));
+		else
+			origIdle(param);
+		SubtickScrollObserveSlot(false);
 		const int64_t tEnd = QpcNow();
 		g_lastFullIdleDurQpc = tEnd - tStart;
 		g_lastSyncedSnap = CapturePlayerSyncSnapshot();
@@ -1039,7 +1088,8 @@ bool InstallSubtickEngine()
 	} __except (EXCEPTION_EXECUTE_HANDLER) {}
 	BindVehicleStreamingStep();
 	if (SentinelEnv().hasArizona)
-		LogInfo("SubtickEngine: Arizona vehicle streaming step=%d", g_streamStep.advance != nullptr);
+		LogInfo("SubtickEngine: Arizona vehicle streaming step=%d sectorHandoff=%d",
+		        g_streamStep.advance != nullptr, g_streamStep.handoff);
 	InstallGpEventGuard(); const bool okIdle = InstallIdleHook(); g_installed = okIdle;
 	LogInfo("SubtickEngine: installed (idle=%d guards=%d/%u duck=%d gp=%d hiRes=%d)",
 	        okIdle ? 1 : 0, nGuards, static_cast<unsigned>(sizeof(g_guards) / sizeof(g_guards[0])),
