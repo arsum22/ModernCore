@@ -105,6 +105,66 @@ bool CheckStreamingRedirect()
 	return !mc::sim::MatchesStreamingStep(env, kStreamingUpdate, redirected);
 }
 
+static int forwardedCalls = 0;
+static int nativeCalls = 0;
+void __cdecl NativeLoad() { ++nativeCalls; }
+void __cdecl DelegatingClient()
+{
+	++forwardedCalls;
+	mc::sim::InvokeStreamLoad(NativeLoad);
+}
+
+void __cdecl OtherClient() { ++forwardedCalls; }
+
+bool CheckClientBinding()
+{
+	using namespace mc::sim;
+	mc::EnvInfo env{};
+	env.isGta10US = env.hasArizona = env.hasFLA = true;
+	const uintptr_t callback = reinterpret_cast<uintptr_t>(&DelegatingClient);
+	unsigned installations = 0;
+	const auto layout = [](uintptr_t, const auto &) { return true; };
+	const auto observe = [&] { ++installations; return true; };
+	const bool native = MatchesStreamingStep(env, callback, layout);
+	auto plan = PlanVehicleStream(env, callback, CheckSectorSites(), layout, observe);
+	uint8_t disabled = 0, scene = 0, draining = 0;
+	plan.disabled = &disabled;
+	plan.scene = &scene;
+	plan.draining = &draining;
+	const bool batch = CanBatchVehicleRequests(plan, VehicleStreamingRate(100, 100));
+	if (VehicleStreamingRate(0, 100) || VehicleStreamingRate(120, 100) || !VehicleStreamingRate(20, 100)) return false;
+	printf("Arizona #181407: native=%d verifyDelegation=%d sector=%d regular100=%d\n",
+	       native, plan.observe, plan.handoff, batch);
+	if (native || !plan.observe || !batch || plan.CanAdvance() || installations != 1) return false;
+	if (CanBatchVehicleRequests(plan, false)) return false;
+	for (auto flag : {&disabled, &scene, &draining}) {
+		*flag = 1;
+		if (CanBatchVehicleRequests(plan, true)) return false;
+		*flag = 0;
+	}
+	ForwardStreamUpdate(plan, OtherClient);
+	if (plan.CanAdvance() || g_observedStreamLoad) return false;
+	ForwardStreamUpdate(plan, DelegatingClient);
+	if (!plan.CanAdvance() || g_observedStreamLoad) return false;
+	ForwardStreamUpdate(plan, OtherClient);
+	if (plan.CanAdvance() || forwardedCalls != 3 || nativeCalls != 1 || g_observedStreamLoad) return false;
+	g_streamStep = plan;
+	g_streamStep.forwarded = true;
+	RunWorldIdle([](void *) {}, nullptr, false);
+	if (g_streamStep.CanAdvance()) return false;
+	g_streamStep = {};
+	const auto badLoader = [](uintptr_t at, const auto &) { return at != mc::gta::kLoadRequestedCall; };
+	const auto onlySector = PlanVehicleStream(env, callback, true, badLoader, observe);
+	if (!onlySector.handoff || onlySector.advance || installations != 1) return false;
+	const auto failed = PlanVehicleStream(env, callback, true, layout, [] { return false; });
+	if (!failed.handoff || failed.advance || failed.observe) return false;
+	const auto onlyStep = PlanVehicleStream(env, mc::gta::kStreamingUpdate, false, layout, observe);
+	if (onlyStep.handoff || !onlyStep.CanAdvance() || onlyStep.observe || installations != 1) return false;
+	env.hasAmazing = true;
+	const auto other = PlanVehicleStream(env, callback, true, layout, observe);
+	return !other.handoff && !other.advance && installations == 1;
+}
+
 int issued = 0;
 void __cdecl IssueModel(int id, int flags)
 {
@@ -131,6 +191,7 @@ int main()
 	const bool sector = CheckSectorSites(), step = CheckStreamingRedirect();
 	printf("Arizona #180513 FLA step=%d wrapped sector=%d\n", step, sector);
 	if (!sector || !step) return 7;
+	if (!CheckClientBinding()) return 9;
 	RunVehicleIdle(WorldScan, nullptr, IssueModel);
 	if (g_sectorHandoff || issued != 1) return 8;
 	auto &stream = g_guards[12];

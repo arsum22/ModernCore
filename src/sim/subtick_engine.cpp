@@ -232,14 +232,16 @@ struct VehicleStreamingStep {
 	const int32_t *pending = nullptr;
 	const uint8_t *disabled = nullptr, *scene = nullptr, *draining = nullptr;
 	bool driving = false, handoff = false;
+	bool observe = false, forwarded = false, reported = false;
+	bool CanAdvance() const { return advance && (!observe || forwarded); }
 };
 VehicleStreamingStep g_streamStep; // [SimThread]
 
 template <typename Match>
-bool MatchesStreamingStep(const EnvInfo &env, uintptr_t original, Match match)
+bool MatchesStreamingLoader(const EnvInfo &env, Match match)
 {
-	// The alternate 1.0 US image and client-replaced update paths keep their own schedule.
-	if (!env.isGta10US || !env.hasArizona || env.hasAmazing || original != gta::kStreamingUpdate) return false;
+	if (!env.isGta10US || !env.hasArizona || env.hasAmazing) return false;
+	constexpr uintptr_t original = gta::kStreamingUpdate;
 	constexpr uint8_t count[] = {0xA1, 0xB8, 0x4C, 0x8E, 0x00, 0xA3, 0xBC, 0x29, 0xB7, 0x00};
 	constexpr uint8_t call[] = {0xE8, 0xA0, 0xFB, 0xFF, 0xFF, 0x8D, 0x44, 0x24, 0x04};
 	constexpr uint8_t entry[] = {0xE9, 0xFB, 0x8C, 0x15, 0x01};
@@ -253,6 +255,12 @@ bool MatchesStreamingStep(const EnvInfo &env, uintptr_t original, Match match)
 	                      match(gta::kLoadAllCountRead, queue));
 	return counter && match(gta::kLoadRequestedCall, call) &&
 	       match(gta::kLoadRequestedModels, entry) && match(gta::kRequestedModelsBody, body);
+}
+
+template <typename Match>
+bool MatchesStreamingStep(const EnvInfo &env, uintptr_t original, Match match)
+{
+	return original == gta::kStreamingUpdate && MatchesStreamingLoader(env, match);
 }
 
 void __cdecl GuardStreamingUpdate();
@@ -380,11 +388,97 @@ void RunVehicleIdle(IdleFn idle, void *param, void(__cdecl *request)(int, int))
 	batch.Flush(request);
 }
 
+// Only a load called inside this thread's original full update proves that a client wrapper delegates.
+thread_local bool *g_observedStreamLoad = nullptr;
+
+void InvokeStreamLoad(VoidFn load)
+{
+	if (g_observedStreamLoad) *g_observedStreamLoad = true;
+	load();
+}
+
+void __cdecl ObserveStreamLoad()
+{
+	InvokeStreamLoad(reinterpret_cast<VoidFn>(gta::kLoadRequestedModels));
+}
+
+bool SetStreamObserver(bool enable)
+{
+	constexpr uintptr_t site = gta::kLoadRequestedCall;
+	static_assert(((site + 1) & 3u) == 0);
+	const auto observer = reinterpret_cast<uintptr_t>(&ObserveStreamLoad);
+	const auto from = enable ? gta::kLoadRequestedModels : observer;
+	const auto to = enable ? observer : gta::kLoadRequestedModels;
+	if (ReadRel32Target(site, 0xE8) != from) return false;
+	const uint32_t expected = from - (site + 5);
+	const uint32_t replacement = to - (site + 5);
+	return PatchBytes(site + 1, &expected, &replacement, sizeof(expected));
+}
+
+void ForwardStreamUpdate(VehicleStreamingStep &s, VoidFn update)
+{
+	if (!s.observe || g_observedStreamLoad) {
+		update();
+		return;
+	}
+	bool called = false;
+	g_observedStreamLoad = &called;
+	__try {
+		update();
+	} __finally {
+		g_observedStreamLoad = nullptr;
+	}
+	s.forwarded = called;
+	if (called && !s.reported) {
+		s.reported = true;
+		LogInfo("SubtickEngine: Arizona original update reached native loader (step=1, only between full ticks)");
+	}
+}
+
+template <typename Match, typename Observe>
+VehicleStreamingStep PlanVehicleStream(const EnvInfo &env, uintptr_t target, bool sector, Match match, Observe observe)
+{
+	if (!env.isGta10US || !env.hasArizona || env.hasAmazing) return {};
+	VehicleStreamingStep s{nullptr, reinterpret_cast<const int32_t *>(gta::kNumModelsRequested),
+	                       reinterpret_cast<const uint8_t *>(gta::kStreamingDisabled),
+	                       reinterpret_cast<const uint8_t *>(gta::kStreamingScene),
+	                       reinterpret_cast<const uint8_t *>(gta::kStreamingLoadAll)};
+	// Deferring ordinary requests needs neither a second update nor the address of the outer callback.
+	s.handoff = sector;
+	if (!target) return s;
+	if (!MatchesStreamingStep(env, target, match)) {
+		if (target == gta::kStreamingUpdate || !MatchesStreamingLoader(env, match) || !observe()) return s;
+		s.observe = true;
+	}
+	s.advance = reinterpret_cast<VoidFn>(gta::kLoadRequestedModels);
+	return s;
+}
+
+bool VehicleStreamingRate(uint32_t worldHz, uint32_t localHz)
+{
+	return worldHz && worldHz <= localHz;
+}
+
+bool CanBatchVehicleRequests(const VehicleStreamingStep &s, bool eligible)
+{
+	return eligible && s.handoff && !*s.disabled && !*s.scene && !*s.draining;
+}
+
+void RunWorldIdle(IdleFn idle, void *param, bool eligible)
+{
+	// A full tick skipped by another client must not leave the previous tick's proof active.
+	g_streamStep.forwarded = false;
+	if (CanBatchVehicleRequests(g_streamStep, eligible))
+		RunVehicleIdle(idle, param, reinterpret_cast<void(__cdecl *)(int, int)>(gta::kRequestModel));
+	else
+		idle(param);
+}
+
 void BindVehicleStreamingStep()
 {
 	g_streamStep = {};
 	const auto &env = SentinelEnv();
-	if (!env.hasArizona || !g_guards[12].installed) return;
+	if (!env.isGta10US || !env.hasArizona || env.hasAmazing) return;
 	uintptr_t mismatch = 0;
 	const auto match = [&](uintptr_t at, const auto &signature) {
 		uint8_t bytes[sizeof(signature)]{};
@@ -393,35 +487,39 @@ void BindVehicleStreamingStep()
 		mismatch = at;
 		return false;
 	};
-	if (!MatchesStreamingStep(env, g_guards[12].origTarget, match) ||
-	    !ValidateJumpChainExecutable(reinterpret_cast<void *>(gta::kStreamingUpdate))) {
-		char site[96]{};
-		DescribeClientSite(g_guards[12].origTarget, site, sizeof(site));
-		LogInfo("SubtickEngine: stream binding skipped (original=%d probeRva=0x%X target=%s)",
-		        g_guards[12].origTarget == gta::kStreamingUpdate,
-		        mismatch ? static_cast<unsigned>(mismatch - 0x400000u) : 0u, site);
-		return;
-	}
-	g_streamStep = {reinterpret_cast<VoidFn>(gta::kLoadRequestedModels),
-	                reinterpret_cast<const int32_t *>(gta::kNumModelsRequested),
-	                reinterpret_cast<const uint8_t *>(gta::kStreamingDisabled),
-	                reinterpret_cast<const uint8_t *>(gta::kStreamingScene),
-	                reinterpret_cast<const uint8_t *>(gta::kStreamingLoadAll)};
 	uintptr_t base = 0, end = 0, client = 0, clientEnd = 0;
 	GetModuleImageRange(GetModuleHandleW(L"arizona.asi"), client, clientEnd);
-	g_streamStep.handoff = GetModuleImageRange(GetModuleHandleW(L"samp.dll"), base, end) &&
-	                       MatchesSectorHandoff(base, end, SafeReadBytes, client, clientEnd);
+	const bool ranges = IsReadableRange(reinterpret_cast<const void *>(gta::kStreamingDisabled), 1) &&
+	                    IsReadableRange(reinterpret_cast<const void *>(gta::kStreamingScene), 1) &&
+	                    IsReadableRange(reinterpret_cast<const void *>(gta::kStreamingLoadAll), 1) &&
+	                    IsReadableRange(reinterpret_cast<const void *>(gta::kNumModelsRequested), sizeof(int32_t));
+	if (!ranges) {
+		LogInfo("SubtickEngine: unavailable Arizona streaming state");
+		return;
+	}
+	const bool sector = GetModuleImageRange(GetModuleHandleW(L"samp.dll"), base, end) &&
+	                    MatchesSectorHandoff(base, end, SafeReadBytes, client, clientEnd) &&
+	                    ValidateJumpChainExecutable(reinterpret_cast<void *>(gta::kRequestModel));
+	const uintptr_t target = g_guards[12].installed ? g_guards[12].origTarget : 0;
+	const bool valid = target && IsExecutableCodeAddr(target) &&
+	                   ValidateJumpChainExecutable(reinterpret_cast<void *>(gta::kStreamingUpdate));
+	g_streamStep = PlanVehicleStream(env, valid ? target : 0, sector, match, [] { return SetStreamObserver(true); });
+	char site[96]{};
+	DescribeClientSite(target, site, sizeof(site));
+	LogInfo("SubtickEngine: Arizona vehicle streaming step=%d sectorHandoff=%d observe=%d valid=%d target=%s probeRva=0x%X",
+	        g_streamStep.CanAdvance(), g_streamStep.handoff, g_streamStep.observe, valid, site,
+	        !g_streamStep.advance && mismatch ? static_cast<unsigned>(mismatch - 0x400000u) : 0u);
 }
 
 void __cdecl GuardStreamingUpdate()
 {
 	if (!g_inSimOnlyTick) {
-		if (auto fn = reinterpret_cast<VoidFn>(g_guards[12].origTarget)) fn();
+		if (auto fn = reinterpret_cast<VoidFn>(g_guards[12].origTarget)) ForwardStreamUpdate(g_streamStep, fn);
 		return;
 	}
 	// At 20/100 Hz four opportunities to start queued reads precede the next full world scan.
 	const auto &s = g_streamStep;
-	if (!s.driving || !s.advance || *s.disabled || *s.scene || *s.draining || *s.pending <= 0) return;
+	if (!s.driving || !s.CanAdvance() || *s.disabled || *s.scene || *s.draining || *s.pending <= 0) return;
 	const int64_t start = StartDebugTimer();
 	s.advance();
 	if (start) {
@@ -941,11 +1039,14 @@ void __cdecl HookedIdle(void *param)
 	const bool worldSlow = forcedLowTick || (effPedHz > effBaseHz) || (wantSubForCpu && (g_cpuBoundPed || WasWorldBudgetClampedRecently() || g_slowIdleLatch));
 	const bool modeDown    = wantDown && canSubDown;
 	const bool modePedTick = !modeDown && g_cfg.cameraInterp && (param != nullptr) && (effPedHz > 0u) && worldSlow && canSubPed;
+	// A 100/100 drive still has a render list and a script drain, even with zero intermediate ticks.
+	const bool batch = vehicle && canSubPed && !modeDown && param && g_cfg.decoupledTick && g_cfg.cameraInterp &&
+	                   VehicleStreamingRate(simHz, effPedHz);
 	if (!modeDown && !modePedTick) {
 		const bool wasActive = (g_subtickActive != 0);
 		if (wasActive) InterlockedExchange(&g_subtickExiting, 1);
 		InterlockedExchange(&g_subtickDownsample, 0); InterlockedExchange(&g_subtickClampDuck, 0);
-		g_lastActiveMode = 0; ResetClocks(); origIdle(param); SubtickScrollObserveSlot(false);
+		g_lastActiveMode = 0; ResetClocks(); RunWorldIdle(origIdle, param, batch); SubtickScrollObserveSlot(false);
 		if (InterlockedExchange(&g_subtickExiting, 0) != 0 || !wasActive) {
 			InterlockedExchange(&g_subtickActive, 0);
 			if (wasActive) mc::retained::DeactivateLocalLivePose();
@@ -988,11 +1089,7 @@ void __cdecl HookedIdle(void *param)
 		g_simTicksSinceRender = 0;
 		g_lastTickQpc = tStart;
 		g_lastAudioServiceQpc = tStart;
-		if (vehicle && modePedTick && forcedLowTick && g_streamStep.handoff &&
-		    !*g_streamStep.disabled && !*g_streamStep.scene && !*g_streamStep.draining)
-			RunVehicleIdle(origIdle, param, reinterpret_cast<void(__cdecl *)(int, int)>(gta::kRequestModel));
-		else
-			origIdle(param);
+		RunWorldIdle(origIdle, param, batch);
 		SubtickScrollObserveSlot(false);
 		const int64_t tEnd = QpcNow();
 		g_lastFullIdleDurQpc = tEnd - tStart;
@@ -1140,9 +1237,6 @@ bool InstallSubtickEngine()
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {}
 	BindVehicleStreamingStep();
-	if (SentinelEnv().hasArizona)
-		LogInfo("SubtickEngine: Arizona vehicle streaming step=%d sectorHandoff=%d",
-		        g_streamStep.advance != nullptr, g_streamStep.handoff);
 	InstallGpEventGuard(); const bool okIdle = InstallIdleHook(); g_installed = okIdle;
 	LogInfo("SubtickEngine: installed (idle=%d guards=%d/%u duck=%d gp=%d hiRes=%d)",
 	        okIdle ? 1 : 0, nGuards, static_cast<unsigned>(sizeof(g_guards) / sizeof(g_guards[0])),
@@ -1152,6 +1246,8 @@ bool InstallSubtickEngine()
 
 void ShutdownSubtickEngine()
 {
+	if (g_streamStep.observe) SetStreamObserver(false);
+	g_streamStep = {};
 	mc::retained::ResetLocalLivePose();
 	InterlockedExchange(&g_subtickActive, 0); InterlockedExchange(&g_subtickDownsample, 0); InterlockedExchange(&g_subtickClampDuck, 0);
 	if (g_waitTimer) { CloseHandle(g_waitTimer); g_waitTimer = nullptr; }
