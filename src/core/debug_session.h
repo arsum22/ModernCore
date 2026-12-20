@@ -102,6 +102,14 @@ void DebugSessionRecordCfReject(uint32_t frameSeq, const char *reason);
 void DebugSessionRecordReadback(const char *reason, uint32_t w, uint32_t h, uint32_t fmt, uint32_t pool);
 void DebugSessionRecordFontFallback(const char *reason, uint32_t fmtFlags);
 void DebugSessionRecordMapTexture(bool prepared);
+struct TextureReadScope {
+	int64_t start;
+	uintptr_t caller;
+	uint64_t frame;
+	uint32_t width, height, pool;
+	bool gpuWritten, shadow;
+	~TextureReadScope();
+};
 void DebugSessionRecordTexCreate(uint32_t w, uint32_t h, uint32_t fmt, uint32_t mips, float ms);
 void DebugSessionRecordPassthrough(bool isRhw, bool hasCustShader, bool hasTex1, bool isStrip, bool isOffRt);
 void DebugSessionRecordExecSlow(uint32_t frameSeq, bool isReplay, float totMs, float upBufMs, uint32_t cUpBuf,

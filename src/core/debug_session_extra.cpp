@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
+#include "client_site.h"
 #include "debug_activity.h"
 #include "debug_frame_trace.h"
 #include "debug_breakdown.h"
@@ -52,6 +53,18 @@ BucketEntry   g_fontBuckets[kMaxBuckets]{};
 uint32_t      g_fontBucketCnt = 0;
 BucketEntry   g_texBuckets[kMaxBuckets]{};
 uint32_t      g_texBucketCnt = 0;
+struct LockReads {
+	uintptr_t caller = 0;
+	uint64_t worstFrame = 0;
+	uint32_t width = 0, height = 0, pool = 0, count = 0;
+	bool gpuWritten = false, shadow = false;
+	double totalUs = 0, worstUs = 0;
+};
+struct TextureReadStats {
+	LockReads sites[12]{};
+	unsigned dropped = 0;
+};
+TextureReadStats g_textureReads; // [g_extraLock]
 std::atomic<unsigned> g_mapHits{0}, g_mapCandidates{0};
 uint32_t      g_texTotalCnt  = 0;
 float         g_texTotalMs   = 0.0f;
@@ -213,6 +226,7 @@ void DebugSessionExtraReset(bool manual, bool sampleStacks)
 	AcquireSRWLockExclusive(&g_extraLock);
 	g_fontBucketCnt = 0;
 	g_texBucketCnt  = 0;
+	g_textureReads = {};
 	g_mapHits.store(0, std::memory_order_relaxed);
 	g_mapCandidates.store(0, std::memory_order_relaxed);
 	g_texTotalCnt   = 0;
@@ -395,6 +409,35 @@ void DebugSessionRecordFontFallback(const char *reason, uint32_t fmtFlags)
 		_snprintf_s(key, sizeof(key), _TRUNCATE, "%s", reason ? reason : "?");
 	AcquireSRWLockExclusive(&g_extraLock);
 	AddBucketLocked(g_fontBuckets, g_fontBucketCnt, key, 0.0f);
+	ReleaseSRWLockExclusive(&g_extraLock);
+}
+
+TextureReadScope::~TextureReadScope()
+{
+	if (!start) return;
+	LARGE_INTEGER end{};
+	QueryPerformanceCounter(&end);
+	AcquireSRWLockExclusive(&g_extraLock);
+	if (g_manualTrace.load(std::memory_order_relaxed) && start >= g_extraOrigin.QuadPart) {
+		const double us = static_cast<double>(end.QuadPart - start) * g_usPerCounter;
+		bool saved = false;
+		for (auto &s : g_textureReads.sites) {
+			if (s.count && (s.caller != caller || s.width != width || s.height != height ||
+			    s.pool != pool || s.gpuWritten != gpuWritten || s.shadow != shadow)) continue;
+			s.caller = caller;
+			s.width = width;
+			s.height = height;
+			s.pool = pool;
+			s.gpuWritten = gpuWritten;
+			s.shadow = shadow;
+			s.totalUs += us;
+			if (!s.count || us > s.worstUs) { s.worstUs = us; s.worstFrame = frame; }
+			++s.count;
+			saved = true;
+			break;
+		}
+		if (!saved) ++g_textureReads.dropped;
+	}
 	ReleaseSRWLockExclusive(&g_extraLock);
 }
 
@@ -753,6 +796,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 	WeaponScrollAgg sc{};
 	DebugFrameTrace trace;
 	AcquireSRWLockExclusive(&g_extraLock);
+	const auto textureReads = g_textureReads;
 	trace = std::move(g_trace);
 	g_manualTrace.store(false, std::memory_order_relaxed);
 	fntCnt = g_fontBucketCnt; memcpy(fnt, g_fontBuckets, sizeof(BucketEntry) * fntCnt);
@@ -800,6 +844,20 @@ void DebugSessionExtraAppendReport(std::string &out)
 			out += line;
 		}
 		out += "\n";
+	}
+	for (const auto &s : textureReads.sites) {
+		if (!s.count) break;
+		char site[96]{};
+		DescribeClientSite(s.caller, site, sizeof(site));
+		_snprintf_s(line, sizeof(line), _TRUNCATE,
+		            "[MC_TEXTURE_READ size=%ux%u pool=%u gpuWritten=%u shadow=%u count=%u totalUs=%.0f worstUs=%.0f frame=%llu caller=%s]\n",
+		            s.width, s.height, s.pool, unsigned(s.gpuWritten), unsigned(s.shadow), s.count,
+		            s.totalUs, s.worstUs, s.worstFrame, site);
+		out += line;
+	}
+	if (textureReads.dropped) {
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "[MC_TEXTURE_READ omitted=%u]\n", textureReads.dropped);
+		out += line;
 	}
 	if (const unsigned count = g_mapCandidates.load(std::memory_order_relaxed)) {
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "[MC_MAP_TEXTURE dxt1Miss=%u prepared=%u]\n",

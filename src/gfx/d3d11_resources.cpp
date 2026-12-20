@@ -5,6 +5,9 @@
 #include "xrgb_pixels.h"
 #include "surface_dc.h"
 #include "../core/debug_diag.h"
+#include "../core/debug_activity.h"
+#include "../core/debug_session.h"
+#include <intrin.h>
 
 #include <algorithm>
 #include <atomic>
@@ -538,6 +541,10 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 	                                (!isFullRect || isReadOnly || singleLvlRgba);
 	const bool replace = isDiscard && !isReadOnly && !m_isMainBB && (m_desc.Usage & D3DUSAGE_DYNAMIC);
 	const bool willReadback = !replace && (m_isMainBB || m_gpuWritten || needEvictedRestore) && m_dev && m_tex;
+	const int64_t readStart = willReadback && isReadOnly ? StartDebugTimer() : 0;
+	const TextureReadScope read{readStart, reinterpret_cast<uintptr_t>(_ReturnAddress()),
+	                            readStart ? m_dev->CurrentFrameId() : 0, m_desc.Width, m_desc.Height,
+	                            static_cast<uint32_t>(m_desc.Pool), m_gpuWritten, m_pooledShadow};
 	if (willReadback && HasInflightUploads())
 		m_dev->DrainStaticTexUploads();
 	// Skip pointless 1-8 MB memset(0) when ReadbackSurfaceToCpu or a full-rect write is about to overwrite the entire CPU buffer.

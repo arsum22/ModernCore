@@ -10,6 +10,7 @@
 #include "../core/debug_session.h"
 #include "../core/gta_addrs.h"
 #include "../core/log.h"
+#include "../core/client_site.h"
 #include "../core/patch.h"
 #include "../core/sentinel.h"
 #include "../core/rw_types.h"
@@ -394,9 +395,11 @@ void BindVehicleStreamingStep()
 	};
 	if (!MatchesStreamingStep(env, g_guards[12].origTarget, match) ||
 	    !ValidateJumpChainExecutable(reinterpret_cast<void *>(gta::kStreamingUpdate))) {
-		LogInfo("SubtickEngine: stream binding skipped (original=%d probeRva=0x%X)",
+		char site[96]{};
+		DescribeClientSite(g_guards[12].origTarget, site, sizeof(site));
+		LogInfo("SubtickEngine: stream binding skipped (original=%d probeRva=0x%X target=%s)",
 		        g_guards[12].origTarget == gta::kStreamingUpdate,
-		        mismatch ? static_cast<unsigned>(mismatch - 0x400000u) : 0u);
+		        mismatch ? static_cast<unsigned>(mismatch - 0x400000u) : 0u, site);
 		return;
 	}
 	g_streamStep = {reinterpret_cast<VoidFn>(gta::kLoadRequestedModels),

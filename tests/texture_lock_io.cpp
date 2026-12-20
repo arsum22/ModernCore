@@ -25,6 +25,7 @@
 using namespace mc::gfx;
 
 #include "core/debug_diag.h"
+#include "core/debug_session.h"
 
 template<class Tag, auto member> struct Access {
 	Access() { Tag::value=member; }
@@ -104,6 +105,8 @@ int main()
 		SetEvent(done);
 	});
 	pres.*StaticThread::value = renderer.native_handle();
+	mc::DebugSessionExtraReset(true, false);
+	mc::g_debugSessionActive.store(true, std::memory_order_release);
 	const auto before = mc::Diag().readbackCnt.load();
 	const HRESULT hr = cpu->LockRect(&lr, nullptr, D3DLOCK_READONLY);
 	SetEvent(wake);
@@ -123,6 +126,12 @@ int main()
 	ok &= mc::Diag().readbackCnt.load() == before + 1;
 	if (SUCCEEDED(again)) cpu->UnlockRect();
 	std::printf("512x512 GPU image and repeat CPU lock: %s\n", ok ? "PASS" : "FAIL");
+	mc::g_debugSessionActive.store(false, std::memory_order_release);
+	std::string report;
+	mc::DebugSessionExtraAppendReport(report);
+	const auto marker = report.find("[MC_TEXTURE_READ size=512x512 pool=2 gpuWritten=1 shadow=0 count=1 ");
+	std::printf("Readback origin in report = %d\n", marker != std::string::npos);
+	ok &= marker != std::string::npos && report.find("caller=", marker) != std::string::npos;
 	old->Release();
 	cpu->Release();
 	ctx->Release();
