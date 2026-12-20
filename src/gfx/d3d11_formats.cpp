@@ -2,6 +2,7 @@
 #include "d3d11_formats.h"
 #include "presenter_pace_policy.h"
 #include "../core/job_system.h"
+#include "../core/log.h"
 
 #include <d3d11.h>
 #include <dxgi1_6.h>
@@ -25,6 +26,7 @@ uint8_t Expand4(uint32_t v) { return static_cast<uint8_t>((v << 4) | v); }
 FormatInfo GetFormatInfo(D3DFORMAT fmt, bool isRenderTarget, uint32_t baseW, uint32_t baseH)
 {
 	FormatInfo fi{};
+	fi.isKnown = true; // every explicit case below; the default: branch clears it
 	const bool sub4 = (baseW < 4u || baseH < 4u || (baseW & 3u) != 0u || (baseH & 3u) != 0u);
 
 	switch (static_cast<uint32_t>(fmt)) {
@@ -186,10 +188,34 @@ FormatInfo GetFormatInfo(D3DFORMAT fmt, bool isRenderTarget, uint32_t baseW, uin
 		fi.isDepth = true;
 		return fi;
 	default:
+		// No mapping: keep the BGRA/4 shape for size math, but say so — see IsFormatEmulated().
+		fi.isKnown = false;
 		fi.texFmt = fi.srvFmt = fi.rtvFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
 		fi.bytesPerPixel = 4;
 		return fi;
 	}
+}
+
+bool IsFormatEmulated(D3DFORMAT fmt)
+{
+	if (fmt == D3DFMT_UNKNOWN) return true; // "same as the display / back buffer" callers
+	return GetFormatInfo(fmt, false).isKnown;
+}
+
+HRESULT RefuseUnsupportedFormat(const char *what, D3DFORMAT fmt)
+{
+	// Name the format once: a plugin that asks for a format we cannot map used to receive a
+	// BGRA-textured stand-in and drew garbage with no error anywhere.
+	static uint32_t s_logged[8]{};
+	static uint32_t s_loggedCount = 0u;
+	const uint32_t id = static_cast<uint32_t>(fmt);
+	bool seen = false;
+	for (uint32_t i = 0; i < s_loggedCount; ++i)
+		if (s_logged[i] == id) { seen = true; break; }
+	if (!seen && s_loggedCount < 8u) s_logged[s_loggedCount++] = id;
+	if (!seen) LogWarn("%s: unsupported D3D9 format 0x%X refused (the D3D11 bridge has no mapping for it)",
+	                   what ? what : "CreateResource", id);
+	return D3DERR_INVALIDCALL;
 }
 
 uint32_t CalcMipRowPitch(D3DFORMAT fmt, uint32_t w)

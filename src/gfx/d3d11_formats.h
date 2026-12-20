@@ -16,6 +16,7 @@ struct FormatInfo {
 	bool        isBlockCompressed = false;
 	bool        isDepth           = false;
 	bool        needsCpuConv      = false;
+	bool        isKnown           = false; // an explicit case in GetFormatInfo, not the BGRA fallback
 };
 
 inline bool IsBlockCompressedD3D9Format(D3DFORMAT fmt)
@@ -26,6 +27,13 @@ inline bool IsBlockCompressedD3D9Format(D3DFORMAT fmt)
 }
 
 FormatInfo GetFormatInfo(D3DFORMAT fmt, bool isRenderTarget, uint32_t baseW = 4, uint32_t baseH = 4);
+
+// True when the bridge has a real mapping for `fmt`. GetFormatInfo() falls back to a 4-byte BGRA
+// texture for anything else, which used to turn an unsupported request (YUY2, P8, A2R10G10B10, ...)
+// into a silently wrong texture instead of an error.
+bool IsFormatEmulated(D3DFORMAT fmt);
+// One log line per distinct format, then D3DERR_INVALIDCALL: refuse honestly instead of mis-decoding.
+HRESULT RefuseUnsupportedFormat(const char *what, D3DFORMAT fmt);
 uint32_t   CalcMipRowPitch(D3DFORMAT fmt, uint32_t w);
 uint32_t   CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h);
 

@@ -104,6 +104,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		}
 	}
 
+	// Refused after the shared-handle path above: a browser/KMT surface keeps its own D3D11 format.
+	if (!IsFormatEmulated(fmt)) return RefuseUnsupportedFormat("CreateTexture", fmt);
 	const bool isRT  = (usage & D3DUSAGE_RENDERTARGET) != 0, isDS = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
 	const FormatInfo fi = GetFormatInfo(fmt, isRT, w, h);
 	bool isGen = ((usage & D3DUSAGE_AUTOGENMIPMAP) != 0) && !fi.isBlockCompressed && !fi.isDepth && !isDS && (fi.rtvFmt != DXGI_FORMAT_UNKNOWN);
@@ -181,6 +183,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
                                                                D3DFORMAT fmt, D3DPOOL pool,
                                                                IDirect3DCubeTexture9 **pp, HANDLE *)
 {
+	if (!IsFormatEmulated(fmt)) return RefuseUnsupportedFormat("CreateCubeTexture", fmt);
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
 	ID3D11Device *dev = m_presenter.Device();
@@ -274,6 +277,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
                                                                 D3DMULTISAMPLE_TYPE msType, DWORD msQual, BOOL,
                                                                 IDirect3DSurface9 **pp, HANDLE *)
 {
+	if (!IsFormatEmulated(fmt)) return RefuseUnsupportedFormat("CreateRenderTarget", fmt);
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
 	ID3D11Device *dev = m_presenter.Device();
@@ -303,6 +307,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
                                                                        D3DMULTISAMPLE_TYPE msType, DWORD msQual, BOOL,
                                                                        IDirect3DSurface9 **pp, HANDLE *)
 {
+	if (!IsFormatEmulated(fmt)) return RefuseUnsupportedFormat("CreateDepthStencilSurface", fmt);
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
 	ID3D11Device *dev = m_presenter.Device();
@@ -330,6 +335,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateOffscreenPlainSurface(UINT w, UINT h, D3DFORMAT fmt,
                                                                          D3DPOOL pool, IDirect3DSurface9 **pp, HANDLE *)
 {
+	if (!IsFormatEmulated(fmt)) return RefuseUnsupportedFormat("CreateOffscreenPlainSurface", fmt);
 	if (!pp) return D3DERR_INVALIDCALL;
 	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, 0, pool, D3DMULTISAMPLE_NONE, 0, (std::max)(1u, w), (std::max)(1u, h) };
 	const FormatInfo fi = GetFormatInfo(fmt, false, sd.Width, sd.Height);
