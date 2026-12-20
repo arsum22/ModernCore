@@ -472,7 +472,13 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 				if (device->NeedsDisplayRelease()) device->OnFullscreenDeactivated();
 				return 0;
 			}
-			const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
+			WINDOWINFO info{};
+			info.cbSize = sizeof(info);
+			if (!GetWindowInfo(hwnd, &info)) {
+				if (device->NeedsDisplayRelease()) device->OnFullscreenDeactivated();
+				return 0;
+			}
+			const LONG exSt = static_cast<LONG>(info.dwExStyle);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 			// The first Present can complete between WM_ACTIVATEAPP and this message (#170).
 			const bool startingAmazing = SentinelEnv().hasAmazing && device->IsFullscreenEmulated() &&
@@ -481,9 +487,11 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			// Windows restores a window that is minimized while a mode change is still being applied.
 			const bool minimizeFirst = ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
-			if ((GetWindowLongA(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-			if (!startingAmazing && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
-			    (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
+			// Recheck after leaving exclusive mode. A failed style query is not a borderless window.
+			const bool valid = GetWindowInfo(hwnd, &info) != FALSE;
+			if (valid && (info.dwExStyle & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			if (valid && !startingAmazing && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
+			    (info.dwStyle & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
 				ShowWindow(hwnd, SW_MINIMIZE);
 				device->EnsureTaskbarTab(hwnd, "DeferMin", true);
 			}
@@ -518,8 +526,11 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			if (device && visible) device->EnsureTaskbarTab(hwnd, "Deact", true);
 			RecordLifecycle(LifecycleEvent::AltTabOut);
 			const bool fsWin = device && (device->IsFullscreenEmulated() || device->IsExclusiveFullscreenActive());
-			if (ShouldPostFullscreenDeactivation(fsWin, visible, IsIconic(hwnd) != FALSE,
-			                                     (GetWindowLongA(hwnd, GWL_STYLE) & WS_CAPTION) != 0, device && device->NeedsDisplayRelease()))
+			WINDOWINFO info{};
+			info.cbSize = sizeof(info);
+			const bool valid = fsWin && GetWindowInfo(hwnd, &info);
+			if (ShouldPostFullscreenDeactivation(fsWin, valid && visible, IsIconic(hwnd) != FALSE,
+			                                     valid && (info.dwStyle & WS_CAPTION) != 0, device && device->NeedsDisplayRelease()))
 				PostMessageA(hwnd, kMsgDeferMinimize, static_cast<WPARAM>(deactSeq), beforePresent ? kBeforeFirstPresent : 0);
 		}
 	}

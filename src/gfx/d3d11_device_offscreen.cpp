@@ -421,8 +421,11 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 void ProxyD3D11Device9::EnsureTaskbarTab(HWND hwnd, const char *reason, bool logDiag)
 {
 	if (!hwnd || !IsWindowVisible(hwnd)) return;
-	const LONG st   = GetWindowLongA(hwnd, GWL_STYLE);
-	const LONG exSt = GetWindowLongA(hwnd, GWL_EXSTYLE);
+	WINDOWINFO info{};
+	info.cbSize = sizeof(info);
+	if (!GetWindowInfo(hwnd, &info)) return;
+	const LONG st = static_cast<LONG>(info.dwStyle);
+	const LONG exSt = static_cast<LONG>(info.dwExStyle);
 	if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
 		SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 	// Run ITaskbarList::AddTab on a tiny 1-shot STA worker so we NEVER initialize/change COM apartment

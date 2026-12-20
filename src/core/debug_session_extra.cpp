@@ -1180,21 +1180,18 @@ void DebugSessionExtraAppendReport(std::string &out)
 			FreeLibrary(hDwm);
 		}
 		HWND hwnd = static_cast<HWND>(g_debugHwnd.load(std::memory_order_relaxed));
-		const bool hasWindow = hwnd && IsWindow(hwnd);
-		RECT cr{}, wr{};
-		LONG style = 0, exStyle = 0;
-		if (hasWindow) {
-			GetClientRect(hwnd, &cr);
-			GetWindowRect(hwnd, &wr);
-			style = GetWindowLongA(hwnd, GWL_STYLE);
-			exStyle = GetWindowLongA(hwnd, GWL_EXSTYLE);
-		}
+		// The report worker may overlap a mode switch. Read styles and both rectangles together.
+		WINDOWINFO info{};
+		info.cbSize = sizeof(info);
+		const bool hasWindow = hwnd && GetWindowInfo(hwnd, &info);
+		if (!hasWindow) info = {};
+		const RECT &cr = info.rcClient, &wr = info.rcWindow;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  Desktop=%ux%u@%uHz DPI=%d(%.0f%%) DWM=%d | Client=%ldx%ld WinRect=(%ld,%ld..%ld,%ld) Style=0x%08lX Ex=0x%08lX\n",
 		            hasDm ? dm.dmPelsWidth : 0u, hasDm ? dm.dmPelsHeight : 0u, hasDm ? dm.dmDisplayFrequency : 0u,
 		            dpi, static_cast<double>(dpi) * 100.0 / 96.0, dwmEn,
 		            cr.right - cr.left, cr.bottom - cr.top, wr.left, wr.top, wr.right, wr.bottom,
-		            static_cast<unsigned long>(style), static_cast<unsigned long>(exStyle));
+		            static_cast<unsigned long>(info.dwStyle), static_cast<unsigned long>(info.dwExStyle));
 		out += line;
 		// Desktop above is the primary output; the game can use an output with another cadence.
 		struct DisplayReport {

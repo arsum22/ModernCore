@@ -45,7 +45,17 @@ const HWND kTestHwnd = reinterpret_cast<HWND>(1);
 const HMONITOR kPrimary = reinterpret_cast<HMONITOR>(11);
 const HMONITOR kGameMonitor = reinterpret_cast<HMONITOR>(12);
 
-BOOL TestIsWindow(HWND hwnd) { return hwnd == kTestHwnd; }
+int legacyStyleCalls = 0;
+[[maybe_unused]] LONG TestMissingStyle(HWND, int) { ++legacyStyleCalls; return 0; }
+BOOL TestWindowInfo(HWND hwnd, WINDOWINFO *info)
+{
+	if (hwnd != kTestHwnd || info->cbSize != sizeof(*info)) return FALSE;
+	info->rcClient = {-2560, 0, 0, 1440};
+	info->rcWindow = {-2568, -31, 8, 1448};
+	info->dwStyle = WS_POPUP | WS_VISIBLE;
+	info->dwExStyle = WS_EX_APPWINDOW;
+	return TRUE;
+}
 HMONITOR TestMonitorFromWindow(HWND hwnd, DWORD)
 {
 	return hwnd == kTestHwnd ? kGameMonitor : nullptr;
@@ -79,17 +89,19 @@ BOOL TestDisplaySettings(LPCWSTR device, DWORD, DEVMODEW *mode)
 } // namespace
 
 // Compile the REAL debug_session_extra.cpp directly into the test binary.
-#define IsWindow TestIsWindow
+#define GetWindowLongA TestMissingStyle
+#define GetWindowInfo TestWindowInfo
 #define MonitorFromWindow TestMonitorFromWindow
 #define EnumDisplayMonitors TestEnumMonitors
 #define GetMonitorInfoW TestMonitorInfo
 #define EnumDisplaySettingsW TestDisplaySettings
 #include "../src/core/debug_session_extra.cpp"
+#undef GetWindowInfo
+#undef GetWindowLongA
 #undef EnumDisplaySettingsW
 #undef GetMonitorInfoW
 #undef EnumDisplayMonitors
 #undef MonitorFromWindow
-#undef IsWindow
 
 namespace {
 
@@ -383,6 +395,9 @@ void TestActiveForensicsAndAutoFlags()
 	std::string rep;
 	mc::DebugSessionExtraAppendReport(rep);
 	mc::DebugSessionSetHwnd(nullptr);
+	Check(legacyStyleCalls == 0, "Background report made %d individual style queries", legacyStyleCalls);
+	Check(rep.find("Client=2560x1440 WinRect=(-2568,-31..8,1448) Style=0x90000000 Ex=0x00040000") != std::string::npos,
+	      "Missing consistent window geometry and styles");
 	Check(rep.find("[7n. PRESENT / FPS-CAP / REPLAY-GATE FORENSICS]") != std::string::npos, "Missing [7n]");
 	Check(rep.find("[7o. VISUAL STATE: FOG / GAMMA / MSAA / STENCIL / PRELIGHT]") != std::string::npos, "Missing [7o]");
 	Check(rep.find("[7p. DISPLAY / WINDOW / DPI / RESET HISTORY]") != std::string::npos, "Missing [7p]");

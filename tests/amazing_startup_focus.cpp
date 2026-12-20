@@ -19,6 +19,13 @@
 
 namespace {
 int minimizes = 0;
+int styleQueries = 0;
+[[maybe_unused]] LONG WINAPI UnavailableStyle(HWND, int)
+{
+	++styleQueries;
+	SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+	return 0;
+}
 bool testVisible = true;
 BOOL WINAPI CountShow(HWND, int cmd)
 {
@@ -32,7 +39,9 @@ BOOL WINAPI IgnoreClip(const RECT *) { return TRUE; }
 #define ShowWindow CountShow
 #define IsWindowVisible TestVisible
 #define ClipCursor IgnoreClip
+#define GetWindowLongA UnavailableStyle
 #include "gfx/d3d9_bridge.cpp"
+#undef GetWindowLongA
 #undef ClipCursor
 #undef IsWindowVisible
 #undef ShowWindow
@@ -114,6 +123,17 @@ int main()
 	delayed(true, 2, false, true);
 	delayed(false, 1, false, true);
 	delayed(true, 1, true, false);
+	// An unavailable legacy style query must not turn a captioned window into fullscreen.
+	SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_CAPTION);
+	dev->OnWindowActivated();
+	hkGameWndProc(hwnd, WM_ACTIVATEAPP, FALSE, 0);
+	MSG pending{};
+	if (PeekMessageW(&pending, hwnd, kMsgDeferMinimize, kMsgDeferMinimize, PM_REMOVE)) {
+		puts("FAIL: captioned window scheduled for minimization");
+		++errors;
+	}
+	printf("Legacy focus style queries=%d\n", styleQueries);
+	if (styleQueries) ++errors;
 	g_mainDevice.store(nullptr);
 	g_hookedHwnd = nullptr;
 	g_prevWndProc = nullptr;
