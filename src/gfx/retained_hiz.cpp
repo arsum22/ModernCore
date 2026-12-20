@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
 #include "../core/debug_session.h"
+#include "../core/log.h"
 #include "../core/telemetry.h"
+#include "cull_stat_retry.h"
 
 #include <algorithm>
 #include <math.h>
@@ -314,42 +316,43 @@ void RetainedGpuRenderer::PollCpuHiZ()
 	}
 }
 
+void RetainedGpuRenderer::NoteHiZCullMapFailure()
+{
+	if (!ShouldParkCullStats(m_cullMapFails)) return;
+	m_cullMapFails  = 0u;
+	m_cullPending   = false;
+	m_cullGroups[0] = m_cullGroups[1] = 0u;
+	m_cullSubmitted = 0u;
+	if (!m_cullParkLogged) {
+		m_cullParkLogged = true;
+		LogInfo("HiZ: cull stats readback never completed, dropping the snapshot and continuing");
+	}
+}
+
 void RetainedGpuRenderer::PollHiZCullStats()
 {
 	if (!m_cullPending || !m_cullStage[0] || !m_cullStage[1] || m_cullSubmitted == 0)
 		return;
-	D3D11_MAPPED_SUBRESOURCE mr0{}, mr1{};
-	if (m_ctx->Map(m_cullStage[0], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr0) != S_OK)
-		return;
-	uint32_t drawn = 0;
-	uint32_t occluded = 0;
-	uint32_t inFrustum = 0;
-	if (m_cullUsedSbStats) {
-		// Slot 0 is the phase-0 snapshot (frustum only), slot 1 is phase 1 (frustum + Hi-Z).
-		// Only the phase-0 count tells how many draws were actually in the frustum.
-		inFrustum = *static_cast<const uint32_t *>(mr0.pData);
-		drawn += inFrustum;
-		m_ctx->Unmap(m_cullStage[0], 0);
-		if (m_cullGroups[1] > 0) {
-			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK)
-				return;
-			const auto *counts = static_cast<const uint32_t *>(mr1.pData);
+	uint32_t drawn = 0, occluded = 0, inFrustum = 0;
+	const auto read = [&](uint32_t slot) {
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (m_ctx->Map(m_cullStage[slot], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) != S_OK)
+			return false;
+		if (m_cullUsedSbStats) {
+			const auto *counts = static_cast<const uint32_t *>(mapped.pData);
 			drawn += counts[0];
-			occluded = counts[3];
-			m_ctx->Unmap(m_cullStage[1], 0);
+			if (!slot) inFrustum = counts[0];
+			else occluded = counts[3];
+		} else {
+			const auto *args = static_cast<const IndirectArgs *>(mapped.pData);
+			for (uint32_t i = 0; i < m_cullGroups[slot]; ++i) drawn += args[i].instanceCount;
 		}
-	} else {
-		const auto *a0 = static_cast<const IndirectArgs *>(mr0.pData);
-		for (uint32_t i = 0; i < m_cullGroups[0]; ++i) drawn += a0[i].instanceCount;
-		m_ctx->Unmap(m_cullStage[0], 0);
-
-		if (m_cullGroups[1] > 0) {
-			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK)
-				return;
-			const auto *a1 = static_cast<const IndirectArgs *>(mr1.pData);
-			for (uint32_t i = 0; i < m_cullGroups[1]; ++i) drawn += a1[i].instanceCount;
-			m_ctx->Unmap(m_cullStage[1], 0);
-		}
+		m_ctx->Unmap(m_cullStage[slot], 0);
+		return true;
+	};
+	if (!ReadCullSnapshot(m_cullGroups[1] > 0, m_cullMapFails, read)) {
+		NoteHiZCullMapFailure();
+		return;
 	}
 
 	const uint32_t clamped = (std::min)(drawn, m_cullSubmitted);

@@ -280,6 +280,8 @@ void RetainedGpuRenderer::Shutdown()
 	}
 	rel(m_indirectUav); rel(m_indirectBuf);
 	rel(m_cullStage[0]); rel(m_cullStage[1]);
+	m_cullPending = m_cullParkLogged = m_cullUsedSbStats = false;
+	m_cullMapFails = m_cullSubmitted = m_cullGroups[0] = m_cullGroups[1] = 0u;
 	rel(m_identIdsVb);
 	rel(m_visIdsUav); rel(m_visIdsBuf);
 	rel(m_drawnP0Uav); rel(m_drawnP0Buf);
