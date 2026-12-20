@@ -30,6 +30,8 @@ permissions:
 jobs:
   build-and-release:
     runs-on: windows-latest
+    env:
+      MC_ASI_NAME: ModernCore(tg @softik_inquisitor).asi
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -114,17 +116,30 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
           $tag = $env:MC_RELEASE_VERSION
-          $asiName = "ModernCore(tg @softik_inquisitor).asi"
-          Copy-Item -Force "build\ModernCore.asi" "$dir\$asiName"
-          # Stable alias: GitHub rewrites spaces/brackets/'@' in asset names, which breaks
-          # direct links and copy-pasted `gh attestation verify` commands.
-          Copy-Item -Force "build\ModernCore.asi" "$dir\ModernCore.asi"
+          $asiName = $env:MC_ASI_NAME
+          $asi = Join-Path $dir $asiName
+          $zip = Join-Path $dir 'ModernCore.zip'
+          Copy-Item -LiteralPath 'build\ModernCore.asi' -Destination $asi -Force
+          $asiHash = (Get-FileHash -LiteralPath $asi -Algorithm SHA256).Hash.ToLowerInvariant()
 
-          $h1 = (Get-FileHash "$dir\$asiName" -Algorithm SHA256).Hash.ToLowerInvariant()
-          $h2 = (Get-FileHash "$dir\ModernCore.asi" -Algorithm SHA256).Hash.ToLowerInvariant()
+          # GitHub rewrites spaces and parentheses on upload. Only the ZIP preserves the ASI name.
+          Compress-Archive -LiteralPath $asi -DestinationPath $zip -Force
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            if ($archive.Entries.Count -ne 1 -or $archive.Entries[0].FullName -cne $asiName) {
+              throw 'Expected exactly one ASI at the root of ModernCore.zip'
+            }
+            $stream = $archive.Entries[0].Open()
+            try {
+              if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $asiHash) {
+                throw 'Archived ASI does not match the build'
+              }
+            } finally { $stream.Dispose() }
+          } finally { $archive.Dispose() }
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           @(
-            "$h1  $asiName"
-            "$h2  ModernCore.asi"
+            "$zipHash  ModernCore.zip"
+            "$asiHash  $asiName"
           ) | Set-Content -Path "$dir\SHA256SUMS.txt" -Encoding ASCII
 
           $version = "unknown"
@@ -176,17 +191,18 @@ jobs:
           }
           $notes += @(
             "### Download"
-            "- **``$asiName``** (same bytes as ``ModernCore.asi``)"
+            "Extract ``ModernCore.zip`` and install only ``$asiName``. Remove any older copy of the plugin first."
             ""
             "### SHA-256"
             '```text'
-            "$h1  $asiName"
-            "$h2  ModernCore.asi"
+            "$zipHash  ModernCore.zip"
+            "$asiHash  $asiName"
             '```'
             ""
             "### Verify Build Provenance"
             '```bash'
-            "gh attestation verify ModernCore.asi --owner ${{ github.repository_owner }}"
+            "gh attestation verify ModernCore.zip --repo ${{ github.repository }}"
+            "gh attestation verify '$asiName' --repo ${{ github.repository }}"
             '```'
             ""
             "Telegram: https://t.me/softik_inquisitor | YouTube: https://www.youtube.com/@softikq | Discord: https://discord.gg/a9tQ66UfpX"
@@ -199,6 +215,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
+            dist/ModernCore.zip
             dist/*.asi
             dist/SHA256SUMS.txt
 
@@ -215,8 +232,7 @@ jobs:
           }
 
           gh release create $tag `
-            "dist/ModernCore(tg @softik_inquisitor).asi" `
-            "dist/ModernCore.asi" `
+            "dist/ModernCore.zip#$env:MC_ASI_NAME" `
             "dist/SHA256SUMS.txt" `
             --target "${{ github.sha }}" `
             --title "ModernCore $tag" `
