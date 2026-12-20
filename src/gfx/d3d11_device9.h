@@ -7,6 +7,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
 #include "d3d11_resources.h"
+#include "map_texture_reserve.h"
 #include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
 #include "world2d_reproj.h"
@@ -688,6 +689,7 @@ private:
 	};
 	static constexpr size_t   kTex2DPoolMaxEntries = 1536u;
 	static constexpr uint64_t kTex2DPoolMaxBytes   = 128ull * 1024ull * 1024ull;
+	MapTextureReserve           m_mapReserve;
 	SRWLOCK                     m_texPoolLock  = SRWLOCK_INIT;
 	std::vector<Tex2DPoolEntry> m_tex2dPool;
 	uint64_t                    m_texPoolBytes = 0;

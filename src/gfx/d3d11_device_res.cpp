@@ -124,7 +124,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	const Tex2DPoolKey pkey{ w, h, mips, fi.texFmt, fi.srvFmt, td.BindFlags, td.MiscFlags, wantMip0 };
 	ID3D11Texture2D *tex = nullptr; ID3D11ShaderResourceView *srv = nullptr, *srvMip0 = nullptr;
 	const bool fromPool = poolable && AcquirePooledTex(pkey, tex, srv, srvMip0);
-	if (!fromPool) {
+	const bool candidate = !fromPool && poolable && fmt == D3DFMT_DXT1 && !(usage & ~D3DUSAGE_AUTOGENMIPMAP) &&
+	                       !pShared && __readfsdword(0x24u) == m_simThreadId;
+	const bool prepared = candidate && m_mapReserve.Take(td, tex, srv, srvMip0);
+	if (candidate && IsDebugSessionActive()) DebugSessionRecordMapTexture(prepared);
+	if (!fromPool && !prepared) {
 		LARGE_INTEGER tc0{}, tc1{};
 		const bool trackSim = (__readfsdword(0x24u) == m_simThreadId);
 		if (trackSim) QueryPerformanceCounter(&tc0);

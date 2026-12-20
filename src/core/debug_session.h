@@ -101,6 +101,7 @@ void DebugSessionRecordClInvalidation(uint32_t frameSeq, const char *reason);
 void DebugSessionRecordCfReject(uint32_t frameSeq, const char *reason);
 void DebugSessionRecordReadback(const char *reason, uint32_t w, uint32_t h, uint32_t fmt, uint32_t pool);
 void DebugSessionRecordFontFallback(const char *reason, uint32_t fmtFlags);
+void DebugSessionRecordMapTexture(bool prepared);
 void DebugSessionRecordTexCreate(uint32_t w, uint32_t h, uint32_t fmt, uint32_t mips, float ms);
 void DebugSessionRecordPassthrough(bool isRhw, bool hasCustShader, bool hasTex1, bool isStrip, bool isOffRt);
 void DebugSessionRecordExecSlow(uint32_t frameSeq, bool isReplay, float totMs, float upBufMs, uint32_t cUpBuf,

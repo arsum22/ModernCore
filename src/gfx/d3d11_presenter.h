@@ -115,6 +115,7 @@ public:
 	void            GetGpuBreakdownMs(float outMs[5]) const { m_exec.GetGpuBreakdownMs(outMs); }
 	void            GetReplayDiagStats(ReplayDiagStats &out);
 	bool            IsVirtualGpu() const { return m_exec.IsVirtualGpu(); }
+	unsigned        AdapterVramMb() const { return m_exec.AdapterVramMb(); }
 	bool            IsHybridGpu() const { return m_exec.IsHybridGpu(); }
 	bool            IsAppleMetal() const { return m_exec.IsAppleMetal(); }
 	bool            IsUnsupportedHardware() const { return m_unsupportedHw; }

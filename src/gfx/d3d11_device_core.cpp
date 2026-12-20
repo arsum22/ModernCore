@@ -36,6 +36,7 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
 
 ProxyD3D11Device9::~ProxyD3D11Device9()
 {
+	m_mapReserve.Stop();
 	m_presenter.Drain();
 	DiscardAsyncUploads();
 	FlushPendingCpuTrims(0);
@@ -130,6 +131,13 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 		startupParams.BackBufferWidth = fitted.width;
 		startupParams.BackBufferHeight = fitted.height;
 		PlanAmazingCameraExtent(requested, fitted);
+	}
+	const bool allowReserve = MapTextureReserve::Supported(m_presenter.Device(), SentinelEnv().hasArizona,
+	                                                      m_presenter.IsVirtualGpu() || m_presenter.IsHybridGpu(),
+	                                                      m_presenter.AdapterVramMb());
+	if (SentinelEnv().hasArizona) {
+		const bool started = allowReserve && m_mapReserve.Start(m_presenter.Device());
+		LogInfo("Arizona map texture reserve: active=%d", started);
 	}
 	m_swapChain9 = new D11SwapChain9(this);
 
@@ -814,6 +822,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	DebugDumpOnSimFrameStart(nextFrameId, m_curCmd->FrameSeq(), menuActive, m_presenter.LastFocused(),
 	                         m_d3dCursorVis.load(std::memory_order_relaxed),
 	                         m_pp.BackBufferWidth, m_pp.BackBufferHeight);
+	m_mapReserve.EndFrame(wantTrimPools);
 	if (wantTrimPools)
 		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, 0 });
 	// Emit deferred texture evictions at frame START so newly freed Texture2DArray slices never
