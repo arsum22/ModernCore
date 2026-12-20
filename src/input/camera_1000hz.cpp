@@ -445,11 +445,11 @@ void Camera1000Hz::OnPadUpdateMouse()
 	m_tickBaseRawX = m_baseRawX; m_tickBaseRawY = m_baseRawY;
 }
 
-void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle)
+void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle, int64_t tickQpc)
 {
 	if (!g_cfg.cameraInterp) {
 		m_worldHandoff = {};
-		m_hasPrev = m_lastAllowed = false; m_emaPeriodQpc = m_prevSpanQpc = m_prevPublishQpc = m_interpOriginQpc = 0;
+		m_hasPrev = m_lastAllowed = false; m_emaPeriodQpc = m_prevSpanQpc = m_prevWorldTickQpc = m_prevPublishQpc = m_interpOriginQpc = 0;
 		m_nomLockStreak = m_slowStreak = 0;
 		return;
 	}
@@ -489,6 +489,8 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		if (originQpc > nowLi.QuadPart) originQpc = nowLi.QuadPart;
 	}
 	const int64_t prevPubQpc = m_prevPublishQpc;
+	const int64_t prevTickQpc = m_prevWorldTickQpc;
+	m_prevWorldTickQpc = (tickQpc > prevPubQpc && tickQpc <= nowLi.QuadPart) ? tickQpc : 0;
 	const float simDtMs = (freqLi.QuadPart > 0)
 		? static_cast<float>(static_cast<double>(dt) * 1000.0 / static_cast<double>(freqLi.QuadPart))
 		: 0.0f;
@@ -588,18 +590,20 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		const float prevA = MapSmoothAlpha(static_cast<float>(static_cast<double>(originQpc - m_prevSnap.publishQpc) / static_cast<double>(m_prevSnap.simPeriodQpc)));
 		uPrev = (std::clamp)(1.0f - prevA, -0.35f, 0.98f);
 	}
+	m_worldHandoff.Update(uPrev, dt, onTargetHi, freqLi.QuadPart);
+	const int16_t targetMode = (next.hasTarget && m_prevSnap.hasTarget) ? m_prevSnap.mode : 0;
+	const float targetU = m_worldHandoff.TargetU(targetMode, uPrev);
 	int64_t spanQpc = usePeriod;
 	if (!next.snapped && m_hasPrev && prevPubQpc > 0) {
 		const int64_t maxSpan = (std::min)(maxValidDt, usePeriod * 2LL);
-		const int64_t realDt = (std::clamp)(nowLi.QuadPart - prevPubQpc, nomPeriod / 2, maxSpan), prevSpan = (m_prevSpanQpc > 0) ? m_prevSpanQpc : m_prevSnap.simPeriodQpc;
-		spanQpc = (std::clamp)(realDt + static_cast<int64_t>(static_cast<double>(uPrev) * static_cast<double>(prevSpan)), nomPeriod / 2, maxSpan);
+		const int64_t prevSpan = (m_prevSpanQpc > 0) ? m_prevSpanQpc : m_prevSnap.simPeriodQpc;
+		spanQpc = WorldTravelSpanQpc(targetMode, dt, prevTickQpc, m_prevWorldTickQpc, targetU, prevSpan, nomPeriod / 2, maxSpan);
 		if (usePeriod != nomPeriod || spanQpc > onTargetHi) {
 			const int64_t minP = static_cast<int64_t>(static_cast<double>(spanQpc) / 1.25);
 			if (minP > next.simPeriodQpc) next.simPeriodQpc = minP;
 		}
 	}
 	m_prevSpanQpc = spanQpc;
-	m_worldHandoff.Update(uPrev, dt, onTargetHi, freqLi.QuadPart);
 	if (!next.snapped && fabsf(uPrev) > 1e-4f) {
 		for (int i = 0; i < 3; ++i)
 			next.prevPos[i] = m_prevSnap.currPos[i] + uPrev * (m_prevSnap.prevPos[i] - m_prevSnap.currPos[i]);
@@ -611,7 +615,6 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 
 	if (next.hasTarget) {
 		if (!next.snapped && m_prevSnap.hasTarget) {
-			const float targetU = m_worldHandoff.TargetU(m_prevSnap.mode, uPrev);
 			InterpolateCameraTarget(m_prevSnap.mode, m_prevSnap.prevTargetPos, m_prevSnap.currTargetPos, targetU, next.prevTargetPos);
 			const float uPrevLoc = (std::clamp)(uPrev, -0.25f, 0.98f);
 			for (int i = 0; i < 3; ++i)

@@ -58,6 +58,16 @@ inline int64_t TargetTravelSpanQpc(int16_t mode, int64_t step, float u, int64_t 
 	return step + static_cast<int64_t>(static_cast<double>(CameraTargetCarry(mode, u)) * static_cast<double>(previousSpan));
 }
 
+inline int64_t WorldTravelSpanQpc(int16_t mode, int64_t dt, int64_t prevTick, int64_t tick, float carry,
+                                  int64_t previousSpan, int64_t minSpan, int64_t maxSpan)
+{
+	// A slow scene delays publication after physics. Its elapsed time belongs to the next vehicle step.
+	if (IsVehicleTarget(mode) && prevTick > 0 && tick > prevTick)
+		dt = tick - prevTick;
+	const int64_t step = (std::clamp)(dt, minSpan, maxSpan);
+	return (std::clamp)(TargetTravelSpanQpc(mode, step, carry, previousSpan), minSpan, maxSpan);
+}
+
 // Vehicle motion stops at the current pose on late frames. Use the same limit for
 // the camera target and its next handoff, independently of aim and orbit smoothing.
 inline void InterpolateCameraTarget(int16_t mode, const float prev[3], const float curr[3], float u, float out[3])
@@ -105,7 +115,7 @@ public:
 	void Shutdown();
 
 	// [SimThread] Called once per Sim tick when the frame's View/Proj matrices are sealed.
-	void PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle);
+	void PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle, int64_t tickQpc);
 	// [SimThread] Called after each subtick (or post-CGame::Process pre-render) so camera orientation & transition gain stay <2ms fresh!
 	void PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender = false);
 
@@ -355,6 +365,7 @@ private:
 	bool                  m_tickBaseFb      = false;
 	int64_t               m_emaPeriodQpc     = 0;
 	int64_t               m_prevSpanQpc      = 0;
+	int64_t               m_prevWorldTickQpc = 0; // [SimThread] Full tick that produced the last vehicle pose.
 	int64_t               m_lastNomPeriodQpc = 0;
 	int64_t               m_prevPublishQpc   = 0;
 	int64_t               m_interpOriginQpc  = 0;

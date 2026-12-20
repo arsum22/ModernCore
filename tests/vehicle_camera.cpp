@@ -8,6 +8,13 @@
 #include <cassert>
 #include <cstdio>
 
+static int64_t WorldSpan(int16_t mode, int64_t dt, int64_t prevTick, int64_t tick, float raw, int64_t prevSpan, int64_t maxSpan)
+{
+	mc::input::WorldHandoff h{};
+	h.Update(raw, dt, 10800, 1000000);
+	return mc::input::WorldTravelSpanQpc(mode, dt, prevTick, tick, h.TargetU(mode, raw), prevSpan, 5000, maxSpan);
+}
+
 static int CheckHandoff()
 {
 	using namespace mc::input;
@@ -27,6 +34,24 @@ static int CheckHandoff()
 	}
 	check(TargetTravelSpanQpc(4, 14000, -0.25f, 12000) == 11000, "pedestrian extrapolation changed");
 	check(TargetTravelSpanQpc(53, 14000, -0.25f, 12000) == 11000, "aim extrapolation changed");
+	// Arizona #180513. The scene took 31.865 ms after a normal 873 mm step.
+	// The 2803 mm step arrived 5.607 ms later, on the next physics tick.
+	for (int16_t mode : modes) {
+		const float late = 1.0f - MapSmoothAlpha(36921.0f / 10000.0f);
+		check(WorldSpan(mode, 36921, 100000, 110136, late, 10000, 22500) == 10136,
+		      "scene delay stretched the preceding vehicle step");
+		check(WorldSpan(mode, 5607, 110136, 142001, 0.5f, 10136, 21250) == 21250,
+		      "short publish interval compressed the catch-up step");
+		check(WorldSpan(mode, 15000, 0, 0, -0.25f, 10000, 20000) == 15000,
+		      "missing tick clock charged phantom extrapolation");
+		check(WorldSpan(mode, 10000, 20000, 20000, 0.25f, 10000, 20000) == 12500,
+		      "repeated tick clock lost real carry");
+		check(WorldSpan(mode, 53000, 10000, 20000, 0.25f, 10000, 22500) == 10000,
+		      "discarded carry stretched the recovery step");
+	}
+	for (int16_t mode : {int16_t(0), int16_t(4), int16_t(53)})
+		check(WorldSpan(mode, 15000, 10000, 20000, -0.25f, 10000, 20000) == 12500,
+		      "untargeted camera or aim clock changed");
 	WorldHandoff h{};
 	h.Update(0.35f, 69300, 5400, 1000000);
 	check(h.u == 0.0f && h.TargetU(18, 0.35f) == 0.0f, "stall discards incoming carry");
