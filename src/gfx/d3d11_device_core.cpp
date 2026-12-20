@@ -606,6 +606,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		}
 	}
 	m_presenter.Drain();
+	if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	ClearScratchDsvPool();
 	if (m_blitTmpRtv) { DeferRelease(m_blitTmpRtv); m_blitTmpRtv = nullptr; }
 	if (m_blitTmpTex) { DeferRelease(m_blitTmpTex); m_blitTmpTex = nullptr; }
@@ -632,6 +633,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), forceSwapResize);
 	else
 		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
+	if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 
 	// D3D9 Reset resets all device state to spec defaults; sync both CPU shadow and RenderThread executor.
 	for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;

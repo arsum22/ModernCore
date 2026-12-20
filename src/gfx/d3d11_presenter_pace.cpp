@@ -806,9 +806,31 @@ void D3D11Presenter::ResumeFromMainThreadSwapOp()
 	m_inMainSwapOp.store(false, std::memory_order_release); m_inSyncWait = false;
 }
 
+void D3D11Presenter::FinishSwapResize(HRESULT hr, UINT width, UINT height)
+{
+	// Resize runs on RenderThread or while it is parked. The loss must be visible before it tries GetBuffer.
+	if (SUCCEEDED(hr)) {
+		m_swapW = width;
+		m_swapH = height;
+		m_noTearFrames.store(4, std::memory_order_release);
+		RecordLifecycle(LifecycleEvent::Resize, width, height);
+		return;
+	}
+	if (IsTextureDeviceLoss(hr)) {
+		const HRESULT reason = m_dev ? m_dev->GetDeviceRemovedReason() : hr;
+		if (FAILED(reason)) {
+			HandleDeviceLoss("ResizeBuffers", hr, reason);
+			return;
+		}
+	}
+	Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed);
+	LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X)",
+	        width, height, static_cast<unsigned>(hr));
+}
+
 void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 {
-	if (!m_swapChain || m_inMainSwapOp.load(std::memory_order_acquire)) return;
+	if (!m_swapChain || IsDeviceRemoved() || m_inMainSwapOp.load(std::memory_order_acquire)) return;
 	const UINT w = (std::max)(width, 64u), h = (std::max)(height, 64u);
 	if (!force && m_isExclusiveFs.load(std::memory_order_acquire)) {
 		const UINT gw = m_gameW.load(std::memory_order_relaxed), gh = m_gameH.load(std::memory_order_relaxed);
@@ -817,10 +839,11 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 	if (!NeedsSwapResize(force, w, h, m_swapW, m_swapH)) return;
 	IssueReportNotifyDeviceReset();
 	if (GetCurrentThreadId() == m_hwndThreadId && PauseForMainThreadSwapOp()) {
-		const HRESULT hr = m_swapChain->ResizeBuffers(SwapBufferCount(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
-		DebugSessionRecordResetEvent(w, h, !m_isExclusiveFs.load(std::memory_order_relaxed), m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeMain");
-		if (SUCCEEDED(hr)) { m_swapW = w; m_swapH = h; m_noTearFrames.store(4, std::memory_order_release); RecordLifecycle(LifecycleEvent::Resize, w, h); }
-		else { Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed); LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X) -> recovering backbuffer", w, h, static_cast<unsigned>(hr)); }
+		if (!IsDeviceRemoved()) {
+			const HRESULT hr = m_swapChain->ResizeBuffers(SwapBufferCount(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
+			DebugSessionRecordResetEvent(w, h, !m_isExclusiveFs.load(std::memory_order_relaxed), m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeMain");
+			FinishSwapResize(hr, w, h);
+		}
 		ResumeFromMainThreadSwapOp();
 		return;
 	}
@@ -828,12 +851,11 @@ void D3D11Presenter::ResizeSwapChain(UINT width, UINT height, bool force)
 	ResizeCtx rc{ this, w, h, force };
 	RunSyncOnRenderThread([](void *u, ID3D11Device *, ID3D11DeviceContext *) {
 		auto *c = static_cast<ResizeCtx *>(u); auto *s = c->self;
-		if (!s->m_swapChain || (!c->force && c->w == s->m_swapW && c->h == s->m_swapH)) return;
+		if (!s->m_swapChain || s->IsDeviceRemoved() || (!c->force && c->w == s->m_swapW && c->h == s->m_swapH)) return;
 		s->ReleaseBackbuffer();
 		const HRESULT hr = s->m_swapChain->ResizeBuffers(s->SwapBufferCount(), c->w, c->h, DXGI_FORMAT_B8G8R8A8_UNORM, s->m_swapChainFlags);
 		DebugSessionRecordResetEvent(c->w, c->h, !s->m_isExclusiveFs.load(std::memory_order_relaxed), s->m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "ResizeSync");
-		if (SUCCEEDED(hr)) { s->m_swapW = c->w; s->m_swapH = c->h; s->m_noTearFrames.store(4, std::memory_order_release); RecordLifecycle(LifecycleEvent::Resize, c->w, c->h); }
-		else { Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed); LogWarn("D3D11Presenter: ResizeBuffers(%ux%u) failed (hr=0x%08X) -> recovering backbuffer", c->w, c->h, static_cast<unsigned>(hr)); }
+		s->FinishSwapResize(hr, c->w, c->h);
 		s->AcquireBackbuffer();
 	}, &rc);
 }

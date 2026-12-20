@@ -155,6 +155,7 @@ private:
 	static void PauseRenderTask(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
+	void FinishSwapResize(HRESULT hr, UINT width, UINT height);
 	void SyncGammaLutOnRenderThread();
 	HRESULT PresentSwapChain(UINT flags, bool fromReplay, bool recordPace, float &outPresMs, int64_t &outEndQpc);
 	bool ShouldBypassGpuPaceQuery(uint32_t cap, float fps) const;

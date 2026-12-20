@@ -425,7 +425,7 @@ void D3D11Presenter::AcquireBackbuffer()
 {
 	if (m_bbRtv) { m_bbRtv->Release(); m_bbRtv = nullptr; }
 	if (m_bbTex) { m_bbTex->Release(); m_bbTex = nullptr; }
-	if (!m_swapChain || !m_dev) return;
+	if (!m_swapChain || !m_dev || IsDeviceRemoved()) return;
 	if (SUCCEEDED(m_swapChain->GetBuffer(0, IID_PPV_ARGS(&m_bbTex))) && m_bbTex)
 		m_dev->CreateRenderTargetView(m_bbTex, nullptr, &m_bbRtv);
 	m_replayMatchSwap     = false;
