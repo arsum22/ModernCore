@@ -564,6 +564,21 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 		return D3DERR_OUTOFVIDEOMEMORY;
 	}
 
+	if (willReadback) {
+		const char *rbTag = isReadOnly ? "LockRect(RO)" : ((m_gpuWritten || m_isMainBB) ? "LockRect(RW)" : "LockRect(Restore)");
+		if (!m_dev->ReadbackSurfaceToCpu(this, rbTag)) {
+			// A failed restore must still look evicted so the next lock retries the GPU copy.
+			if (wasEmpty) m_cpuBuf.clear();
+			*pLockedRect = {};
+			return E_FAIL;
+		}
+		if (!m_isMainBB) {
+			m_gpuWritten = false;
+			if ((isReadOnly || needEvictedRestore) && m_cpuBuf.size() <= 4u * 1024u * 1024u)
+				m_keepCpuBuf = true;
+		}
+	}
+
 	m_lockReadOnly = isReadOnly;
 	m_lockDiscard  = isDiscard;
 	if (m_lockDiscard) m_hasPartialLock = false;
@@ -572,23 +587,6 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 	if (!isFullRect) m_hasPartialLock = true;
 	if (!isFullRect || m_uploadedOnce)
 		m_keepCpuBuf = true; // Sub-rect / repeated updaters (CEF, ID3DXFont, AmazingPainter) retain CPU backing without GPU readback.
-
-	// Restore evicted D3DPOOL_MANAGED textures from VRAM once on non-discard re-lock (e.g. AmazingPainter
-	// RGB-only updates preserving startup alpha=0xFF) and pin m_keepCpuBuf so future locks never stall.
-	if (needEvictedRestore && m_desc.Pool == D3DPOOL_MANAGED && !m_gpuWritten && m_cpuBuf.size() <= 4u * 1024u * 1024u)
-		m_keepCpuBuf = true;
-	if (willReadback) {
-		const char *rbTag = m_lockReadOnly ? "LockRect(RO)" : ((m_gpuWritten || m_isMainBB) ? "LockRect(RW)" : "LockRect(Restore)");
-		if (m_dev->ReadbackSurfaceToCpu(this, rbTag)) {
-			if (!m_isMainBB) {
-				m_gpuWritten = false;
-				if ((m_lockReadOnly || needEvictedRestore) && m_cpuBuf.size() <= 4u * 1024u * 1024u)
-					m_keepCpuBuf = true;
-			}
-		} else if (wasEmpty) {
-			memset(m_cpuBuf.data(), 0, m_cpuBuf.size());
-		}
-	}
 
 	pLockedRect->Pitch = m_cpuPitch;
 	if (!pRect) {

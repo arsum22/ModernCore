@@ -391,6 +391,78 @@ static void TestStaticRelock(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11
 	otherTex->Release();
 }
 
+struct SyncUser { inline static void *D3D11Presenter::*value{}; };
+struct Uploaded { inline static bool D11Surface9::*value{}; };
+template struct Access<SyncUser, &D3D11Presenter::m_syncUser>;
+template struct Access<Uploaded, &D11Surface9::m_uploadedOnce>;
+
+static void TestReadbackFailure(ProxyD3D11Device9 *dev, ID3D11Device *warp)
+{
+	D3D11_TEXTURE2D_DESC td{512, 512, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, 0, 0, 0};
+	std::vector<uint32_t> image(td.Width * td.Height, 0xff3485a6u);
+	D3D11_SUBRESOURCE_DATA data{image.data(), td.Width * 4, 0};
+	ID3D11Texture2D *tex = nullptr;
+	if (FAILED(warp->CreateTexture2D(&td, &data, &tex))) {
+		Check(false, "create readback texture");
+		return;
+	}
+	D3DSURFACE_DESC desc{D3DFMT_A8R8G8B8, D3DRTYPE_SURFACE, 0, D3DPOOL_SYSTEMMEM, D3DMULTISAMPLE_NONE, 0, td.Width, td.Height};
+	for (bool cached : {false, true}) {
+		auto *surface = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, 0, desc, false);
+		if (cached && surface->EnsureCpuBuf())
+			memset(surface->CpuBuf().data(), 0x5a, surface->CpuBuf().size());
+		surface->MarkGpuWritten();
+		for (DWORD flags : {DWORD(D3DLOCK_READONLY), 0ul}) {
+			D3DLOCKED_RECT lr{1, image.data()};
+			Check(FAILED(surface->LockRect(&lr, nullptr, flags)) && !lr.pBits && !lr.Pitch,
+			      "missing render worker must not expose stale or zero pixels");
+			Check(surface->IsGpuWritten(), "readback failure leaves GPU authoritative");
+		}
+		surface->Release();
+	}
+
+	// A newly allocated CPU copy must not make an evicted texture look resident after a failed restore.
+	desc.Pool = D3DPOOL_MANAGED;
+	auto *surface = new D11Surface9(dev, nullptr, tex, nullptr, nullptr, nullptr, 0, desc, false);
+	surface->*Uploaded::value = true;
+	D3DLOCKED_RECT lr{};
+	const RECT rect{3, 5, 4, 6};
+	Check(FAILED(surface->LockRect(&lr, &rect, 0)) && !lr.pBits && surface->CpuBuf().empty(),
+	      "failed partial restore remains evicted");
+	auto &p = dev->*Presenter::value;
+	HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	if (wake && done) {
+		p.*StaticWake::value = wake;
+		p.*StaticSyncDone::value = done;
+		ID3D11DeviceContext *ctx = nullptr;
+		warp->GetImmediateContext(&ctx);
+		std::thread worker([&] {
+			WaitForSingleObject(wake, INFINITE);
+			if (auto fn = p.*StaticSync::value) fn(p.*SyncUser::value, warp, ctx);
+			SetEvent(done);
+		});
+		p.*StaticThread::value = worker.native_handle();
+		const HRESULT hr = surface->LockRect(&lr, nullptr, D3DLOCK_READONLY);
+		SetEvent(wake);
+		worker.join();
+		Check(SUCCEEDED(hr) && lr.pBits && lr.Pitch == 2048 &&
+		      !memcmp(lr.pBits, image.data(), image.size() * sizeof(uint32_t)), "retry restores real WARP pixels");
+		if (SUCCEEDED(hr)) surface->UnlockRect();
+		p.*StaticThread::value = nullptr;
+		p.*StaticWake::value = nullptr;
+		p.*StaticSyncDone::value = nullptr;
+		p.*StaticSync::value = nullptr;
+		p.*SyncUser::value = nullptr;
+		ctx->Release();
+	} else Check(false, "create readback events");
+	if (wake) CloseHandle(wake);
+	if (done) CloseHandle(done);
+	surface->Release();
+	tex->Release();
+}
+
+
 static void TestSequence(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11Texture2D *tex)
 {
 	D3DSURFACE_DESC d{};
@@ -505,6 +577,7 @@ int main()
 	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, D3DCREATE_MULTITHREADED);
 	auto *cmd = new FrameCmdBuffer;
 	dev->*Cur::value = cmd;
+	TestReadbackFailure(dev, warp);
 	TestUpload(dev, cmd, tex, D3DFMT_A8R8G8B8, 0, 0, 256, false);
 	TestUpload(dev, cmd, tex, D3DFMT_A8R8G8B8, 1, 4, 112, false);
 	TestUpload(dev, cmd, tex, D3DFMT_X8R8G8B8, 0, 0, 256, false);
