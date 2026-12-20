@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::input {
 
@@ -18,7 +19,7 @@ namespace {
 
 constexpr uint32_t kMaxSimSamples = 2048u;
 constexpr uint32_t kMaxRndSamples = 8192u;
-constexpr float    kRadToDeg      = 57.29577951308232f;
+constexpr float    kRadToDeg      = mc::math::kRadToDeg;
 
 enum : uint32_t {
 	kStateIdle      = 0u,

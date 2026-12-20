@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::sim {
 
@@ -396,10 +397,10 @@ void __cdecl HkRwFrameInternalUpdateObjects(uint8_t *frame, uint32_t flags)
 
 __forceinline void FastSinCosRad(float x, float &outSin, float &outCos) noexcept
 {
-	constexpr float kInvTwoPi = 0.15915494309189535f;
-	constexpr float kTwoPi    = 6.2831853071795865f;
-	constexpr float kPi       = 3.1415926535897932f;
-	constexpr float kHalfPi   = 1.5707963267948966f;
+	constexpr float kInvTwoPi = mc::math::kInvTwoPi;
+	constexpr float kTwoPi    = mc::math::kTwoPi;
+	constexpr float kPi       = mc::math::kPi;
+	constexpr float kHalfPi   = mc::math::kHalfPi;
 	x -= kTwoPi * static_cast<float>(static_cast<int32_t>(x * kInvTwoPi + (x >= 0.0f ? 0.5f : -0.5f)));
 	float signC = 1.0f;
 	if (x > kHalfPi)       { x =  kPi - x; signC = -1.0f; }

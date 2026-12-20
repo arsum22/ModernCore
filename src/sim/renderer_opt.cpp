@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::sim {
 
@@ -164,7 +165,7 @@ inline uintptr_t ResolveCallTarget(uintptr_t callSite)
 inline void FastSinCos(float a, float &s, float &c)
 {
 	if (a == 0.0f) { s = 0.0f; c = 1.0f; return; }
-	static constexpr float kTwoOverPi  = 0.63661977236758134308f;
+	static constexpr float kTwoOverPi  = mc::math::kTwoOverPi;
 	static constexpr float kPiOver2Hi  = 1.5707962512969970703125f;
 	static constexpr float kPiOver2Lo  = 7.54978941586159635335207e-8f;
 	static constexpr float kPiOver2Lo2 = 5.39030252995776476554468e-15f;

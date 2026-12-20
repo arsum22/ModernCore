@@ -10,14 +10,15 @@
 #include <memory>
 #include <new>
 #include <type_traits>
+#include "../core/math_consts.h"
 
 namespace mc {
 
 namespace {
 
-constexpr float    kRadToDeg     = 57.29577951308232f;
-constexpr float    kPi           = 3.14159265358979323846f;
-constexpr float    kTwoPi        = 6.28318530717958647692f;
+constexpr float    kRadToDeg     = mc::math::kRadToDeg;
+constexpr float    kPi           = mc::math::kPi;
+constexpr float    kTwoPi        = mc::math::kTwoPi;
 constexpr uint32_t kTopJumps     = 12u;
 constexpr uint32_t kTopShots     = 12u;
 constexpr uint32_t kSimRingSz    = 20u;

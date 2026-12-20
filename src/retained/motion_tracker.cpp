@@ -11,6 +11,7 @@
 #include <math.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::retained {
 
@@ -976,7 +977,7 @@ void MotionTracker::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uPr
 			const float qn = sqrtf(qc[0] * qc[0] + qc[1] * qc[1] + qc[2] * qc[2] + qc[3] * qc[3]);
 			if (qn > 1e-6f) { const float inv = 1.0f / qn; qc[0] *= inv; qc[1] *= inv; qc[2] *= inv; qc[3] *= inv; }
 			else            { qc[0] = qc[1] = qc[2] = 0.0f; qc[3] = 1.0f; }
-			const float cDeg = 2.0f * acosf((qc[3] < -1.0f) ? -1.0f : ((qc[3] > 1.0f) ? 1.0f : qc[3])) * 57.2957795f;
+			const float cDeg = 2.0f * acosf((qc[3] < -1.0f) ? -1.0f : ((qc[3] > 1.0f) ? 1.0f : qc[3])) * mc::math::kRadToDeg;
 			if (cDeg > maxCarryDeg) maxCarryDeg = cDeg;
 
 			float rawQ[4];

@@ -20,6 +20,7 @@
 #include <math.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::input {
 
@@ -30,7 +31,7 @@ constexpr uintptr_t kOffJustSwitched = 0x02Au, kOffWideScreenOn = 0x03Du, kOffTr
 constexpr uintptr_t kOffVectorTrackScript = 0xC8Cu, kOffVectorMoveScript = 0xCECu;
 constexpr uintptr_t kCamOffFov = 0x0B4u, kCamOffTargetEntity = 0x21Cu;
 constexpr uintptr_t kPlaceableOffSimplePos = 0x004u, kPlaceableOffMatrixPtr = 0x014u, kEntityOffRwObject = 0x018u, kMatrixOffPos = 0x030u;
-constexpr float kPi = 3.14159265358979323846f, kTwoPi = 6.28318530717958647692f;
+constexpr float kPi = mc::math::kPi, kTwoPi = mc::math::kTwoPi;
 
 struct CamProbeState {
 	bool        valid           = false;
@@ -965,7 +966,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 			const float dx = dbgTgt[0] - pRoot[0], dy = dbgTgt[1] - pRoot[1];
 			pedDrf = sqrtf(dx * dx + dy * dy) * 100.0f;
 		}
-		constexpr float kR2D = 57.29577951308232f;
+		constexpr float kR2D = mc::math::kRadToDeg;
 		const bool trAct = useSub && sub.tr.active;
 		DebugDeepRenderCamSample dr{ frameId, nowQpc, useSub ? sub.publishQpc : s.publishQpc, useSub ? sub.mode : s.mode,
 			s.snapped, useSub, trAct || (cMGain < 0.99f && !cMouseIgn), trAct, cMouseIgn, alpha, uCam, yaw, pitch,

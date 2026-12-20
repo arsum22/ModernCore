@@ -15,6 +15,7 @@
 #include <math.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::input {
 
@@ -44,8 +45,8 @@ constexpr uintptr_t kPlaceableOffMatPtr = 0x014u;
 constexpr uintptr_t kPlaceableOffPos    = 0x004u;
 constexpr uintptr_t kMatrixOffPos       = 0x030u;
 
-constexpr float kPi    = 3.14159265358979323846f;
-constexpr float kTwoPi = 6.28318530717958647692f;
+constexpr float kPi    = mc::math::kPi;
+constexpr float kTwoPi = mc::math::kTwoPi;
 
 inline float WrapPiSub(float a)
 {
@@ -452,7 +453,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 		: ((fabsf(WrapPiSub(actualDYaw - predDYaw)) > 0.75f || fabsf(actualDPitch - predDPitch) > 0.75f) ? 4u : 0u));
 	if (rejCode != 0u) {
 		if (IsDebugSessionActive()) {
-			constexpr float kR2D = 57.29577951308232f;
+			constexpr float kR2D = mc::math::kRadToDeg;
 			DebugDeepSubtickSample ds{}; ds.frameId = m_prevSnap.frameId; ds.rejectReason = rejCode; ds.preRender = preRender;
 			ds.inTrans = p.inTransition; ds.trAnalytic = p.tr.active; ds.mode = p.mode; ds.dtMs = realDtMs;
 			ds.subDx = subDx; ds.subDy = subDy; ds.actYDeg = actualDYaw * kR2D; ds.predYDeg = predDYaw * kR2D;
@@ -638,7 +639,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	m_subCamUsed      = true;
 	m_preRenderSubPub = preRender;
 	if (IsDebugSessionActive()) {
-		constexpr float kR2D = 57.29577951308232f;
+		constexpr float kR2D = mc::math::kRadToDeg;
 		const double qToMs = (freqLi.QuadPart > 0) ? (1000.0 / static_cast<double>(freqLi.QuadPart)) : 0.0001;
 		DebugDeepSubtickSample ds{};
 		ds.frameId = next.baseFrameId; ds.rejectReason = 0u; ds.preRender = preRender;
