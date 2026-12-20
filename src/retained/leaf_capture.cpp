@@ -4,6 +4,7 @@
 #include "capture_policy.h"
 #include "day_night_batch.h"
 #include "car_envmap.h"
+#include "draw_pass.h"
 #include "geometry_cache.h"
 #include "im3d_capture.h"
 #include "im3d_shadow_motion.h"
@@ -461,7 +462,20 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		                (static_cast<uint32_t>(mCol.b) << 16u) | (static_cast<uint32_t>(mCol.a) << 24u);
 		if (!useLighting && !hasPrelit) { draws.resize(startCount); g_dev->RestoreProxyTex0IfDirty(); return false; }
 
-		const bool isTranslucent = texHasAlpha || (hasPrelit && cs.hasVertexAlpha) || (mCol.a < 255u);
+		DrawPassInputs passIn{};
+		passIn.texHasAlpha    = texHasAlpha;
+		passIn.hasVertexAlpha = cs.hasVertexAlpha;
+		passIn.hasPrelit      = hasPrelit;
+		passIn.zWrite         = rs.zWrite;
+		passIn.alphaRefZero   = rs.alphaRef == 0u;
+		passIn.carPipe        = isCarPipe;
+		passIn.matAlpha       = mCol.a;
+		const DrawPassKind passKind = SelectDrawPass(passIn);
+		if (cs.hasVertexAlpha && IsDebugSessionActive()) {
+			DebugSessionRecordVertexAlphaDraw(0u);
+			DebugSessionRecordVertexAlphaDraw(BlendsVertexAlpha(passIn) ? 1u : 2u);
+		}
+		const bool isTranslucent = IsTranslucentDraw(passIn);
 		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
 
 		if (pTex) flags |= 1u;
@@ -488,9 +502,9 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			item.srcTex = nullptr; item.srcSrv = nullptr; item.texKey = 0u; item.texRev = 0u; item.texValidMips = 0u;
 		}
 
-		if (!rs.zWrite || (!isCarPipe && mCol.a < 255u && rs.alphaRef == 0u)) {
+		if (passKind == DrawPassKind::Transparent) {
 			item.pass  = mc::gfx::RetainedPass::Transparent; item.flags |= 64u;
-		} else if (isTranslucent) {
+		} else if (passKind == DrawPassKind::Cutout) {
 			item.pass  = mc::gfx::RetainedPass::AlphaCutout; item.flags |= 64u;
 		} else {
 			item.pass  = mc::gfx::RetainedPass::SolidOpaque; item.flags &= ~8u;
