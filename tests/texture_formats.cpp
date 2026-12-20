@@ -158,17 +158,23 @@ int main()
 			return 1;
 		}
 	}
-	const D3DFORMAT unsupported[] = {
-		D3DFMT_YUY2, D3DFMT_UYVY, D3DFMT_P8, D3DFMT_A8P8, D3DFMT_A2R10G10B10, D3DFMT_Q16W16V16U16,
-		D3DFMT_L6V5U5, D3DFMT_A2W10V10U10, MAKEFOURCC('D', 'F', '2', '4'),
+	// uint32_t here, not D3DFORMAT: MAKEFOURCC() yields a DWORD and C++ refuses the implicit
+	// int -> enum conversion of a non-enumerator value.
+	const uint32_t unsupported[] = {
+		static_cast<uint32_t>(D3DFMT_YUY2), static_cast<uint32_t>(D3DFMT_UYVY),
+		static_cast<uint32_t>(D3DFMT_P8), static_cast<uint32_t>(D3DFMT_A8P8),
+		static_cast<uint32_t>(D3DFMT_A2R10G10B10), static_cast<uint32_t>(D3DFMT_Q16W16V16U16),
+		static_cast<uint32_t>(D3DFMT_L6V5U5), static_cast<uint32_t>(D3DFMT_A2W10V10U10),
+		static_cast<uint32_t>(MAKEFOURCC('D', 'F', '2', '4')),
 	};
-	for (const D3DFORMAT id : unsupported) {
+	for (const uint32_t raw : unsupported) {
+		const D3DFORMAT id = static_cast<D3DFORMAT>(raw);
 		if (mc::gfx::IsFormatEmulated(id) || mc::gfx::GetFormatInfo(id, false).isKnown) {
-			std::printf("FAIL format=0x%X must be refused, not read as BGRA\n", static_cast<unsigned>(id));
+			std::printf("FAIL format=0x%X must be refused, not read as BGRA\n", static_cast<unsigned>(raw));
 			return 1;
 		}
 		if (mc::gfx::GetFormatInfo(id, false).bytesPerPixel != 4) {
-			std::printf("FAIL format=0x%X fallback size math changed\n", static_cast<unsigned>(id));
+			std::printf("FAIL format=0x%X fallback size math changed\n", static_cast<unsigned>(raw));
 			return 1;
 		}
 	}
