@@ -165,6 +165,7 @@ struct TickActivity {
 };
 
 struct DebugSimCpuSample {
+	uint32_t previousReplayBlock = UINT32_MAX;
 	DebugDriveTick drive{};
 	TickActivity activity{};
 	ReadbackProfile readbacks{};

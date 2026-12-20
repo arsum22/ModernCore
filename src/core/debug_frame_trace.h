@@ -30,6 +30,14 @@ public:
 	void Sim(const DebugSimCpuSample &s, uint32_t elapsedUs)
 	{
 		if (!m_rows) return;
+		// Present finalizes replay eligibility after Sim(). Attribute it on the following tick only.
+		if (m_count && s.frameId && s.previousReplayBlock && s.previousReplayBlock != UINT32_MAX) {
+			auto &previous = m_rows[(m_count - 1) % kCapacity];
+			if (previous.id == s.frameId - 1) previous.block = s.previousReplayBlock;
+		}
+		m_steps += s.activity.sectors.steps;
+		m_stepUs += s.activity.sectors.stepUs;
+		m_held += s.activity.sectors.deferred;
 		auto &r = m_rows[m_count++ % kCapacity];
 		r = {};
 		r.us = elapsedUs;
@@ -198,10 +206,29 @@ public:
 		       "move_x,move_y,input_mask,shader_key,shader_max,cf_mode,cf_r,cf_g,cf_b\n";
 		out.append(activity, end);
 		out += "[/MC_ACTIVITY_V1]\n";
+		const size_t before = out.size();
+		if (m_steps || m_held) {
+			sprintf_s(header, "[MC_STREAM_TOTAL steps=%llu stepUs=%llu heldForIdleEnd=%llu]\n", m_steps, m_stepUs, m_held);
+			out += header;
+		}
+		// A normal sim interval can still contain an entire missed replay window.
+		unsigned blocks = 0;
+		for (unsigned i = 0; i < kept; ++i) {
+			const auto &r = m_rows[(m_count - i - 1) % kCapacity];
+			if (!r.block) continue;
+			if (++blocks > 8) continue;
+			sprintf_s(header, "[MC_REPLAY_BLOCK frame=%llu mask=0x%X readbacks=%u readbackUs=%u]\n",
+			          r.id, r.block, r.rb, r.rbUs);
+			out += header;
+		}
+		if (blocks > 8) {
+			sprintf_s(header, "[MC_REPLAY_BLOCK omitted=%u]\n", blocks - 8);
+			out += header;
+		}
 		if (!m_drive) return;
 		// Reuse the space left by both CSV tables. Preserve the previous suffix budget
 		// when those tables fill the body, including on high-frequency captures.
-		const size_t used = static_cast<size_t>(end - activity) + 2048u;
+		const size_t used = static_cast<size_t>(end - activity) + 2048u + (out.size() - before);
 		constexpr size_t kDriveSuffix = 192u * 1024u;
 		const size_t driveLimit = available > used + kDriveSuffix ? available - used : kDriveSuffix;
 		char *drive = end;
@@ -236,7 +263,7 @@ private:
 		uint32_t rb, rbUs, mapUs, target, gap, valid, rigid, skin, im3d, pass, text;
 		int camera;
 		DebugSkinCapture capture;
-		uint32_t direct, prep, replays, cached, aborts;
+		uint32_t direct, prep, replays, cached, aborts, block;
 		DebugSkinRender render;
 		uint32_t hud, width, height;
 		uint32_t op[TickActivity::Count], vb, ib, failed, before, cuts;
@@ -248,6 +275,7 @@ private:
 	};
 	std::unique_ptr<Row[]> m_rows;
 	uint32_t m_count = 0, m_unmatched = 0;
+	uint64_t m_steps = 0, m_stepUs = 0, m_held = 0;
 	bool m_manual = false;
 	bool m_drive = false;
 };

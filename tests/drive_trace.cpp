@@ -89,6 +89,65 @@ int main()
 		            at == history.npos ? "missing" : history.substr(at, history.find('\n', at) - at).c_str());
 		return 10;
 	}
+	// #179845: one non-replayable frame during an otherwise on-time 20 Hz drive.
+	for (bool manual : {false, true}) {
+		DebugFrameTrace trace;
+		trace.Reset(manual);
+		DebugSimCpuSample s{};
+		s.targetHz = 20;
+		s.frameId = 3627;
+		s.frameSeq = 3758;
+		s.workMs = 14;
+		s.paceMs = 28;
+		s.readbacks.count = 1;
+		s.readbacks.totalMs = 2.996f;
+		s.activity.sectors.deferred = 7;
+		trace.Sim(s, 14150000);
+		++s.frameId;
+		++s.frameSeq;
+		s.workMs = 11;
+		s.paceMs = 35;
+		s.drive.progress = {true, 16, 47, 47, 3627, false};
+		s.previousReplayBlock = 1; // Synthetic surface blocker.
+		s.readbacks = {};
+		s.activity = {};
+		s.activity.sectors.steps = 4;
+		s.activity.sectors.stepUs = 300;
+		trace.Sim(s, 14196000);
+		s.activity = {};
+		s.previousReplayBlock = UINT32_MAX;
+		++s.frameId;
+		trace.Sim(s, 14246000);
+		s.frameId += 2;
+		s.previousReplayBlock = 4;
+		trace.Sim(s, 14346000);
+		std::string out;
+		trace.Append(out);
+		if (!manual && !out.empty()) return 11;
+		if (out.find("[MC_REPLAY_BLOCK frame=3628 ") != out.npos ||
+		    out.find("[MC_REPLAY_BLOCK frame=3629 ") != out.npos) return 13;
+		if (manual && (out.find("[MC_REPLAY_BLOCK frame=3627 mask=0x1 readbacks=1 readbackUs=2996]") == out.npos ||
+		               out.find("[MC_STREAM_TOTAL steps=4 stepUs=300 heldForIdleEnd=7]") == out.npos)) {
+			puts("FAIL normal sim interval lost the replay block and model queue history");
+			return 12;
+		}
+	}
+	trip.Reset(true);
+	for (unsigned i = 1; i <= 2496; ++i) {
+		DebugSimCpuSample s{};
+		s.targetHz = 20;
+		s.frameSeq = i + 110;
+		s.frameId = 3229 + i;
+		s.previousReplayBlock = i <= 10 ? 1u : 0u;
+		trip.Sim(s, i * 48000);
+	}
+	history.clear();
+	trip.Append(history);
+	if (history.find("[MC_DRIVE_V1 kept=2496 omitted=0]") == history.npos ||
+	    history.find("[MC_REPLAY_BLOCK omitted=1]") == history.npos ||
+	    history.find("[MC_REPLAY_BLOCK frame=3230 ") != history.npos ||
+	    history.find("[MC_REPLAY_BLOCK frame=3238 ") == history.npos ||
+	    history.size() > DebugFrameTrace::kBodyLimit) return 14;
 	DebugJitter jitter{};
 	for (unsigned i = 1; i <= 100; ++i)
 		if (jitter.Record(true, i, 50, 20, false, 0, 0, 0)) return 6;

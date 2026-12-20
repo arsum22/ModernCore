@@ -175,7 +175,10 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 					cs.vehicleCut = motion.SnappedLocalVehicle(frameId) != nullptr;
 					cs.cameraCut = cam.LastSimSnapped();
 				}
-				if (manual) cs.drive.progress = mc::g_stallProgress.Sample(now);
+				if (manual) {
+					cs.drive.progress = mc::g_stallProgress.Sample(now);
+					cs.previousReplayBlock = g_activeDev->DebugReplayBlocks().Previous(frameId);
+				}
 				if (validScene && qBeg < qEnd) {
 					cs.gameBeginQpc = qPrevEnd;
 					cs.presentBeginQpc = presentStartQpc;
