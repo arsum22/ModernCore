@@ -433,6 +433,7 @@ public:
 	void ApplyState(const StateSnapshot &in);
 
 private:
+	HRESULT CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, uintptr_t cpuCaller);
 	friend class D11VertexBuffer9;
 	friend class D11IndexBuffer9;
 	RecentBufferUploads m_recentUploads;

@@ -3,7 +3,10 @@
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
+#include "../core/debug_activity.h"
 #include "../core/debug_diag.h"
+#include "../core/patch.h"
+#include "../core/raster_read.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
 
@@ -423,8 +426,13 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateTexture(IDirect3DBaseTexture9
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurface9 *rt, IDirect3DSurface9 *dst)
 {
-	auto *s = static_cast<D11Surface9 *>(rt);
-	auto *d = static_cast<D11Surface9 *>(dst);
+	const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+	return CopyRenderTargetData(static_cast<D11Surface9 *>(rt), static_cast<D11Surface9 *>(dst),
+	                            MatchesRasterRead(caller, SentinelEnv(), SafeReadBytes) ? caller : 0);
+}
+
+HRESULT ProxyD3D11Device9::CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, uintptr_t cpuCaller)
+{
 	if (!s || !d || s == d || !s->D3DTex()) return D3DERR_INVALIDCALL;
 
 	// Lazy GPU-backed GetRenderTargetData for offscreen RTs (e.g. SA-MP/Arizona 512x512 SetObjectMaterialText,
@@ -437,6 +445,17 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurfac
 		D3D11_TEXTURE2D_DESC sd{}, dd{};
 		s->D3DTex()->GetDesc(&sd);
 		if (sd.SampleDesc.Count == 1u) {
+			// An immediate CPU lock cannot reuse a lazy GPU shadow. Read the original target once.
+			if (cpuCaller && !d->D3DTex() && !d->OwnerTex() && !d->CpuBuf().data() &&
+			    d->Desc().Pool == D3DPOOL_SYSTEMMEM && d->Desc().Format == D3DFMT_A8R8G8B8 &&
+			    d->Desc().Width == 512 && d->Desc().Height == 512 &&
+			    (!m_savedMainCmd || s->m_offCmdWriteFrame == CurrentFrameId())) {
+				const TextureReadScope read{StartDebugTimer(), cpuCaller, CurrentFrameId(), 512, 512,
+				                            D3DPOOL_SYSTEMMEM, s->IsGpuWritten(), false};
+				if (!ReadbackSurfaceToCpu(s, "GetRTData(Lock)", false, d)) return E_FAIL;
+				d->ClearGpuWritten();
+				return D3D_OK;
+			}
 			if (d->D3DTex()) d->D3DTex()->GetDesc(&dd);
 			if (!d->D3DTex() || dd.Format != sd.Format || dd.Width != sd.Width || dd.Height != sd.Height) {
 				ID3D11Texture2D *shadowTex = nullptr; ID3D11ShaderResourceView *shadowSrv = nullptr;
@@ -447,7 +466,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurfac
 					dd.Format = sd.Format;
 				}
 			}
-			if (d->D3DTex() && dd.Format == sd.Format) return StretchRect(rt, nullptr, dst, nullptr, D3DTEXF_NONE);
+			if (d->D3DTex() && dd.Format == sd.Format) return StretchRect(s, nullptr, d, nullptr, D3DTEXF_NONE);
 		}
 	}
 

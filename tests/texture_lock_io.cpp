@@ -26,6 +26,7 @@ using namespace mc::gfx;
 
 #include "core/debug_diag.h"
 #include "core/debug_session.h"
+#include "core/raster_read.h"
 
 template<class Tag, auto member> struct Access {
 	Access() { Tag::value=member; }
@@ -44,6 +45,96 @@ template struct Access<StaticSyncDone, &D3D11Presenter::m_evSyncDone>;
 template struct Access<StaticSync, &D3D11Presenter::m_syncFn>;
 struct User { inline static void *D3D11Presenter::*value{}; };
 template struct Access<User, &D3D11Presenter::m_syncUser>;
+
+struct Copy { inline static HRESULT (ProxyD3D11Device9::*value)(D11Surface9 *, D11Surface9 *, uintptr_t){}; };
+template struct Access<Copy, &ProxyD3D11Device9::CopyRenderTargetData>;
+struct Gpu { inline static ID3D11Device *D3D11Presenter::*value{}; };
+struct Cur { inline static FrameCmdBuffer *ProxyD3D11Device9::*value{}; };
+template struct Access<Gpu, &D3D11Presenter::m_dev>;
+template struct Access<Cur, &ProxyD3D11Device9::m_curCmd>;
+
+// Arizona #181407 uses a fresh system-memory surface and immediately consumes all 512x512 pixels.
+bool TestRasterCopy(ID3D11Device *warp, ID3D11DeviceContext *ctx, const std::vector<unsigned> &image)
+{
+	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(1);
+	dev->*Cur::value = cmd;
+	auto &pres = dev->*Presenter::value;
+	pres.*Gpu::value = warp;
+	IDirect3DSurface9 *rt = nullptr, *cpu = nullptr;
+	if (FAILED(dev->CreateRenderTarget(512, 512, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) ||
+	    FAILED(dev->CreateOffscreenPlainSurface(512, 512, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu, nullptr))) return false;
+	auto *src = static_cast<D11Surface9 *>(rt);
+	auto *dst = static_cast<D11Surface9 *>(cpu);
+	ctx->UpdateSubresource(src->D3DTex(), 0, nullptr, image.data(), 2048, 0);
+	src->MarkGpuWritten();
+	HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	if (!wake || !done) return false;
+	pres.*StaticWake::value = wake;
+	pres.*StaticSyncDone::value = done;
+	std::thread renderer([&] {
+		WaitForSingleObject(wake, INFINITE);
+		if (auto fn = pres.*StaticSync::value) fn(pres.*User::value, warp, ctx);
+		SetEvent(done);
+	});
+	pres.*StaticThread::value = renderer.native_handle();
+	const auto before = mc::Diag().readbackCnt.load();
+	uint8_t calls[] = {
+		0xff, 0x92, 0x80, 0, 0, 0, 0x3b, 0xee, 0x75, 0x40, 0x8b, 0x4c, 0x24, 0x14, 0x8b,
+		0x07, 0x8b, 0x10, 0x51, 0x6a, 0, 0x8d, 0x4b, 0x10, 0x51, 0x50, 0xff, 0x52, 0x34
+	};
+	auto read = [&](const void *site, void *out, size_t size) {
+		if (uintptr_t(site) != 0x4CA14B || size != sizeof(calls)) return false;
+		memcpy(out, calls, size);
+		return true;
+	};
+	mc::EnvInfo env{};
+	env.isGta10US = env.hasArizona = true;
+	constexpr uintptr_t caller = 0x4CA151;
+	bool gated = !mc::MatchesRasterRead(caller + 1, env, read);
+	env.hasArizona = false;
+	gated &= !mc::MatchesRasterRead(caller, env, read);
+	env.hasArizona = true;
+	calls[28] ^= 1;
+	gated &= !mc::MatchesRasterRead(caller, env, read);
+	calls[28] ^= 1;
+	const HRESULT hr = (dev->*Copy::value)(src, dst, mc::MatchesRasterRead(caller, env, read) ? caller : 0);
+	SetEvent(wake);
+	renderer.join();
+	pres.*StaticThread::value = nullptr;
+	pres.*StaticWake::value = pres.*StaticSyncDone::value = nullptr;
+	pres.*StaticSync::value = nullptr;
+	pres.*User::value = nullptr;
+	CloseHandle(wake);
+	CloseHandle(done);
+	const bool direct = !dst->D3DTex();
+	bool ok = gated && SUCCEEDED(hr) && direct && !dst->IsGpuWritten();
+	D3DLOCKED_RECT lr{};
+	if (ok && SUCCEEDED(cpu->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+		ok &= lr.pBits && lr.Pitch == 2048 && !memcmp(lr.pBits, image.data(), image.size() * 4);
+		cpu->UnlockRect();
+	} else ok = false;
+	ok &= mc::Diag().readbackCnt.load() == before + 1;
+	std::printf("Arizona #181407 intermediate GPU surfaces=%u pixels=%s\n", unsigned(!direct), ok ? "PASS" : "unverified");
+	// The same dimensions from an unrelated caller must still permit GPU-only reuse.
+	IDirect3DSurface9 *other = nullptr;
+	if (SUCCEEDED(dev->CreateOffscreenPlainSurface(512, 512, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &other, nullptr))) {
+		ok &= SUCCEEDED(dev->GetRenderTargetData(rt, other)) &&
+		      static_cast<D11Surface9 *>(other)->D3DTex() && mc::Diag().readbackCnt.load() == before + 1;
+		other->Release();
+	} else ok = false;
+	std::printf("Unrelated 512x512 caller keeps lazy GPU copy: %s\n", ok ? "PASS" : "FAIL");
+	cmd->ReleaseRetained();
+	dev->*Cur::value = nullptr;
+	delete cmd;
+	cpu->Release();
+	rt->Release();
+	pres.*Gpu::value = nullptr;
+	dev->Release();
+	return ok;
+}
 
 int main()
 {
@@ -132,6 +223,7 @@ int main()
 	const auto marker = report.find("[MC_TEXTURE_READ size=512x512 pool=2 gpuWritten=1 shadow=0 count=1 ");
 	std::printf("Readback origin in report = %d\n", marker != std::string::npos);
 	ok &= marker != std::string::npos && report.find("caller=", marker) != std::string::npos;
+	ok &= TestRasterCopy(warp, ctx, image);
 	old->Release();
 	cpu->Release();
 	ctx->Release();

@@ -6,6 +6,7 @@
 namespace mc::gta {
 
 // GTA:SA 1.0 US verified addresses (gtasa-pc-matching)
+constexpr uintptr_t kRasterReadReturn         = 0x004CA151u;
 constexpr uintptr_t kExeCheckA                 = 0x0082457Cu;
 constexpr uintptr_t kExeCheckB                 = 0x008245BCu;
 constexpr uint16_t  kExeCheckVal               = 0x94BFu;
