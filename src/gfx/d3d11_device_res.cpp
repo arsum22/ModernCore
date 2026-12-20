@@ -106,6 +106,13 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 
 	const bool isRT  = (usage & D3DUSAGE_RENDERTARGET) != 0, isDS = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
 	const FormatInfo fi = GetFormatInfo(fmt, isRT, w, h);
+	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN) {
+		const bool refuse = !pShared && !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) &&
+		                    RequiresUnsupportedSampledTextureDecoding(fmt);
+		LogUnmappedFormat("CreateTexture", fmt, refuse ? UnmappedFormatAction::RefuseSampledTexture
+		                                      : UnmappedFormatAction::UseCompatibilityStorage);
+		if (refuse) return D3DERR_INVALIDCALL;
+	}
 	bool isGen = ((usage & D3DUSAGE_AUTOGENMIPMAP) != 0) && !fi.isBlockCompressed && !fi.isDepth && !isDS && (fi.rtvFmt != DXGI_FORMAT_UNKNOWN);
 	const bool virtGpu = m_presenter.IsVirtualGpu(), isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
 	const bool isGpuMippable = !virtGpu && !isDyn && !fi.isBlockCompressed && !fi.isDepth && !isDS &&
@@ -179,7 +186,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT levels, DWORD usage,
                                                                D3DFORMAT fmt, D3DPOOL pool,
-                                                               IDirect3DCubeTexture9 **pp, HANDLE *)
+                                                               IDirect3DCubeTexture9 **pp, HANDLE *pShared)
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
@@ -188,6 +195,13 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 
 	if (edge == 0) edge = 1;
 	const FormatInfo fi = GetFormatInfo(fmt, (usage & D3DUSAGE_RENDERTARGET) != 0, edge, edge);
+	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN) {
+		const bool refuse = !pShared && !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) &&
+		                    RequiresUnsupportedSampledTextureDecoding(fmt);
+		LogUnmappedFormat("CreateCubeTexture", fmt, refuse ? UnmappedFormatAction::RefuseSampledTexture
+		                                      : UnmappedFormatAction::UseCompatibilityStorage);
+		if (refuse) return D3DERR_INVALIDCALL;
+	}
 	const UINT mips = ComputeMipLevels(edge, edge, levels);
 
 	D3D11_TEXTURE2D_DESC td{};
@@ -280,6 +294,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 	if (!dev) return D3DERR_DEVICELOST;
 
 	const FormatInfo fi = GetFormatInfo(fmt, true, w, h);
+	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
+		LogUnmappedFormat("CreateRenderTarget", fmt, UnmappedFormatAction::UseCompatibilityStorage);
 	const UINT msaaCount = ResolveMsaaSampleCount(msType, msQual, fi.texFmt);
 	const bool isMsaa = (msaaCount > 1u);
 	D3D11_TEXTURE2D_DESC td{ (std::max)(1u, w), (std::max)(1u, h), 1u, 1u, fi.texFmt, { msaaCount, 0u },
@@ -309,6 +325,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 	if (!dev) return D3DERR_DEVICELOST;
 
 	const FormatInfo fi = GetFormatInfo(fmt, false, w, h);
+	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
+		LogUnmappedFormat("CreateDepthStencilSurface", fmt, UnmappedFormatAction::UseCompatibilityStorage);
 	const DXGI_FORMAT dFmt = fi.isDepth ? fi.texFmt : DXGI_FORMAT_R32G8X24_TYPELESS;
 	const UINT msaaCount = ResolveMsaaSampleCount(msType, msQual, dFmt);
 	const bool isMsaa = (msaaCount > 1u);
@@ -333,6 +351,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateOffscreenPlainSurface(UINT w,
 	if (!pp) return D3DERR_INVALIDCALL;
 	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, 0, pool, D3DMULTISAMPLE_NONE, 0, (std::max)(1u, w), (std::max)(1u, h) };
 	const FormatInfo fi = GetFormatInfo(fmt, false, sd.Width, sd.Height);
+	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
+		LogUnmappedFormat("CreateOffscreenPlainSurface", fmt, UnmappedFormatAction::UseCompatibilityStorage);
 	*pp = new D11Surface9(this, nullptr, nullptr, nullptr, nullptr, nullptr, 0, sd, fi.needsCpuConv);
 	return D3D_OK;
 }

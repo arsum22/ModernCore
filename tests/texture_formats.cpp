@@ -18,6 +18,9 @@ void JobSystem::ParallelFor(uint32_t count, uint32_t, RangeFn fn, void *ctx)
 	fn(0, count / 2u, ctx);
 	fn(count / 2u, count, ctx);
 }
+
+unsigned logCount = 0;
+void LogWarn(const char *, ...) { ++logCount; }
 }
 
 static uint32_t ReferenceToBgra8(D3DFORMAT format, uint32_t p)
@@ -136,5 +139,54 @@ int main()
 		}
 	}
 	std::puts("Packed texture formats: PASS");
+
+	// GetFormatInfo() falls back to 4-byte BGRA for anything it does not know. That fallback keeps
+	// size math safe, but a texture created from it is silently wrong: D3D9 formats the bridge has no
+	// mapping for must be distinguishable from formats that use the same physical storage.
+	const D3DFORMAT supported[] = {
+		D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_A8B8G8R8, D3DFMT_X8B8G8R8, D3DFMT_R8G8B8,
+		D3DFMT_R5G6B5, D3DFMT_A1R5G5B5, D3DFMT_X1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_X4R4G4B4,
+		D3DFMT_A8, D3DFMT_L8, D3DFMT_A8L8, D3DFMT_L16, D3DFMT_G16R16, D3DFMT_A16B16G16R16,
+		D3DFMT_A2B10G10R10, D3DFMT_V8U8, D3DFMT_Q8W8V8U8,
+		D3DFMT_R16F, D3DFMT_G16R16F, D3DFMT_A16B16G16R16F, D3DFMT_R32F, D3DFMT_G32R32F, D3DFMT_A32B32G32R32F,
+		D3DFMT_DXT1, D3DFMT_DXT2, D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5,
+		D3DFMT_D24S8, D3DFMT_D24X8, D3DFMT_D24X4S4, D3DFMT_D32, D3DFMT_D16, D3DFMT_D16_LOCKABLE,
+	};
+	for (const D3DFORMAT id : supported) {
+		if (!mc::gfx::GetFormatInfo(id, false).isKnown) {
+			std::printf("FAIL format=0x%X must stay emulated\n", static_cast<unsigned>(id));
+			return 1;
+		}
+	}
+	// uint32_t here, not D3DFORMAT: MAKEFOURCC() yields a DWORD and C++ refuses the implicit
+	// int -> enum conversion of a non-enumerator value.
+	const uint32_t unsupported[] = {
+		static_cast<uint32_t>(D3DFMT_YUY2), static_cast<uint32_t>(D3DFMT_UYVY),
+		static_cast<uint32_t>(D3DFMT_P8), static_cast<uint32_t>(D3DFMT_A8P8),
+		static_cast<uint32_t>(D3DFMT_A2R10G10B10), static_cast<uint32_t>(D3DFMT_Q16W16V16U16),
+		static_cast<uint32_t>(D3DFMT_L6V5U5), static_cast<uint32_t>(D3DFMT_A2W10V10U10),
+		static_cast<uint32_t>(MAKEFOURCC('D', 'F', '2', '4')),
+	};
+	for (const uint32_t raw : unsupported) {
+		const D3DFORMAT id = static_cast<D3DFORMAT>(raw);
+		if (mc::gfx::GetFormatInfo(id, false).isKnown) {
+			std::printf("FAIL format=0x%X must be marked unmapped\n", static_cast<unsigned>(raw));
+			return 1;
+		}
+		if (mc::gfx::GetFormatInfo(id, false).bytesPerPixel != 4) {
+			std::printf("FAIL format=0x%X fallback size math changed\n", static_cast<unsigned>(raw));
+			return 1;
+		}
+	}
+	using namespace mc::gfx;
+	for (unsigned i = 0; i < 2; ++i) {
+		LogUnmappedFormat("test", D3DFMT_YUY2, UnmappedFormatAction::RefuseCapability);
+		LogUnmappedFormat("test", D3DFMT_YUY2, UnmappedFormatAction::RefuseSampledTexture);
+	}
+	if (mc::logCount != 2) return 1;
+	for (unsigned i = 0; i < 64; ++i)
+		LogUnmappedFormat("test", static_cast<D3DFORMAT>(0x2000u + i), UnmappedFormatAction::UseCompatibilityStorage);
+	if (mc::logCount != 16) return 1;
+	std::puts("Format support table: PASS");
 	return 0;
 }

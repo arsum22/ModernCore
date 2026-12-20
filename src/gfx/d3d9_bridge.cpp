@@ -3,6 +3,7 @@
 #include "../core/amazing_camera_extent.h"
 #include "bringup_diag.h"
 #include "d3d11_device9.h"
+#include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
 #include "../core/config.h"
@@ -689,22 +690,16 @@ public:
 	HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT bf, BOOL w) override { return m_real->CheckDeviceType(a, t, af, bf, w); }
 	HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT a, D3DDEVTYPE t, D3DFORMAT af, DWORD u, D3DRESOURCETYPE rt, D3DFORMAT cf) override
 	{
-		switch (static_cast<uint32_t>(cf)) {
-		case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_A8B8G8R8: case D3DFMT_X8B8G8R8:
-		case D3DFMT_R5G6B5:   case D3DFMT_A1R5G5B5: case D3DFMT_X1R5G5B5: case D3DFMT_A4R4G4B4: case D3DFMT_X4R4G4B4: case D3DFMT_R8G8B8:
-		case D3DFMT_A8:       case D3DFMT_L8:       case D3DFMT_A8L8:     case D3DFMT_L16:      case D3DFMT_G16R16:   case D3DFMT_A16B16G16R16:
-		case D3DFMT_A2B10G10R10: case D3DFMT_V8U8:  case D3DFMT_Q8W8V8U8:
-		case D3DFMT_R16F:     case D3DFMT_G16R16F:  case D3DFMT_A16B16G16R16F: case D3DFMT_R32F: case D3DFMT_G32R32F: case D3DFMT_A32B32G32R32F:
-		case D3DFMT_DXT1:     case D3DFMT_DXT2:     case D3DFMT_DXT3:     case D3DFMT_DXT4:     case D3DFMT_DXT5:
-		case MAKEFOURCC('A', 'T', 'I', '1'):        case MAKEFOURCC('A', 'T', 'I', '2'): if (u & D3DUSAGE_AUTOGENMIPMAP) return D3DERR_NOTAVAILABLE;
-		case D3DFMT_D24S8:    case D3DFMT_D24X8:    case D3DFMT_D24X4S4:  case D3DFMT_D32:      case D3DFMT_D16:      case D3DFMT_D16_LOCKABLE: case MAKEFOURCC('I', 'N', 'T', 'Z'):
+		// The bridge answers for the formats it can actually map. This used to be a hand-kept switch,
+		// which drifts from GetFormatInfo() and hides why a plugin lost a feature behind one of eight
+		// unlabelled "rejected fmt=0x..." lines.
+		const FormatInfo fi = GetFormatInfo(cf, false);
+		if (fi.isKnown) {
+			if (!fi.isDepth && (u & D3DUSAGE_AUTOGENMIPMAP)) return D3DERR_NOTAVAILABLE;
 			return m_real->CheckDeviceFormat(a, t, af, u, rt, cf);
-		default: {
-			static uint32_t s_logCnt = 0u;
-			if (s_logCnt < 8u) { ++s_logCnt; LogInfo("CheckDeviceFormat: rejected fmt=0x%X usage=0x%X rt=%u", static_cast<unsigned>(cf), static_cast<unsigned>(u), static_cast<unsigned>(rt)); }
-			return D3DERR_NOTAVAILABLE;
 		}
-		}
+		LogUnmappedFormat("CheckDeviceFormat", cf, UnmappedFormatAction::RefuseCapability);
+		return D3DERR_NOTAVAILABLE;
 	}
 	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override { return m_real->CheckDeviceMultiSampleType(a, t, sf, w, ms, ql); }
 	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override { return m_real->CheckDepthStencilMatch(a, t, af, rf, df); }

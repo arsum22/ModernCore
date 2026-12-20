@@ -9,6 +9,7 @@ namespace mc {
 JobSystem &JobSystem::Instance() { static JobSystem pool; return pool; }
 void JobSystem::Shutdown() {}
 void JobSystem::ParallelFor(uint32_t count, uint32_t, RangeFn fn, void *ctx) { fn(0, count, ctx); }
+void LogWarn(const char *, ...) {}
 }
 
 namespace mc::gfx {
