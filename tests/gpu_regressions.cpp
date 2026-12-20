@@ -361,7 +361,7 @@ void TestSuiteBC_RetainedPrelightFogAndMsaa(ID3D11Device *dev, ID3D11DeviceConte
 	const D3DMATRIX proj = MakePerspRevZ(0.5f, 1000.0f);
 
 	auto renderOne = [&](float dnBalance, float zDepth, uint32_t drawFlags, ID3D11PixelShader *ps,
-	                     ID3D11RenderTargetView *targetRtv, const float clearCol[4]) {
+	                     ID3D11RenderTargetView *targetRtv, const float clearCol[4], uint32_t matColor = 0xFFFFFFFFu) {
 		TestRetFrameCB fcb{};
 		fcb.mViewProj = proj;
 		fcb.mView = IdentityMat();
@@ -374,7 +374,7 @@ void TestSuiteBC_RetainedPrelightFogAndMsaa(ID3D11Device *dev, ID3D11DeviceConte
 
 		TestGpuDrawItem di{};
 		di.worldRow0[0] = 1.0f; di.worldRow1[1] = 1.0f; di.worldRow2[2] = 1.0f; di.worldRow2[3] = zDepth;
-		di.matColor = 0xFFFFFFFFu;
+		di.matColor = matColor;
 		di.flags = drawFlags;
 		di.alphaRef = 0.5f;
 		ctx->UpdateSubresource(drawBuf, 0, nullptr, &di, 0, 0);
@@ -473,6 +473,42 @@ void TestSuiteBC_RetainedPrelightFogAndMsaa(ID3D11Device *dev, ID3D11DeviceConte
 	      "MSAA4x cutout opaque half expected green (0,240,0), got (%u,%u,%u)", leftPx.r, leftPx.g, leftPx.b);
 	Check(NearCol(rightPx, 0, 0, 255),
 	      "MSAA4x cutout transparent half expected blue (0,0,255), got (%u,%u,%u)", rightPx.r, rightPx.g, rightPx.b);
+
+	RigidVert alphaVerts[4];
+	memcpy(alphaVerts, cutVerts, sizeof(alphaVerts));
+	for (uint32_t i = 0; i < 4; ++i) {
+		alphaVerts[i].dayCol = PackRgba8(255, 0, 0, (i & 1u) ? 255 : 0);
+		alphaVerts[i].nightCol = PackRgba8(255, 0, 0, 255);
+	}
+	ctx->UpdateSubresource(vb, 0, nullptr, alphaVerts, 0, 0);
+	D3D11_BLEND_DESC alphaBlend{};
+	auto &target = alphaBlend.RenderTarget[0];
+	target.BlendEnable = TRUE;
+	target.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+	target.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+	target.BlendOp = target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+	target.SrcBlendAlpha = D3D11_BLEND_ONE;
+	target.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+	target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+	ID3D11BlendState *blend = nullptr;
+	Check(SUCCEEDED(dev->CreateBlendState(&alphaBlend, &blend)), "Create retained vertex alpha blend state");
+	if (blend) {
+		ctx->OMSetBlendState(blend, nullptr, 0xFFFFFFFFu);
+		for (const bool msaa : {false, true}) {
+			renderOne(1.0f, 10.0f, 2u | 4u | 32u, msaa ? rsh.psSingleMsaa : rsh.psSingle,
+			          msaa ? msRtv : rtv, kBlue, PackRgba8(255, 255, 255, 128));
+			if (msaa) ctx->ResolveSubresource(rtTex, 0, msTex, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+			if (!ReadbackTex2D(dev, ctx, rtTex, W, H, px)) {
+				Check(false, "Readback lit vertex alpha ramp");
+				continue;
+			}
+			const auto left = px[32 * W + 16], right = px[32 * W + 48];
+			Check(NearCol(left, 33, 0, 222) && NearCol(right, 97, 0, 158),
+			      "Lit vertex alpha gradient %ux expected red ~33/~97, got %u/%u", msaa ? 4u : 1u, left.r, right.r);
+		}
+		ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+		blend->Release();
+	}
 
 	msRtv->Release(); msTex->Release();
 	rs->Release(); smp->Release(); cutSrv->Release(); cutTex->Release();

@@ -461,7 +461,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		                (static_cast<uint32_t>(mCol.b) << 16u) | (static_cast<uint32_t>(mCol.a) << 24u);
 		if (!useLighting && !hasPrelit) { draws.resize(startCount); g_dev->RestoreProxyTex0IfDirty(); return false; }
 
-		const bool isTranslucent = texHasAlpha || (!isLit && cs.hasVertexAlpha) || (mCol.a < 255u);
+		const bool isTranslucent = texHasAlpha || (hasPrelit && cs.hasVertexAlpha) || (mCol.a < 255u);
 		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
 
 		if (pTex) flags |= 1u;
