@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
+#include "retained_frustum.h"
 #include "d3d11_shaders.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
@@ -37,16 +38,6 @@ void MergeBoundSpheres(float dst[4], const float src[4])
 	dst[1] += dy * t;
 	dst[2] += dz * t;
 	dst[3]  = newR;
-}
-
-bool GroupSphereInFrustum(const float s[4], const float planes[6][4])
-{
-	const float r = s[3] + 0.5f; // +0.5m conservative margin
-	for (int i = 0; i < 6; ++i) {
-		if (planes[i][0] * s[0] + planes[i][1] * s[1] + planes[i][2] * s[2] + planes[i][3] < -r)
-			return false;
-	}
-	return true;
 }
 
 } // namespace
@@ -524,10 +515,11 @@ void RetainedGpuRenderer::RunCullAndDrawPass(const FrameCB &baseCb, uint32_t pha
 	m_ctx->OMSetDepthStencilState(ds, 0);
 
 	RigidBindState st{}; st.curDs = ds;
+	const RetainedFrustum frustum(baseCb.frustumPlanes);
 	for (uint32_t g = 0; g < nGroups; ++g) {
 		const MeshGroup &mg = groups[g];
 		// CPU conservative frustum pre-cull: skip driver DrawIndexedInstancedIndirect for groups 100% outside frustum.
-		if (!GroupSphereInFrustum(mg.groupSphere, baseCb.frustumPlanes))
+		if (!frustum.Contains(mg.groupSphere))
 			continue;
 		BindRigidMaterialState(st, mg.cullNone, mg.bucketId, mg.singleSrv, mg.envSrv, mg.carShader, opaqueEarlyZ);
 		m_ctx->DrawIndexedInstancedIndirect(m_indirectBuf, g * sizeof(IndirectArgs));
@@ -620,10 +612,11 @@ void RetainedGpuRenderer::RunTransparentPass(const FrameCB &baseCb, CompiledRigi
 		runLen = 0u;
 	};
 
+	const RetainedFrustum frustum(baseCb.frustumPlanes);
 	for (uint32_t i = 0; i < count; ++i) {
 		const uint32_t orig = batch.transOrder[i];
 		const TransDrawRef &tr = batch.transRefs[orig];
-		if (!GroupSphereInFrustum(tr.boundSphere, baseCb.frustumPlanes))
+		if (!frustum.Contains(tr.boundSphere))
 			continue;
 		const bool canMerge = (runLen > 0u) && (orig == runFirst + runLen) &&
 		                      (tr.indexStart == runRef.indexStart) && (tr.indexCount == runRef.indexCount) &&
