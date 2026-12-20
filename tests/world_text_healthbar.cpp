@@ -40,6 +40,20 @@ static unsigned g_discards, g_appends, g_boxBytes, g_drawnGlyphs;
 static bool g_legacySrv, g_hideMapData;
 static D3D11_FEATURE_DATA_D3D11_OPTIONS g_ignoredOptions{};
 static D3D11_MAPPED_SUBRESOURCE g_hiddenMapping{};
+static void *g_inaccessibleMapping;
+static unsigned g_faultUnmaps;
+
+static D3D11_MAPPED_SUBRESOURCE *MapOutput(D3D11_MAPPED_SUBRESOURCE *out)
+{
+	if (g_inaccessibleMapping) out->pData = g_inaccessibleMapping;
+	return g_hideMapData || g_inaccessibleMapping ? &g_hiddenMapping : out;
+}
+
+static UINT ObserveUnmap(UINT sub)
+{
+	if (g_inaccessibleMapping) ++g_faultUnmaps;
+	return sub;
+}
 
 static D3D11_MAP ObserveMap(ID3D11Buffer *buf, D3D11_MAP mode)
 {
@@ -136,11 +150,25 @@ const D3D11_SAMPLER_DESC *ProbeSampler(const D3D11_SAMPLER_DESC *desc, ID3D11Tex
 #define CreateSamplerState(desc, out) CreateSamplerState(ProbeSampler(desc, m_atlasTex, m_instBuf), out)
 #define CreateDIBSection(...) (g_failDib ? nullptr : CreateDIBSection(__VA_ARGS__))
 #define CheckFeatureSupport(f, out, size) CheckFeatureSupport(f, g_legacySrv ? &g_ignoredOptions : (out), size)
-#define Map(buf, sub, mode, flags, out) Map(buf, sub, ObserveMap(buf, mode), flags, g_hideMapData ? &g_hiddenMapping : (out))
+#define Map(buf, sub, mode, flags, out) Map(buf, sub, ObserveMap(buf, mode), flags, MapOutput(out))
+#define Unmap(buf, sub) Unmap(buf, ObserveUnmap(sub))
 #define UpdateSubresource(res, sub, box, data, row, depth) UpdateSubresource(res, sub, ObserveBox(res, box), data, row, depth)
 #define DrawInstanced(verts, instances, firstVert, firstInst) DrawInstanced(verts, (g_drawnGlyphs = (instances)), firstVert, firstInst)
 #include "../src/gfx/world_text_gpu.cpp"
+#undef Unmap
 #undef DrawInstanced
+
+static bool DrawWithMappedFault(mc::gfx::WorldTextGpuRenderer &renderer, ID3D11DeviceContext *ctx,
+                               const D3DMATRIX &view, const D3DMATRIX &proj, UINT w, UINT h,
+                               const mc::gfx::WorldTextAnchor &anchor, uint64_t seq)
+{
+	__try {
+		renderer.Draw(ctx, view, proj, w, h, &anchor, 1u, 0.0f, seq);
+		return true;
+	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+		return false;
+	}
+}
 #undef UpdateSubresource
 #undef Map
 #undef CheckFeatureSupport
@@ -298,6 +326,29 @@ int main()
 		wt.Shutdown();
 	}
 	Check(wt.Init(dev, false), "WorldTextGpuRenderer::Init");
+	{
+		mc::gfx::WorldTextAnchor name{};
+		name.pos[2] = 0.5f;
+		name.color = 0xFFFFFFFFu;
+		strcpy_s(name.text, "ABC");
+		void *page = VirtualAlloc(nullptr, 4096u, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+		if (!page) return 2;
+		const uint64_t seq = frameSeq++;
+		g_faultUnmaps = g_drawnGlyphs = 0;
+		g_inaccessibleMapping = page;
+		if (!DrawWithMappedFault(wt, ctx, view, proj, kW, kH, name, seq)) {
+			puts("FAIL: a fault from the mapped glyph buffer escaped Draw");
+			return 3;
+		}
+		g_inaccessibleMapping = nullptr;
+		VirtualFree(page, 0u, MEM_RELEASE);
+		Check(g_faultUnmaps == 1u && g_drawnGlyphs == 0u, "Failed glyph batch must unmap once and skip draw");
+		bool clUsed = false, clAbort = false;
+		wt.Draw(ctx, view, proj, kW, kH, &name, 1u, 0.0f, seq, true, &clUsed, &clAbort);
+		Check(clAbort && !clUsed, "Replay must reject the failed glyph batch");
+		wt.Draw(ctx, view, proj, kW, kH, &name, 1u, 0.0f, seq);
+		Check(g_drawnGlyphs == 3u, "A healthy glyph upload must recover without restarting");
+	}
 	{
 		mc::gfx::WorldTextAnchor label{};
 		label.pos[2] = 0.5f;

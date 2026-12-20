@@ -2,11 +2,13 @@
 #include "world_text_gpu.h"
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
+#include "mapped_upload.h"
 #include "samp_text_encoding.h"
 #include "shader_cache.h"
 #include "../core/log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <d3dcompiler.h>
 #include <math.h>
 #include <string.h>
@@ -839,19 +841,25 @@ void WorldTextGpuRenderer::Draw(ID3D11DeviceContext *ctx, const D3DMATRIX &view,
 				const D3D11_MAP mode = first ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD;
 				D3D11_MAPPED_SUBRESOURCE mr{};
 				const HRESULT hr = ctx->Map(m_instBuf[0], 0, mode, 0, &mr);
-				if (FAILED(hr) || !mr.pData) {
-					if (grew) m_cachedFrameSeq = 0u;
+				bool uploaded = false;
+				if (SUCCEEDED(hr)) {
+					const size_t offset = static_cast<size_t>(first) * sizeof(GlyphInstance);
+					uploaded = mr.pData && reinterpret_cast<uintptr_t>(mr.pData) <= UINTPTR_MAX - offset &&
+					           TryWriteMappedUpload(static_cast<uint8_t *>(mr.pData) + offset, m_insts.data() + first,
+					                                (m_insts.size() - first) * sizeof(GlyphInstance));
+					ctx->Unmap(m_instBuf[0], 0);
+				}
+				if (!uploaded) {
+					// DISCARD invalidates all earlier batches, even if the new bytes could not be written.
+					if (grew || (SUCCEEDED(hr) && mode == D3D11_MAP_WRITE_DISCARD)) m_cachedFrameSeq = 0u;
 					if (SUCCEEDED(hr)) {
-						ctx->Unmap(m_instBuf[0], 0);
-						// DISCARD invalidates earlier batches even if the mapping returned no writable address.
-						if (mode == D3D11_MAP_WRITE_DISCARD) m_cachedFrameSeq = 0u;
+						static std::atomic<bool> reported{ false };
+						if (!reported.exchange(true, std::memory_order_relaxed))
+							LogWarn("WorldText: mapped glyph upload failed (mode=%u, glyphs=%u)", static_cast<unsigned>(mode), batchCount);
 					}
 					m_insts.resize(startInst);
 					return;
 				}
-				memcpy(static_cast<GlyphInstance *>(mr.pData) + first, m_insts.data() + first,
-				       (m_insts.size() - first) * sizeof(GlyphInstance));
-				ctx->Unmap(m_instBuf[0], 0);
 			}
 			if (frameSeq != 0u && m_cachedBatchCount < kMaxCachedBatches) {
 				m_cachedBatches[m_cachedBatchCount++] = { anchors, anchorCount, startInst, batchCount };
