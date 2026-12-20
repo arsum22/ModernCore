@@ -3,6 +3,7 @@
 #include "renderer_opt.h"
 #include "../core/debug_activity.h"
 #include "subtick_policy.h"
+#include "interop_chain.h"
 #include "subtick_scroll.h"
 #include "decoupled_loop.h"
 #include "world_priority_budget.h"
@@ -127,10 +128,32 @@ ULONG           g_actualTimerRes100ns = 10000;
 bool            g_installed = false, g_idleHookInstalled = false, g_gpEventInstalled = false, g_duckVtblInstalled = false;
 uintptr_t       g_duckOrigTarget = 0;
 
-constexpr int   kMaxChain = 6;
+// plugin-sdk mods, MoonLoader, SAMPFUNCS, CLEO wrappers and RH_Cheat all rewrite the same
+// five bytes; 6 slots silently dropped the last plugin to load on packed clients.
+constexpr int   kMaxChain = 8;
 IdleFn          g_idleChain[kMaxChain]{};
 VoidFn          g_gpEventChain[kMaxChain]{};
 int             g_idleChainLen = 0, g_gpEventChainLen = 0, g_idleRechainCount = 0, g_gpEventRechainCount = 0;
+
+// A refused chain slot used to be a silent dead end: the plugin stayed loaded, its hook was
+// never called and nothing was logged. Name the module so the log says which script lost.
+void DescribeChainTarget(const void *fn, char *out, size_t cap)
+{
+	if (!out || !cap) return;
+	out[0] = '\0';
+	HMODULE mod = nullptr;
+	if (fn && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                             reinterpret_cast<LPCSTR>(fn), &mod) && mod) {
+		char path[MAX_PATH]{};
+		if (GetModuleFileNameA(mod, path, MAX_PATH)) {
+			const char *base = strrchr(path, '\\');
+			_snprintf_s(out, cap, _TRUNCATE, "%s+0x%X", base ? base + 1 : path,
+			            static_cast<unsigned>(reinterpret_cast<uintptr_t>(fn) - reinterpret_cast<uintptr_t>(mod)));
+			return;
+		}
+	}
+	_snprintf_s(out, cap, _TRUNCATE, "%p", const_cast<void *>(fn));
+}
 int             g_inHookedIdle = 0, g_inGpEventGuard = 0, g_bypassedIdleFrames = 0;
 
 volatile LONG g_subtickActive = 0, g_subtickExiting = 0, g_subtickDownsample = 0, g_subtickClampDuck = 0, g_inSimOnlyTick = 0;
@@ -999,6 +1022,18 @@ void __cdecl HookedIdle(void *param)
 	}
 
 	const uintptr_t curSiteTarget = ReadRel32Target(kIdleCallSite, 0xE8u);
+	if (curSiteTarget != 0 && curSiteTarget != reinterpret_cast<uintptr_t>(&HookedIdle) && g_idleRechainCount >= 8) {
+		// A plugin hooked 0x53ECBD after us and this bridge has no rechain budget left: either it
+		// now owns the call site (our guards are gone) or we do (its hook never runs). Say so.
+		static bool s_rechainExhausted = false;
+		if (!s_rechainExhausted) {
+			s_rechainExhausted = true;
+			char target[160]{};
+			DescribeChainTarget(reinterpret_cast<const void *>(curSiteTarget), target, sizeof(target));
+			LogWarn("SubtickEngine: idle call site 0x%X re-hooked by '%s' after %d rechains -> subtick bridge bypassed",
+			        static_cast<unsigned>(kIdleCallSite), target, g_idleRechainCount);
+		}
+	}
 	if (curSiteTarget != 0 && curSiteTarget != reinterpret_cast<uintptr_t>(&HookedIdle) && g_idleRechainCount < 8) {
 		IdleFn inner = (g_idleChainLen > 0) ? g_idleChain[0] : nullptr;
 		InterlockedExchange(&g_subtickActive, 0); InterlockedExchange(&g_subtickDownsample, 0); InterlockedExchange(&g_subtickClampDuck, 0);
@@ -1066,9 +1101,21 @@ void __cdecl HookedIdle(void *param)
 	InterlockedExchange(&g_subtickActive, 1);
 	InterlockedExchange(&g_subtickDownsample, modeDown ? 1 : 0);
 	InterlockedExchange(&g_subtickClampDuck, (modeDown || (modePedTick && targetSimHz > 100u)) ? 1 : 0);
-	if (g_gpEventRechainCount < 8) {
+	{
 		const uintptr_t curGp = ReadRel32Target(kCallGameProcessEvent, 0xE8u);
-		if (curGp != 0 && curGp != reinterpret_cast<uintptr_t>(&GuardGameProcessEvent)) { ++g_gpEventRechainCount; InstallGpEventGuard(); }
+		if (curGp != 0 && curGp != reinterpret_cast<uintptr_t>(&GuardGameProcessEvent)) {
+			if (g_gpEventRechainCount < 8) { ++g_gpEventRechainCount; InstallGpEventGuard(); }
+			else {
+				static bool s_gpRechainExhausted = false;
+				if (!s_gpRechainExhausted) {
+					s_gpRechainExhausted = true;
+					char target[160]{};
+					DescribeChainTarget(reinterpret_cast<const void *>(curGp), target, sizeof(target));
+					LogWarn("SubtickEngine: gameProcessEvent site 0x%X re-hooked by '%s' after %d rechains -> subtick bridge bypassed",
+					        static_cast<unsigned>(kCallGameProcessEvent), target, g_gpEventRechainCount);
+				}
+			}
+		}
 	}
 	const int64_t renderInterval = g_qpcFreq / static_cast<int64_t>(renderSubmitHz);
 	const int64_t minSafeTicks = (g_qpcFreq * kMinSafeSimUs) / 1000000LL, renderHeadroom = (g_qpcFreq * kRenderHeadroomUs) / 1000000LL;
@@ -1149,19 +1196,31 @@ bool InstallIdleHook()
 		int existing = -1;
 		for (int i = 0; i < g_idleChainLen; ++i)
 			if (reinterpret_cast<uintptr_t>(g_idleChain[i]) == cur) { existing = i; break; }
-		if (existing < 0 && g_idleChainLen >= kMaxChain) return false;
+		const ChainPlan plan = PlanChainNote(g_idleChainLen, kMaxChain, existing);
+		if (plan.action == ChainAction::Full) {
+			static bool s_fullLogged = false;
+			if (!s_fullLogged) {
+				s_fullLogged = true;
+				char target[160]{};
+				DescribeChainTarget(reinterpret_cast<const void *>(cur), target, sizeof(target));
+				LogWarn("SubtickEngine: idle chain full (%d hooks) -> '%s' at 0x%X is loaded but never ticked",
+				        kMaxChain, target, static_cast<unsigned>(kIdleCallSite));
+			}
+			return false;
+		}
 		DWORD oldProt = 0;
 		if (!VirtualProtect(reinterpret_cast<void *>(kIdleCallSite), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
-		if (existing >= 0) {
-			if (existing > 0) {
-				memmove(&g_idleChain[0], &g_idleChain[existing], static_cast<size_t>(g_idleChainLen - existing) * sizeof(IdleFn));
-				g_idleChainLen -= existing;
-			}
-		} else {
+		if (plan.action == ChainAction::Promoted) {
+			memmove(&g_idleChain[0], &g_idleChain[plan.existing], static_cast<size_t>(plan.keep) * sizeof(IdleFn));
+		} else if (plan.action == ChainAction::Added) {
 			if (g_idleChainLen > 0) memmove(&g_idleChain[1], &g_idleChain[0], static_cast<size_t>(g_idleChainLen) * sizeof(IdleFn));
 			g_idleChain[0] = reinterpret_cast<IdleFn>(cur);
-			++g_idleChainLen;
+			char target[160]{};
+			DescribeChainTarget(reinterpret_cast<const void *>(cur), target, sizeof(target));
+			LogInfo("SubtickEngine: idle chain[0] = %s (call site 0x%X, %d hooks)", target,
+			        static_cast<unsigned>(kIdleCallSite), plan.newLen);
 		}
+		g_idleChainLen = plan.newLen;
 		MemoryBarrier();
 		const int32_t newRel = static_cast<int32_t>(reinterpret_cast<intptr_t>(&HookedIdle) - static_cast<intptr_t>(kIdleCallSite + 5u));
 		memcpy(reinterpret_cast<void *>(kIdleCallSite + 1u), &newRel, 4);
@@ -1180,16 +1239,31 @@ bool InstallGpEventGuard()
 		int existing = -1;
 		for (int i = 0; i < g_gpEventChainLen; ++i)
 			if (reinterpret_cast<uintptr_t>(g_gpEventChain[i]) == cur) { existing = i; break; }
-		DWORD oldProt = 0;
-		if ((existing < 0 && g_gpEventChainLen >= kMaxChain) ||
-		    !VirtualProtect(reinterpret_cast<void *>(kCallGameProcessEvent), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
-		if (existing > 0) {
-			memmove(&g_gpEventChain[0], &g_gpEventChain[existing], static_cast<size_t>(g_gpEventChainLen - existing) * sizeof(VoidFn));
-			g_gpEventChainLen -= existing;
-		} else if (existing < 0) {
-			if (g_gpEventChainLen > 0) memmove(&g_gpEventChain[1], &g_gpEventChain[0], static_cast<size_t>(g_gpEventChainLen) * sizeof(VoidFn));
-			g_gpEventChain[0] = reinterpret_cast<VoidFn>(cur); ++g_gpEventChainLen;
+		const ChainPlan plan = PlanChainNote(g_gpEventChainLen, kMaxChain, existing);
+		if (plan.action == ChainAction::Full) {
+			static bool s_fullLogged = false;
+			if (!s_fullLogged) {
+				s_fullLogged = true;
+				char target[160]{};
+				DescribeChainTarget(reinterpret_cast<const void *>(cur), target, sizeof(target));
+				LogWarn("SubtickEngine: gameProcessEvent chain full (%d hooks) -> '%s' at 0x%X is loaded but never ticked",
+				        kMaxChain, target, static_cast<unsigned>(kCallGameProcessEvent));
+			}
+			return false;
 		}
+		DWORD oldProt = 0;
+		if (!VirtualProtect(reinterpret_cast<void *>(kCallGameProcessEvent), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+		if (plan.action == ChainAction::Promoted) {
+			memmove(&g_gpEventChain[0], &g_gpEventChain[plan.existing], static_cast<size_t>(plan.keep) * sizeof(VoidFn));
+		} else if (plan.action == ChainAction::Added) {
+			if (g_gpEventChainLen > 0) memmove(&g_gpEventChain[1], &g_gpEventChain[0], static_cast<size_t>(g_gpEventChainLen) * sizeof(VoidFn));
+			g_gpEventChain[0] = reinterpret_cast<VoidFn>(cur);
+			char target[160]{};
+			DescribeChainTarget(reinterpret_cast<const void *>(cur), target, sizeof(target));
+			LogInfo("SubtickEngine: gameProcessEvent chain[0] = %s (call site 0x%X, %d hooks)", target,
+			        static_cast<unsigned>(kCallGameProcessEvent), plan.newLen);
+		}
+		g_gpEventChainLen = plan.newLen;
 		MemoryBarrier();
 		const int32_t newRel = static_cast<int32_t>(reinterpret_cast<intptr_t>(&GuardGameProcessEvent) - static_cast<intptr_t>(kCallGameProcessEvent + 5u));
 		memcpy(reinterpret_cast<void *>(kCallGameProcessEvent + 1u), &newRel, 4);
