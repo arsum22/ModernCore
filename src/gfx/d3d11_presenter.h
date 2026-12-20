@@ -69,6 +69,7 @@ public:
 	                           bool isMinimized, DeferredReleaseQueue *releaseQueue, uint64_t frameId,
 	                           bool allowReplay = true, bool preserveReplay = false);
 	void            RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay = false);
+	bool            CanSubmitSync() const { return m_thread && !m_inSyncWait; }
 	void            BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *mainRtv,
 	                                        DeferredReleaseQueue *releaseQueue, uint64_t frameId,
 	                                        bool preserveReplay, SyncTaskFn fn, void *user);

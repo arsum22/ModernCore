@@ -961,6 +961,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 	c.linearFilter = (filter >= D3DTEXF_LINEAR) ? 1u : 0u;
 	cmd.Emit(CmdOp::StretchRect, c);
 	if (!cmd.CanReplay()) return D3DERR_OUTOFVIDEOMEMORY;
+	if (d->HasReadShadow() && !srcR && !dstR && !needBlit && s != m_mainColor &&
+	    sDesc.SampleDesc.Count == 1 && dDesc.SampleDesc.Count == 1 && (sDesc.BindFlags & D3D11_BIND_RENDER_TARGET))
+		cmd.MarkShadowCopy();
 	if (d->Subresource() == 0 && d->OwnerTex() && d->OwnerTex()->HasAutoGenMips() && d->OwnerTex()->FullSrv()) { RecordGenerateMips(d->OwnerTex(), d->OwnerTex()->FullSrv()); d->OwnerTex()->MarkAllMipsUploaded(); }
 	return D3D_OK;
 }

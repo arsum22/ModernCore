@@ -247,6 +247,8 @@ public:
 	D11Texture9 *OwnerTex() const { return m_ownerTex; }
 	void MarkGpuWritten();
 	void ClearGpuWritten() { m_gpuWritten = false; }
+	bool HasReadShadow() const { return m_pooledShadow && !m_rtv && !m_dsv && m_desc.Pool == D3DPOOL_SYSTEMMEM; }
+	void RetireReadShadow();
 	void MarkNeedsFullInit() { m_needsFullInit = true; }
 	void AttachGpuShadowTex(ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
 	                        bool pooled = false, DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN);

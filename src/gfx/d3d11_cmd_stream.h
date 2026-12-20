@@ -140,6 +140,8 @@ public:
 	uint32_t AllocArena(const void *src, uint32_t bytes);
 
 	bool CanReplay() const { return !m_storageFailure; }
+	void MarkShadowCopy() { m_shadowCopyEnd = m_cmdBytes; }
+	ID3D11Texture2D *TakeShadowSource(ID3D11Texture2D *dst, UINT &subresource);
 
 	template <typename T>
 		requires (sizeof(T) <= UINT16_MAX - sizeof(CmdHeader))
@@ -208,6 +210,7 @@ private:
 
 	uint8_t                 *m_cmdData  = nullptr;
 	size_t                   m_cmdBytes = 0;
+	size_t                   m_shadowCopyEnd = 0; // [SimThread] Only the last command can be folded into a CPU read.
 	size_t                   m_cmdCap   = 0;
 	uint8_t                 *m_arena      = nullptr;
 	size_t                   m_arenaBytes = 0;

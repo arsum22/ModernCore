@@ -171,9 +171,26 @@ FrameCmdBuffer::~FrameCmdBuffer()
 	free(m_arena);
 }
 
+ID3D11Texture2D *FrameCmdBuffer::TakeShadowSource(ID3D11Texture2D *dst, UINT &subresource)
+{
+	constexpr size_t bytes = sizeof(CmdHeader) + sizeof(CmdStretchRect);
+	if (!CanReplay() || m_cmdBytes != m_shadowCopyEnd || m_cmdBytes < bytes) return nullptr;
+	const auto *hdr = reinterpret_cast<const CmdHeader *>(m_cmdData + m_cmdBytes - bytes);
+	if (hdr->op != CmdOp::StretchRect || hdr->size != bytes) return nullptr;
+	const auto &copy = *reinterpret_cast<const CmdStretchRect *>(hdr + 1);
+	if (copy.dstTex != dst || !copy.srcTex || copy.srcTex == dst) return nullptr;
+	// The submitted slot releases its references before the synchronous callback runs.
+	copy.srcTex->AddRef();
+	subresource = copy.srcSubres;
+	m_cmdBytes -= bytes;
+	m_shadowCopyEnd = 0;
+	return copy.srcTex;
+}
+
 void FrameCmdBuffer::Reset(uint32_t newSeq)
 {
 	ReleaseRetained();
+	m_shadowCopyEnd = 0;
 	m_storageFailure = false;
 	const size_t prevArena = m_arenaBytes;
 	moon = {};

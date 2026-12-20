@@ -388,7 +388,7 @@ void D3D11Presenter::BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *m
                                              DeferredReleaseQueue *releaseQueue, uint64_t frameId,
                                              bool preserveReplay, SyncTaskFn fn, void *user)
 {
-	if (!fn || !m_thread || m_inSyncWait)
+	if (!fn || !CanSubmitSync())
 		return;
 	if (slot >= 0 && slot < kNumSlots) {
 		if (mainRtv) mainRtv->AddRef();

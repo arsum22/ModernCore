@@ -320,6 +320,15 @@ void D11Surface9::MarkGpuWritten()
 		m_ownerTex->MarkMipUploaded(m_subresource);
 }
 
+void D11Surface9::RetireReadShadow()
+{
+	m_dev->RecycleShadowTex(m_tex, m_srv, m_desc.Width, m_desc.Height, m_shadowFmt);
+	m_tex = nullptr;
+	m_srv = nullptr;
+	m_pooledShadow = false;
+	m_keepCpuBuf = true;
+}
+
 void D11Surface9::AttachGpuShadowTex(ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
                                      bool pooled, DXGI_FORMAT fmt)
 {
@@ -615,7 +624,9 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 
 	if (willReadback) {
 		const char *rbTag = isReadOnly ? "LockRect(RO)" : ((m_gpuWritten || m_isMainBB) ? "LockRect(RW)" : "LockRect(Restore)");
-		if (!m_dev->ReadbackSurfaceToCpu(this, rbTag)) {
+		// Only fold copies whose CPU snapshot would already be kept after unlocking.
+		const bool readShadow = isReadOnly && HasReadShadow() && m_cpuBuf.size() <= 4u * 1024u * 1024u;
+		if (!m_dev->ReadbackSurfaceToCpu(this, rbTag, false, nullptr, readShadow)) {
 			// A failed restore must still look evicted so the next lock retries the GPU copy.
 			if (wasEmpty) m_cpuBuf.clear();
 			*pLockedRect = {};
