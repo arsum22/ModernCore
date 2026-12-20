@@ -1025,12 +1025,17 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	RecordLifecycle(LifecycleEvent::F8Readback, surf->Desc().Width, surf->Desc().Height);
 
 	auto &out = cpuDestination ? *cpuDestination : *surf;
-	if (!out.EnsureCpuBuf() || !out.CpuBuf().ensureWritable()) return false;
+	if (!out.EnsureCpuBuf()) return false;
+	// The GPU supplies the full image. Keep any queued CPU snapshot untouched, also on failure.
+	RawByteBuf replacement;
+	const bool detach = out.CpuBuf().isShared();
+	if (detach && !replacement.allocate(out.CpuBuf().size(), false)) return false;
+	auto *pixels = detach ? replacement.data() : out.CpuBuf().data();
 	const uint32_t w = surf->Desc().Width;
 	const uint32_t h = surf->Desc().Height;
 	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());
 	std::vector<uint8_t> convTmp;
-	uint8_t *rbDst = out.CpuBuf().data();
+	uint8_t *rbDst = pixels;
 	uint32_t rbPitch = static_cast<uint32_t>(out.CpuPitch());
 	if (convertReadback) {
 		convTmp.resize(static_cast<size_t>(w) * h * 4u);
@@ -1090,8 +1095,9 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		m_dbgReads.Record(CurrentFrameId(), start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h);
 	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
-		                 out.CpuBuf().data(), out.CpuPitch(), w, h);
+		                 pixels, out.CpuPitch(), w, h);
 	}
+	if (ok && detach) out.CpuBuf().swap(replacement);
 	return ok;
 }
 

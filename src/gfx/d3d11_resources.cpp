@@ -536,18 +536,20 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 	                                m_desc.Format == D3DFMT_A8R8G8B8 && (!m_ownerTex || m_ownerTex->Levels() <= 1u);
 	const bool needEvictedRestore = wasEmpty && m_uploadedOnce && !isDiscard &&
 	                                (!isFullRect || isReadOnly || singleLvlRgba);
-	const bool willReadback       = (m_isMainBB || m_gpuWritten || needEvictedRestore) && m_dev && m_tex;
+	const bool replace = isDiscard && !isReadOnly && !m_isMainBB && (m_desc.Usage & D3DUSAGE_DYNAMIC);
+	const bool willReadback = !replace && (m_isMainBB || m_gpuWritten || needEvictedRestore) && m_dev && m_tex;
 	if (willReadback && HasInflightUploads())
 		m_dev->DrainStaticTexUploads();
 	// Skip pointless 1-8 MB memset(0) when ReadbackSurfaceToCpu or a full-rect write is about to overwrite the entire CPU buffer.
 	const bool wantZero = !willReadback && (!isFullRect || isReadOnly);
 	bool ready = EnsureCpuBuf(wantZero);
-	if (ready && (!isReadOnly || willReadback) && !m_cpuBuf.ensureWritable()) {
+	// Read-only GPU copies detach at successful completion. Full dynamic discards need no old pixels.
+	if (ready && !isReadOnly && !m_cpuBuf.ensureWritable(!replace)) {
 		// The upload owns its snapshot. Only wait on a CPU write when detaching it failed.
 		ready = false;
 		if (!willReadback && m_dev && HasInflightUploads()) {
 			m_dev->DrainStaticTexUploads();
-			ready = m_cpuBuf.ensureWritable();
+			ready = m_cpuBuf.ensureWritable(!replace);
 		}
 	}
 	if (!ready) {

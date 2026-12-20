@@ -58,7 +58,9 @@ public:
 		return m_blk;
 	}
 
-	[[nodiscard]] bool ensureWritable()
+	void swap(RawByteBuf &other) noexcept { std::swap(m_blk, other.m_blk); }
+
+	[[nodiscard]] bool ensureWritable(bool preserve = true)
 	{
 		if (empty()) return false;
 		if (!isShared()) return true;
@@ -67,7 +69,7 @@ public:
 		auto *nb = p ? new (std::nothrow) SharedBlock{ p, n, { 1u } } : nullptr;
 		if (!nb) { if (p) RawByteBufRecycle(p, n); return false; }
 		// Full-surface locks can still update only RGB. The queued upload owns the previous alpha.
-		memcpy(p, m_blk->ptr, n);
+		if (preserve) memcpy(p, m_blk->ptr, n);
 		m_blk->Release();
 		m_blk = nb;
 		return true;
@@ -83,7 +85,7 @@ public:
 			if (!m_blk && p) RawByteBufRecycle(p, n);
 		}
 		if (zeroInit) {
-			if (!ensureWritable()) return false;
+			if (!ensureWritable(false)) return false;
 			memset(m_blk->ptr, 0, m_blk->sz);
 		}
 		return !empty();
