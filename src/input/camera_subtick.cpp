@@ -397,7 +397,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	}
 	const int64_t prevSpan = (m_subPrevSpanQpc > 0) ? m_subPrevSpanQpc : ((prev.valid && prev.periodQpc > 0) ? prev.periodQpc : nomPer);
 	const int64_t maxSpan  = (std::min)(maxValidDt, (std::max)(usePer * 2LL, realDt * 2LL));
-	const int64_t spanQpc  = (std::clamp)(stepQpc + static_cast<int64_t>(static_cast<double>(uPrev) * static_cast<double>(prevSpan)), nomPer / 2, maxSpan);
+	const int64_t spanQpc  = (std::clamp)(TargetTravelSpanQpc(prev.mode, stepQpc, uPrev, prevSpan), nomPer / 2, maxSpan);
 	if (usePer != nomPer || spanQpc > onTargetHi) {
 		const int64_t minP = static_cast<int64_t>(static_cast<double>(spanQpc) / 1.15);
 		if (minP > usePer) usePer = minP;
@@ -751,7 +751,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 			next.localOffPrev[2] = nz;
 		}
 		const int64_t prevSp = (m_subPrevSpanQpc > 0) ? m_subPrevSpanQpc : m_subLast.periodQpc;
-		const int64_t hSpan  = (std::clamp)(subDt + static_cast<int64_t>(static_cast<double>(uSub) * static_cast<double>(prevSp)), m_subLast.periodQpc / 2, usePeriod);
+		const int64_t hSpan  = (std::clamp)(TargetTravelSpanQpc(m_subLast.mode, subDt, uSub, prevSp), m_subLast.periodQpc / 2, usePeriod);
 		m_subPrevSpanQpc     = hSpan;
 		handoffSubPeriod     = (std::max)(m_subLast.periodQpc, static_cast<int64_t>(static_cast<double>(hSpan) / 1.25));
 	} else {

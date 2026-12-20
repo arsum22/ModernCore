@@ -47,11 +47,22 @@ struct WorldHandoff {
 	float TargetU(int16_t mode, float raw) const { return IsVehicleTarget(mode) ? u : raw; }
 };
 
+inline float CameraTargetCarry(int16_t mode, float u)
+{
+	return u < 0.0f && IsVehicleTarget(mode) ? 0.0f : u;
+}
+
+inline int64_t TargetTravelSpanQpc(int16_t mode, int64_t step, float u, int64_t previousSpan)
+{
+	// Only subtract travel the target actually extrapolated. Vehicle poses stop at alpha 1.
+	return step + static_cast<int64_t>(static_cast<double>(CameraTargetCarry(mode, u)) * static_cast<double>(previousSpan));
+}
+
 // Vehicle motion stops at the current pose on late frames. Use the same limit for
 // the camera target and its next handoff, independently of aim and orbit smoothing.
 inline void InterpolateCameraTarget(int16_t mode, const float prev[3], const float curr[3], float u, float out[3])
 {
-	if (u < 0.0f && IsVehicleTarget(mode)) u = 0.0f;
+	u = CameraTargetCarry(mode, u);
 	for (int i = 0; i < 3; ++i)
 		out[i] = curr[i] + (prev[i] - curr[i]) * u;
 }

@@ -15,12 +15,23 @@ static int CheckHandoff()
 	auto check = [&](bool ok, const char *name) {
 		if (!ok) { ++failures; std::printf("FAIL %s\n", name); }
 	};
+	// After a late vehicle update, position already stopped at the last published
+	// target. The next segment must start with its full travel time.
+	constexpr int16_t modes[] = {3, 18, 22};
+	for (int16_t mode : modes) {
+		const float late = 1.0f - MapSmoothAlpha(135.59f / 15.36f);
+		check(TargetTravelSpanQpc(mode, 50000, late, 15360) == 50000, "long stall compressed vehicle travel");
+		check(TargetTravelSpanQpc(mode, 14000, 1.0f - MapSmoothAlpha(14.1f / 13.9f), 13900) == 14000,
+		      "slightly late update shortened the next vehicle step");
+		check(TargetTravelSpanQpc(mode, 10000, 0.25f, 12000) == 13000, "early sample lost pending motion");
+	}
+	check(TargetTravelSpanQpc(4, 14000, -0.25f, 12000) == 11000, "pedestrian extrapolation changed");
+	check(TargetTravelSpanQpc(53, 14000, -0.25f, 12000) == 11000, "aim extrapolation changed");
 	WorldHandoff h{};
 	h.Update(0.35f, 69300, 5400, 1000000);
 	check(h.u == 0.0f && h.TargetU(18, 0.35f) == 0.0f, "stall discards incoming carry");
 	h.Update(0.14f, 25200, 5400, 1000000);
 	check(h.u == 0.14f, "recovery accepts fresh carry for labels");
-	constexpr int16_t modes[] = {3, 18, 22};
 	for (auto mode : modes) {
 		const float start[] = {10.0f, 5.0f, 0.0f}, end[] = {14.0f, 5.0f, 0.0f};
 		float target[3]{};
