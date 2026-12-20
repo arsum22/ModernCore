@@ -13,7 +13,7 @@ enum class CreateDevicePassthrough : uint8_t {
 	kNone           = 0u,
 	kNotGameWindow  = 1u, // SAMPFUNCS/MoonLoader/ModernFpsBoost/kiero probing with a hidden/tiny window
 	kPassiveSafe    = 2u, // L1 passive-safe degrade level: we stay out of the way on purpose
-	kSlotBusy       = 3u, // another CreateDevice is in flight: a second device, both would fight over Present
+	kSlotBusy       = 3u, // The primary proxy is starting, active or being destroyed.
 };
 
 // Evaluated in this order, and `slotBusyTaken` is the result of the atomic exchange the caller already
@@ -31,7 +31,7 @@ inline const char *CreateDevicePassthroughReason(CreateDevicePassthrough why)
 	switch (why) {
 	case CreateDevicePassthrough::kNotGameWindow: return "not the game window";
 	case CreateDevicePassthrough::kPassiveSafe:   return "passive-safe degrade level";
-	case CreateDevicePassthrough::kSlotBusy:      return "another CreateDevice is in flight";
+	case CreateDevicePassthrough::kSlotBusy:      return "primary device slot is occupied";
 	case CreateDevicePassthrough::kNone:          break;
 	}
 	return "no passthrough";
