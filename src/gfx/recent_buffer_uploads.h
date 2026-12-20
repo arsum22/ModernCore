@@ -24,9 +24,14 @@ public:
 		const size_t bytes = data.capacity();
 		if (data.empty() || bytes > kBudget) return 0;
 		AcquireSRWLockExclusive(&m_lock);
-		while (m_free == kSlots || m_bytes + bytes > kBudget)
-			Remove(m_slots[m_oldest].ticket, nullptr);
+		while (m_oldest < kSlots && (m_free >= kSlots || m_bytes + bytes > kBudget)) {
+			if (!Remove(m_slots[m_oldest].ticket, nullptr)) break;
+		}
 		const unsigned id = m_free;
+		if (id >= kSlots || m_bytes + bytes > kBudget) {
+			ReleaseSRWLockExclusive(&m_lock);
+			return 0;
+		}
 		auto &slot = m_slots[id];
 		m_free = slot.next;
 		slot.prev = m_newest;
