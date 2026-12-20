@@ -16,6 +16,11 @@ on:
         required: false
         default: true
         type: boolean
+      publish:
+        description: 'Publish immediately (false leaves an editable draft)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -28,66 +33,166 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          # Full history and tags: `git describe` stamps MC_BUILD_VERSION and the previous tag
+          # feeds the generated changelog.
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Determine release metadata
         id: meta
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $tag = "${{ inputs.tag }}".Trim()
-            $pre = if ("${{ inputs.prerelease }}" -eq "true") { "true" } else { "false" }
-          } else {
-            $tag = "${{ github.ref_name }}"
-            $pre = if ($tag -match "(alpha|beta|rc)") { "true" } else { "false" }
+          $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+          $tag = if ($manual) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          if ($tag -cnotmatch '\Av[0-9][A-Za-z0-9._+-]{0,78}\z') { throw 'Invalid release tag' }
+          git check-ref-format "refs/tags/$tag"
+          if ($LASTEXITCODE) { throw 'Invalid tag reference' }
+          $pre = if ($manual) { $env:INPUT_PRERELEASE -eq 'true' } else { $tag -match '(alpha|beta|rc)' }
+          $publish = !$manual -or $env:INPUT_PUBLISH -eq 'true'
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "prerelease=$pre" >> $env:GITHUB_OUTPUT
+          "publish=$publish" >> $env:GITHUB_OUTPUT
+          "MC_RELEASE_VERSION=$tag" >> $env:GITHUB_ENV
+
+      - name: Verify release commit and tag
+        shell: pwsh
+        run: |
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -or $head -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          git fetch --no-tags origin refs/heads/main
+          if ($LASTEXITCODE) { throw 'Cannot fetch main' }
+          git merge-base --is-ancestor $head FETCH_HEAD
+          if ($LASTEXITCODE) { throw 'Release commit must be reachable from main' }
+          $ref = "refs/tags/$env:MC_RELEASE_VERSION"
+          $remote = @(git ls-remote --tags origin $ref "$ref^{}")
+          if ($LASTEXITCODE) { throw 'Cannot check release tag' }
+          if ($remote.Count) {
+            $peeled = @($remote | Where-Object { $_.EndsWith("$ref^{}") })
+            $line = if ($peeled.Count) { $peeled[0] } else { $remote[0] }
+            if (($line -split '\s+')[0] -cne $head) { throw 'Release tag points to another commit' }
+            'MC_VERIFY_TAG=true' >> $env:GITHUB_ENV
+          } elseif ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            throw 'Pushed tag no longer exists'
           }
-          if (-not $tag.StartsWith("v")) {
-            Write-Error "Release tag must start with 'v' (got '$tag')."
-            exit 1
-          }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "prerelease=$pre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build ASI (MSVC x86 /W4 /WX)
         shell: cmd
         run: |
           call build.bat || exit /b 1
 
+      - name: Build & run unit tests
+        shell: cmd
+        run: |
+          setlocal enabledelayedexpansion
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
+          if not exist build\tests mkdir build\tests
+          set "RAN=0"
+          for %%f in (tests\*.cpp) do (
+            echo [TEST] Building %%f ...
+            cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /DNOMINMAX /Isrc "%%f" /Fo:build\tests\ /Fe:"build\tests\%%~nf.exe" || exit /b 1
+            echo [TEST] Running %%~nf.exe ...
+            "build\tests\%%~nf.exe" || exit /b 1
+            echo [TEST] PASS: %%~nf
+            set /a RAN+=1
+          )
+          if !RAN! EQU 0 exit /b 1
+          echo OK: ran !RAN! unit test suite(s).
+
       - name: Stage release artifacts & SHA-256 checksums
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $dir = "dist"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
+          $tag = $env:MC_RELEASE_VERSION
           $asiName = "ModernCore(tg @softik_inquisitor).asi"
           Copy-Item -Force "build\ModernCore.asi" "$dir\$asiName"
+          # Stable alias: GitHub rewrites spaces/brackets/'@' in asset names, which breaks
+          # direct links and copy-pasted `gh attestation verify` commands.
+          Copy-Item -Force "build\ModernCore.asi" "$dir\ModernCore.asi"
 
           $h1 = (Get-FileHash "$dir\$asiName" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$h1  $asiName" | Set-Content -Path "$dir\SHA256SUMS.txt" -Encoding ASCII
+          $h2 = (Get-FileHash "$dir\ModernCore.asi" -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$h1  $asiName"
+            "$h2  ModernCore.asi"
+          ) | Set-Content -Path "$dir\SHA256SUMS.txt" -Encoding ASCII
+
+          $version = "unknown"
+          if (Test-Path "build\build_identity.h") {
+            $vLine = Select-String -Path "build\build_identity.h" -Pattern '#define MC_BUILD_VERSION "([^"]*)"' | Select-Object -First 1
+            if ($vLine) { $version = $vLine.Matches[0].Groups[1].Value }
+          }
+
+          if ($version -cne $tag) { throw 'Build does not identify the requested release' }
+
+          # Changelog: pull request titles merged since the previous tag, generated by GitHub.
+          $prevTag = $null
+          $prev = (git describe --tags --match 'v[0-9]*' --abbrev=0 "HEAD^" 2>$null)
+          if ($LASTEXITCODE -eq 0 -and $prev -cmatch '\Av[0-9][A-Za-z0-9._+-]{0,78}\z') { $prevTag = "$prev".Trim() }
+          $generated = $null
+          try {
+            $genArgs = @("api", "--method", "POST", "repos/${{ github.repository }}/releases/generate-notes", "-f", "tag_name=$tag", "-f", "target_commitish=${{ github.sha }}")
+            if ($prevTag) { $genArgs += @("-f", "previous_tag_name=$prevTag") }
+            $raw = gh @genArgs 2>$null
+            if ($LASTEXITCODE -eq 0 -and $raw) {
+              $generated = ($raw | ConvertFrom-Json).body
+            }
+          } catch {
+            $generated = $null
+          }
 
           $notes = @(
-            "## ModernCore ${{ steps.meta.outputs.tag }}"
+            "## ModernCore $tag"
             ""
             "Built automatically on GitHub Actions from commit ``${{ github.sha }}`` using MSVC x86 (``/W4 /WX /GR- /EHs-c-``)."
+            "Reported by the plugin as ``version=$version``."
             "This is an **Immutable Release**: binary and tag cannot be modified or swapped after publishing."
             ""
           )
+          if ($generated) {
+            $notes += @(
+              "### Changes"
+              ""
+              $generated.Trim()
+              ""
+            )
+          } elseif ($prevTag) {
+            $notes += @(
+              "### Changes"
+              ""
+              "Compare: https://github.com/${{ github.repository }}/compare/$prevTag...$tag"
+              ""
+            )
+          }
           $notes += @(
             "### Download"
-            "- **``$asiName``**"
+            "- **``$asiName``** (same bytes as ``ModernCore.asi``)"
             ""
             "### SHA-256"
             '```text'
             "$h1  $asiName"
+            "$h2  ModernCore.asi"
             '```'
             ""
             "### Verify Build Provenance"
             '```bash'
-            "gh attestation verify `"$asiName`" --owner ${{ github.repository_owner }}"
+            "gh attestation verify ModernCore.asi --owner ${{ github.repository_owner }}"
             '```'
             ""
             "Telegram: https://t.me/softik_inquisitor | YouTube: https://www.youtube.com/@softikq | Discord: https://discord.gg/a9tQ66UfpX"
           )
           $notes | Set-Content -Path "$dir\RELEASE_NOTES.md" -Encoding UTF8
+          exit 0
 
       - name: Attest Build Provenance (SLSA)
         if: github.event.repository.private == false
@@ -102,14 +207,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
+          $tag = $env:MC_RELEASE_VERSION
           $preArgs = @()
+          if ($env:MC_VERIFY_TAG -eq 'true') { $preArgs += '--verify-tag' }
           if ("${{ steps.meta.outputs.prerelease }}" -eq "true") {
             $preArgs += "--prerelease"
           }
 
           gh release create $tag `
             "dist/ModernCore(tg @softik_inquisitor).asi" `
+            "dist/ModernCore.asi" `
             "dist/SHA256SUMS.txt" `
             --target "${{ github.sha }}" `
             --title "ModernCore $tag" `
@@ -118,6 +225,13 @@ jobs:
             @preArgs
 
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if ("${{ steps.meta.outputs.publish }}" -ne "true") {
+            $draftUrl = gh api "repos/${{ github.repository }}/releases" --jq "[.[] | select(.draft == true and .tag_name == `"$tag`")][0].html_url"
+            Write-Host "Draft release left unpublished (publish=false): $draftUrl"
+            Write-Host "Review the notes, then publish it manually - that step locks the tag and assets (Immutable Release)."
+            exit 0
+          }
 
           # Publish the draft by release ID so GitHub locks the tag and all assets permanently (Immutable Release).
           $relId = gh api "repos/${{ github.repository }}/releases" --jq "[.[] | select(.draft == true and .tag_name == `"$tag`")][0].id"

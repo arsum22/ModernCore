@@ -24,6 +24,7 @@ if ($BuildInfoPath) {
     $commit = "unknown"
     $state = "unknown"
     $channel = "local"
+    $version = "unknown"
     # Archives must never inherit an unrelated parent repository's identity.
     if ((Test-Path -LiteralPath (Join-Path $RepoRoot ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
         $head = git -C $RepoRoot rev-parse --verify HEAD
@@ -33,12 +34,23 @@ if ($BuildInfoPath) {
             if ($LASTEXITCODE -eq 0) {
                 $state = if ($changes) { "modified" } else { "clean" }
             }
+            # Release identity: an exact tag on HEAD yields "v1.2", a tagged ancestor yields
+            # "v1.2-4-gabc1234", and a repo without reachable tags falls back to the short hash.
+            $describe = git -C $RepoRoot describe --tags --always --dirty 2>$null
+            if ($LASTEXITCODE -eq 0 -and $describe -cmatch '\A[A-Za-z0-9][A-Za-z0-9._+-]{0,95}\z') {
+                $version = ("$describe").Trim()
+            }
         }
     }
     if ($env:GITHUB_ACTIONS -eq "true" -and $env:GITHUB_SHA -eq $commit -and $state -eq "clean") {
         $channel = "ci"
+        if ($env:MC_RELEASE_VERSION) {
+            if ($env:MC_RELEASE_VERSION -cnotmatch '\Av[0-9][A-Za-z0-9._+-]{0,78}\z') { throw "Invalid release version" }
+            $version = $env:MC_RELEASE_VERSION
+        }
     }
     Set-Content -LiteralPath $BuildInfoPath -Encoding Ascii -Value @(
+        "#define MC_BUILD_VERSION ""$version"""
         "#define MC_BUILD_COMMIT ""$commit"""
         "#define MC_BUILD_STATE ""$state"""
         "#define MC_BUILD_CHANNEL ""$channel"""
