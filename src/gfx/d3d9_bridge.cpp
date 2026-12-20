@@ -331,6 +331,38 @@ bool HookBottomAfterE9Seh(void *fnEntry, void *nakedStub, void **origOut)
 	return true;
 }
 
+// Module-relative locations remain comparable across runs with ASLR.
+void DescribeModuleAt(uintptr_t addr, char *out, size_t cap)
+{
+	if (!out || !cap) return;
+	out[0] = '\0';
+	HMODULE hm = nullptr;
+	if (addr && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                               reinterpret_cast<LPCSTR>(addr), &hm) && hm) {
+		char path[MAX_PATH]{};
+		const DWORD len = GetModuleFileNameA(hm, path, MAX_PATH);
+		if (len && len < MAX_PATH) {
+			const char *base = path;
+			for (const char *p = path; *p; ++p)
+				if (*p == '\\' || *p == '/') base = p + 1;
+			_snprintf_s(out, cap, _TRUNCATE, "%s+0x%X", base, static_cast<unsigned>(addr - reinterpret_cast<uintptr_t>(hm)));
+			return;
+		}
+	}
+	_snprintf_s(out, cap, _TRUNCATE, "unknown module");
+}
+
+// Target of an E9 jmp at `at`, or 0 when the bytes are not a jmp.
+uintptr_t InlineJumpTarget(uintptr_t at)
+{
+	if (!IsReadableRange(reinterpret_cast<const void *>(at), 5)) return 0;
+	const auto *p = reinterpret_cast<const uint8_t *>(at);
+	if (p[0] != 0xE9) return 0;
+	int32_t rel = 0;
+	memcpy(&rel, p + 1, 4);
+	return at + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(rel));
+}
+
 void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 {
 	if (g_detourBridgeInit || !realD3D) return;
@@ -358,11 +390,18 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 			void **vt = *reinterpret_cast<void ***>(probeDev);
 			auto inImg = [&](void *addr) {
 				const uintptr_t a = reinterpret_cast<uintptr_t>(addr);
-				return a >= imgStart && a + 16u <= imgEnd;
+				return a >= imgStart && a <= imgEnd && imgEnd - a >= 16u;
 			};
 			auto hookSlot = [&](void *fn, void *bottomFn, void *afterFrameFn, void *afterSehFn,
-			                    void **entryOut, void **origOut, void **afterOut, void **sehOut) -> bool {
-				if (!inImg(fn)) return false;
+			                    void **entryOut, void **origOut, void **afterOut, void **sehOut,
+			                    const char *slotName) -> bool {
+				if (!inImg(fn)) {
+					char owner[160]{};
+					DescribeModuleAt(reinterpret_cast<uintptr_t>(fn), owner, sizeof(owner));
+					LogWarn("D3D9Bridge: %s vtable entry outside system d3d9.dll (%s), bridge unavailable",
+					        slotName, owner);
+					return false;
+				}
 				auto *b = reinterpret_cast<uint8_t *>(fn);
 				if (b[0] != 0xE9) {
 					void *tramp = nullptr;
@@ -371,6 +410,7 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 						*origOut  = tramp;
 						return true;
 					}
+					LogWarn("D3D9Bridge: %s inline bridge installation failed", slotName);
 					return false;
 				}
 				if (afterSehFn && sehOut && HookBottomAfterE9Seh(fn, afterSehFn, sehOut)) {
@@ -383,6 +423,10 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 					*origOut  = *afterOut;
 					return true;
 				}
+				char owner[160]{};
+				DescribeModuleAt(InlineJumpTarget(reinterpret_cast<uintptr_t>(fn)), owner, sizeof(owner));
+				LogWarn("D3D9Bridge: %s existing inline detour cannot be chained (target: %s)",
+				        slotName, owner);
 				return false;
 			};
 
@@ -390,18 +434,18 @@ void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 			                          reinterpret_cast<void *>(&BottomPresentAfterFrame), nullptr,
 			                          reinterpret_cast<void **>(&g_d3d9PresentEntry),
 			                          reinterpret_cast<void **>(&g_origD3D9Present),
-			                          &g_origPresentAfter, nullptr);
+			                          &g_origPresentAfter, nullptr, "Present");
 			const bool okR = hookSlot(vt[16], reinterpret_cast<void *>(&BottomReset),
 			                          reinterpret_cast<void *>(&BottomResetAfterFrame), nullptr,
 			                          reinterpret_cast<void **>(&g_d3d9ResetEntry),
 			                          reinterpret_cast<void **>(&g_origD3D9Reset),
-			                          &g_origResetAfter, nullptr);
+			                          &g_origResetAfter, nullptr, "Reset");
 			const bool okE = hookSlot(vt[42], reinterpret_cast<void *>(&BottomEndScene),
 			                          reinterpret_cast<void *>(&BottomEndSceneAfterFrame),
 			                          reinterpret_cast<void *>(&BottomEndSceneAfterSeh),
 			                          reinterpret_cast<void **>(&g_d3d9EndSceneEntry),
 			                          reinterpret_cast<void **>(&g_origD3D9EndScene),
-			                          &g_origEndSceneAfter, &g_origEndSceneSeh);
+			                          &g_origEndSceneAfter, &g_origEndSceneSeh, "EndScene");
 			LogInfo("D3D9Bridge: detour chain ready (Present=%d Reset=%d EndScene=%d)",
 			        okP ? 1 : 0, okR ? 1 : 0, okE ? 1 : 0);
 		}
