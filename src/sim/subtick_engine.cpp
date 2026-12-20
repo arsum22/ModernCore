@@ -3,6 +3,7 @@
 #include "renderer_opt.h"
 #include "../core/debug_activity.h"
 #include "subtick_policy.h"
+#include "interop_chain.h"
 #include "subtick_scroll.h"
 #include "decoupled_loop.h"
 #include "world_priority_budget.h"
@@ -128,11 +129,49 @@ bool            g_installed = false, g_idleHookInstalled = false, g_gpEventInsta
 uintptr_t       g_duckOrigTarget = 0;
 
 constexpr int   kMaxChain = 6;
+constexpr int   kMaxRechains = 8;
 IdleFn          g_idleChain[kMaxChain]{};
 VoidFn          g_gpEventChain[kMaxChain]{};
 int             g_idleChainLen = 0, g_gpEventChainLen = 0, g_idleRechainCount = 0, g_gpEventRechainCount = 0;
-int             g_inHookedIdle = 0, g_inGpEventGuard = 0, g_bypassedIdleFrames = 0;
 
+struct ChainWarnings {
+	bool full = false;
+	bool exhausted = false;
+};
+ChainWarnings g_idleWarnings, g_eventWarnings; // [SimThread]
+
+void DescribeChainTarget(const void *fn, char *out, size_t cap)
+{
+	if (!out || !cap) return;
+	out[0] = '\0';
+	HMODULE mod = nullptr;
+	if (fn && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                             reinterpret_cast<LPCSTR>(fn), &mod) && mod) {
+		char path[MAX_PATH]{};
+		const DWORD len = GetModuleFileNameA(mod, path, MAX_PATH);
+		if (len && len < MAX_PATH) {
+			const char *base = path;
+			for (const char *p = path; *p; ++p)
+				if (*p == '\\' || *p == '/') base = p + 1;
+			_snprintf_s(out, cap, _TRUNCATE, "%s+0x%X", base,
+			            static_cast<unsigned>(reinterpret_cast<uintptr_t>(fn) - reinterpret_cast<uintptr_t>(mod)));
+			return;
+		}
+	}
+	_snprintf_s(out, cap, _TRUNCATE, "%p", const_cast<void *>(fn));
+}
+
+void ReportChainRefusal(bool &reported, const char *name, uintptr_t site, uintptr_t cur, const char *reason)
+{
+	if (reported) return;
+	reported = true;
+	char target[160]{};
+	DescribeChainTarget(reinterpret_cast<const void *>(cur), target, sizeof(target));
+	LogWarn("SubtickEngine: %s %s at 0x%X, call target unchanged (%s)",
+	        name, reason, static_cast<unsigned>(site), target);
+}
+
+int             g_inHookedIdle = 0, g_inGpEventGuard = 0, g_bypassedIdleFrames = 0;
 volatile LONG g_subtickActive = 0, g_subtickExiting = 0, g_subtickDownsample = 0, g_subtickClampDuck = 0, g_inSimOnlyTick = 0;
 uint32_t g_lastActiveMode = 0, g_lastTargetSimHz = 0, g_lastRenderSubmitHz = 0;
 int64_t g_nextSimQpc = 0, g_nextRenderQpc = 0, g_lastTickQpc = 0, g_lastTimerUpdateQpc = 0, g_subtickPaceSleepQpc = 0;
@@ -279,8 +318,9 @@ void __fastcall GuardInteriorMan(void *self, void *);
 void __cdecl GuardPreRenderWater();
 void __cdecl GuardGameProcessEvent();
 void __cdecl HookedUpdatePads();
-bool InstallIdleHook();
-bool InstallGpEventGuard();
+void __cdecl HookedIdle(void *param);
+bool InstallIdleHook(uintptr_t site = kIdleCallSite);
+bool InstallGpEventGuard(uintptr_t site = kCallGameProcessEvent);
 
 Rel32Guard g_guards[] = {
 	{ kCallSkidmarksUpdate,    0xE8, reinterpret_cast<void *>(&GuardVoid<0>),               0, false },
@@ -604,8 +644,18 @@ void __cdecl HookedTimerUpdateVariables(float timeElapsed)
 	if (!origFn) return;
 	int gameState = 0;
 	__try { gameState = *reinterpret_cast<const int *>(kGameStateAddr); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-	if (gameState == 9 && g_inHookedIdle == 0 && g_idleRechainCount < 8) {
-		if (++g_bypassedIdleFrames >= 5) { g_bypassedIdleFrames = 0; ++g_idleRechainCount; InstallIdleHook(); }
+	if (gameState == 9 && g_inHookedIdle == 0 && (g_idleRechainCount < kMaxRechains || !g_idleWarnings.exhausted)) {
+		if (++g_bypassedIdleFrames >= 5) {
+			g_bypassedIdleFrames = 0;
+			if (g_idleRechainCount < kMaxRechains) {
+				++g_idleRechainCount;
+				InstallIdleHook();
+			} else {
+				const uintptr_t cur = ReadRel32Target(kIdleCallSite, 0xE8u);
+				if (cur && cur != reinterpret_cast<uintptr_t>(&HookedIdle))
+					ReportChainRefusal(g_idleWarnings.exhausted, "idle", kIdleCallSite, cur, "rechain limit reached");
+			}
+		}
 	} else { g_bypassedIdleFrames = 0; }
 	g_lastTimerUpdateQpc = QpcNow();
 	if (!g_subtickActive || !(timeElapsed > 0.0f)) { ResetTimerCarry(); origFn(timeElapsed); return; }
@@ -999,7 +1049,9 @@ void __cdecl HookedIdle(void *param)
 	}
 
 	const uintptr_t curSiteTarget = ReadRel32Target(kIdleCallSite, 0xE8u);
-	if (curSiteTarget != 0 && curSiteTarget != reinterpret_cast<uintptr_t>(&HookedIdle) && g_idleRechainCount < 8) {
+	if (curSiteTarget && curSiteTarget != reinterpret_cast<uintptr_t>(&HookedIdle) && g_idleRechainCount >= kMaxRechains)
+		ReportChainRefusal(g_idleWarnings.exhausted, "idle", kIdleCallSite, curSiteTarget, "rechain limit reached");
+	if (curSiteTarget && curSiteTarget != reinterpret_cast<uintptr_t>(&HookedIdle) && g_idleRechainCount < kMaxRechains) {
 		IdleFn inner = (g_idleChainLen > 0) ? g_idleChain[0] : nullptr;
 		InterlockedExchange(&g_subtickActive, 0); InterlockedExchange(&g_subtickDownsample, 0); InterlockedExchange(&g_subtickClampDuck, 0);
 		g_lastActiveMode = 0; ResetClocks();
@@ -1066,9 +1118,16 @@ void __cdecl HookedIdle(void *param)
 	InterlockedExchange(&g_subtickActive, 1);
 	InterlockedExchange(&g_subtickDownsample, modeDown ? 1 : 0);
 	InterlockedExchange(&g_subtickClampDuck, (modeDown || (modePedTick && targetSimHz > 100u)) ? 1 : 0);
-	if (g_gpEventRechainCount < 8) {
+	if (g_gpEventRechainCount < kMaxRechains || !g_eventWarnings.exhausted) {
 		const uintptr_t curGp = ReadRel32Target(kCallGameProcessEvent, 0xE8u);
-		if (curGp != 0 && curGp != reinterpret_cast<uintptr_t>(&GuardGameProcessEvent)) { ++g_gpEventRechainCount; InstallGpEventGuard(); }
+		if (curGp && curGp != reinterpret_cast<uintptr_t>(&GuardGameProcessEvent)) {
+			if (g_gpEventRechainCount < kMaxRechains) {
+				++g_gpEventRechainCount;
+				InstallGpEventGuard();
+			} else {
+				ReportChainRefusal(g_eventWarnings.exhausted, "gameProcessEvent", kCallGameProcessEvent, curGp, "rechain limit reached");
+			}
+		}
 	}
 	const int64_t renderInterval = g_qpcFreq / static_cast<int64_t>(renderSubmitHz);
 	const int64_t minSafeTicks = (g_qpcFreq * kMinSafeSimUs) / 1000000LL, renderHeadroom = (g_qpcFreq * kRenderHeadroomUs) / 1000000LL;
@@ -1140,61 +1199,66 @@ void __cdecl HookedIdle(void *param)
 	--g_inHookedIdle;
 }
 
-bool InstallIdleHook()
+bool InstallIdleHook(uintptr_t site)
 {
 	__try {
-		const uintptr_t cur = ReadRel32Target(kIdleCallSite, 0xE8u);
+		const uintptr_t cur = ReadRel32Target(site, 0xE8u);
 		if (cur == 0) return false;
 		if (cur == reinterpret_cast<uintptr_t>(&HookedIdle)) { g_idleHookInstalled = true; return true; }
 		int existing = -1;
 		for (int i = 0; i < g_idleChainLen; ++i)
 			if (reinterpret_cast<uintptr_t>(g_idleChain[i]) == cur) { existing = i; break; }
-		if (existing < 0 && g_idleChainLen >= kMaxChain) return false;
+		const ChainPlan plan = PlanChainNote(g_idleChainLen, kMaxChain, existing);
+		if (plan.action == ChainAction::Full) {
+			ReportChainRefusal(g_idleWarnings.full, "idle", site, cur, "chain full");
+			return false;
+		}
 		DWORD oldProt = 0;
-		if (!VirtualProtect(reinterpret_cast<void *>(kIdleCallSite), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
-		if (existing >= 0) {
-			if (existing > 0) {
-				memmove(&g_idleChain[0], &g_idleChain[existing], static_cast<size_t>(g_idleChainLen - existing) * sizeof(IdleFn));
-				g_idleChainLen -= existing;
-			}
-		} else {
+		if (!VirtualProtect(reinterpret_cast<void *>(site), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+		if (plan.action == ChainAction::Promoted) {
+			memmove(&g_idleChain[0], &g_idleChain[plan.existing], static_cast<size_t>(plan.keep) * sizeof(IdleFn));
+		} else if (plan.action == ChainAction::Added) {
 			if (g_idleChainLen > 0) memmove(&g_idleChain[1], &g_idleChain[0], static_cast<size_t>(g_idleChainLen) * sizeof(IdleFn));
 			g_idleChain[0] = reinterpret_cast<IdleFn>(cur);
-			++g_idleChainLen;
 		}
+		g_idleChainLen = plan.newLen;
 		MemoryBarrier();
-		const int32_t newRel = static_cast<int32_t>(reinterpret_cast<intptr_t>(&HookedIdle) - static_cast<intptr_t>(kIdleCallSite + 5u));
-		memcpy(reinterpret_cast<void *>(kIdleCallSite + 1u), &newRel, 4);
-		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(kIdleCallSite), 5);
-		VirtualProtect(reinterpret_cast<void *>(kIdleCallSite), 5, oldProt, &oldProt);
+		const int32_t newRel = static_cast<int32_t>(reinterpret_cast<intptr_t>(&HookedIdle) - static_cast<intptr_t>(site + 5u));
+		memcpy(reinterpret_cast<void *>(site + 1u), &newRel, 4);
+		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(site), 5);
+		VirtualProtect(reinterpret_cast<void *>(site), 5, oldProt, &oldProt);
 		g_idleHookInstalled = true;
 		return true;
 	} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-bool InstallGpEventGuard()
+bool InstallGpEventGuard(uintptr_t site)
 {
 	__try {
-		const uintptr_t cur = ReadRel32Target(kCallGameProcessEvent, 0xE8u);
+		const uintptr_t cur = ReadRel32Target(site, 0xE8u);
 		if (cur == 0) return false;
 		if (cur == reinterpret_cast<uintptr_t>(&GuardGameProcessEvent)) { g_gpEventInstalled = true; return true; }
 		int existing = -1;
 		for (int i = 0; i < g_gpEventChainLen; ++i)
 			if (reinterpret_cast<uintptr_t>(g_gpEventChain[i]) == cur) { existing = i; break; }
-		DWORD oldProt = 0;
-		if ((existing < 0 && g_gpEventChainLen >= kMaxChain) ||
-		    !VirtualProtect(reinterpret_cast<void *>(kCallGameProcessEvent), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
-		if (existing > 0) {
-			memmove(&g_gpEventChain[0], &g_gpEventChain[existing], static_cast<size_t>(g_gpEventChainLen - existing) * sizeof(VoidFn));
-			g_gpEventChainLen -= existing;
-		} else if (existing < 0) {
-			if (g_gpEventChainLen > 0) memmove(&g_gpEventChain[1], &g_gpEventChain[0], static_cast<size_t>(g_gpEventChainLen) * sizeof(VoidFn));
-			g_gpEventChain[0] = reinterpret_cast<VoidFn>(cur); ++g_gpEventChainLen;
+		const ChainPlan plan = PlanChainNote(g_gpEventChainLen, kMaxChain, existing);
+		if (plan.action == ChainAction::Full) {
+			ReportChainRefusal(g_eventWarnings.full, "gameProcessEvent", site, cur, "chain full");
+			return false;
 		}
+		DWORD oldProt = 0;
+		if (!VirtualProtect(reinterpret_cast<void *>(site), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+		if (plan.action == ChainAction::Promoted) {
+			memmove(&g_gpEventChain[0], &g_gpEventChain[plan.existing], static_cast<size_t>(plan.keep) * sizeof(VoidFn));
+		} else if (plan.action == ChainAction::Added) {
+			if (g_gpEventChainLen > 0) memmove(&g_gpEventChain[1], &g_gpEventChain[0], static_cast<size_t>(g_gpEventChainLen) * sizeof(VoidFn));
+			g_gpEventChain[0] = reinterpret_cast<VoidFn>(cur);
+		}
+		g_gpEventChainLen = plan.newLen;
 		MemoryBarrier();
-		const int32_t newRel = static_cast<int32_t>(reinterpret_cast<intptr_t>(&GuardGameProcessEvent) - static_cast<intptr_t>(kCallGameProcessEvent + 5u));
-		memcpy(reinterpret_cast<void *>(kCallGameProcessEvent + 1u), &newRel, 4);
-		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(kCallGameProcessEvent), 5);
-		VirtualProtect(reinterpret_cast<void *>(kCallGameProcessEvent), 5, oldProt, &oldProt);
+		const int32_t newRel = static_cast<int32_t>(reinterpret_cast<intptr_t>(&GuardGameProcessEvent) - static_cast<intptr_t>(site + 5u));
+		memcpy(reinterpret_cast<void *>(site + 1u), &newRel, 4);
+		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(site), 5);
+		VirtualProtect(reinterpret_cast<void *>(site), 5, oldProt, &oldProt);
 		g_gpEventInstalled = true; return true;
 	} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
