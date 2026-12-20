@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d9_bridge.h"
 #include "../core/amazing_camera_extent.h"
+#include "bringup_diag.h"
 #include "d3d11_device9.h"
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
@@ -15,6 +16,7 @@
 #include <atomic>
 #include <d3d9.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -662,8 +664,17 @@ public:
 		HWND targetWnd = focusWnd ? focusWnd : pPP->hDeviceWindow;
 
 		// Pass hidden/background/tiny probe devices (SAMPFUNCS/MoonLoader/ModernFpsBoost/kiero) straight to native d3d9.dll.
-		if (!IsGtaMainWindow(targetWnd, pPP) || SentinelLevel() == DegradeLevel::kL1PassiveSafe ||
-		    g_mainSlotBusy.exchange(true, std::memory_order_acq_rel)) {
+		// The slot exchange stays last, exactly as before: it is only taken when we really own the device.
+		const bool gameWindow  = IsGtaMainWindow(targetWnd, pPP);
+		const bool passiveSafe = (SentinelLevel() == DegradeLevel::kL1PassiveSafe);
+		const bool slotTaken   = (gameWindow && !passiveSafe) ? g_mainSlotBusy.exchange(true, std::memory_order_acq_rel) : false;
+		const CreateDevicePassthrough passthrough = ClassifyCreateDevicePassthrough(gameWindow, passiveSafe, slotTaken);
+		if (passthrough != CreateDevicePassthrough::kNone) {
+			// Name the reason once per process: a bare "native D3D9 fallback" cannot tell a probe window
+			// from a second device that would have fought us over Present.
+			static CreateDevicePassthroughLog s_passthroughLog;
+			if (s_passthroughLog.ShouldLog(passthrough))
+				LogInfo("D3D9Bridge: CreateDevice handed to native d3d9.dll (%s)", CreateDevicePassthroughReason(passthrough));
 			return m_real->CreateDevice(adapter, devType, focusWnd, behavior, pPP, ppDev);
 		}
 
@@ -673,10 +684,17 @@ public:
 		auto *dev = new ProxyD3D11Device9(this, targetWnd, *pPP, adapter, devType, behavior);
 		if (!dev->Initialize(*pPP)) {
 			const bool unsupported = dev->IsUnsupportedHardware();
+			const BringupStage stage = dev->BringupFailStage();
 			dev->Release();
 			g_mainSlotBusy.store(false, std::memory_order_release);
 			if (unsupported) { LogInfo("D3D9Bridge: GPU lacks D3D11 FL 11.0 -> running vanilla D3D9 cleanly"); SentinelDisableQuiet(); }
-			else             { SentinelStepDown("D3D11 init failed -> native D3D9 fallback"); }
+			else {
+				// Without the stage the log only said "init failed" and a user had nothing to report.
+				char reason[160];
+				snprintf(reason, sizeof(reason), "D3D11 init failed at %s -> native D3D9 fallback",
+				         BringupStageName(stage));
+				SentinelStepDown(reason);
+			}
 			return m_real->CreateDevice(adapter, devType, focusWnd, behavior, pPP, ppDev);
 		}
 		dev->SetDetourEntries(

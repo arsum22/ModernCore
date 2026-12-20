@@ -299,6 +299,11 @@ public:
 	void                 GetReplayDiagStats(ReplayDiagStats &out) { m_presenter.GetReplayDiagStats(out); }
 	bool                 IsVirtualGpu() const { return m_presenter.IsVirtualGpu(); }
 	bool                 IsUnsupportedHardware() const { return m_presenter.IsUnsupportedHardware(); }
+	// Why Initialize() failed: the presenter reports its own stage, everything after it is ours.
+	BringupStage         BringupFailStage() const {
+		const BringupStage p = m_presenter.BringupFailStage();
+		return (p == BringupStage::kComplete) ? m_ownFailStage : p;
+	}
 	bool                 IsRetainedReady() const { return m_presenter.IsRetainedReady(); }
 	FrameDrawStats       LastFrameDrawStats() const { return m_lastStats; }
 	void                 DrainStaticTexUploads() { m_presenter.Drain(); }
@@ -512,6 +517,7 @@ private:
 	RetainedRenderStates      m_cachedRetainedRs{};
 
 	D3D11Presenter            m_presenter;
+	BringupStage              m_ownFailStage = BringupStage::kNone;
 	DeferredReleaseQueue      m_deferQueue;
 	std::atomic<uint64_t>     m_frameId{ 1 };
 	int                       m_curSlot   = -1;

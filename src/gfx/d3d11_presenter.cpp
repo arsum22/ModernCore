@@ -36,6 +36,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	m_swapH        = (std::max)(height, 64u);
 
 	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&m_factory))) || !m_factory) {
+		m_failStage = BringupStage::kFactory;
 		LogError("D3D11Presenter: CreateDXGIFactory1 failed");
 		return false;
 	}
@@ -52,6 +53,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 	HRESULT hr = CreateHighPerfD3D11Device(m_factory, flags, &m_dev, &m_ctx, &fl);
 	if (FAILED(hr) || !m_dev || !m_ctx) {
+		m_failStage = BringupStage::kDevice;
 		if (hr == DXGI_ERROR_UNSUPPORTED || hr == E_INVALIDARG || hr == E_NOINTERFACE) {
 			m_unsupportedHw = true;
 			LogInfo("D3D11Presenter: GPU lacks D3D11 FL 11.0 (hr=0x%08X)", static_cast<unsigned>(hr));
@@ -64,8 +66,13 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	auto checkHybrid = [](void *u, LUID rLuid, bool isVirt, uint32_t vramMb, bool hasOut, LUID *outDisp) -> bool {
 		return QueryWindowDisplayCrossAdapter(static_cast<HWND>(u), rLuid, isVirt, vramMb, hasOut, outDisp);
 	};
-	if (!m_exec.Init(m_dev, m_ctx, checkHybrid, m_hwnd))
+	if (!m_exec.Init(m_dev, m_ctx, checkHybrid, m_hwnd)) {
+		// Shader/constant-buffer/adapter setup: this used to return without a word, so the only trace
+		// of a failed boot was the generic "native D3D9 fallback" line from the bridge.
+		m_failStage = BringupStage::kExecutor;
+		LogError("D3D11Presenter: render executor init failed (shaders, constant buffers or adapter detection)");
 		return false;
+	}
 	m_crossAdapterDisplay   = m_exec.IsHybridGpu();
 	m_lastFseMonitor        = m_hwnd ? MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
 	m_lastFseWantRaw        = false;
@@ -80,8 +87,10 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 			m_dxgiDev->SetGPUThreadPriority(-1); // Let out-of-process Chromium CEF GPU process preempt cleanly under WDDM.
 	}
 
-	if (!CreateSwapChainAndBackbuffer(m_swapW, m_swapH))
+	if (!CreateSwapChainAndBackbuffer(m_swapW, m_swapH)) {
+		if (m_failStage == BringupStage::kNone) m_failStage = BringupStage::kSwapChain;
 		return false;
+	}
 
 	if (!IsVirtualGpu() || IsAppleMetal()) {
 		D3D11_QUERY_DESC qdDis{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
@@ -113,6 +122,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 		if (fn) m_paceTimer = fn(nullptr, nullptr, kHiResTimerFlag, TIMER_ALL_ACCESS);
 	}
 	if (!m_slotEvents.Init()) {
+		m_failStage = BringupStage::kEvents;
 		LogError("D3D11Presenter: failed to create slot events");
 		return false;
 	}
@@ -123,6 +133,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	// 512 KB stack reservation: NVIDIA/AMD D3D11 user-mode drivers (nvwgf2um.dll) exceed 64 KB on Present/Draw.
 	m_thread = CreateThread(nullptr, 524288u, ThreadEntry, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
 	if (!m_thread) {
+		m_failStage = BringupStage::kEvents;
 		LogError("D3D11Presenter: CreateThread failed");
 		return false;
 	}
@@ -131,6 +142,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	if (IsVirtualGpu()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 	HangWatchdogStart(m_hwnd, m_thread); SetRenderThreadId(GetThreadId(m_thread));
 
+	m_failStage = BringupStage::kComplete;
 	LogInfo("D3D11Presenter ready (%ux%u, FL=0x%X, tearing=%d, waitable=%d, buffers=%u, gpuPace=%d)",
 	        m_swapW, m_swapH, static_cast<unsigned>(fl), m_tearingSupported ? 1 : 0,
 	        m_hasWaitableLatency ? 1 : 0, SwapBufferCount(), m_gpuPaceEv[0] ? 1 : 0);
@@ -246,8 +258,11 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
 	m_noTearFrames.store(3, std::memory_order_release);
 
 	hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(&m_bbTex));
-	if (FAILED(hr) || !m_bbTex)
+	if (FAILED(hr) || !m_bbTex) {
+		m_failStage = BringupStage::kSwapChain;
+		LogError("D3D11Presenter: swap chain GetBuffer(0) failed (hr=0x%08X)", static_cast<unsigned>(hr));
 		return false;
+	}
 	hr = m_dev->CreateRenderTargetView(m_bbTex, nullptr, &m_bbRtv);
 	IssueReportRecordGpuInfo(m_dev);
 	DebugSessionSetHwnd(m_hwnd);
@@ -255,7 +270,12 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
 	                           m_isExclusiveFs.load(std::memory_order_relaxed), m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
 	DebugSessionRecordResetEvent(w, h, !m_isExclusiveFs.load(std::memory_order_relaxed),
 	                             m_isExclusiveFs.load(std::memory_order_relaxed), static_cast<uint32_t>(hr), "SwapInit");
-	return SUCCEEDED(hr) && m_bbRtv != nullptr;
+	if (FAILED(hr) || !m_bbRtv) {
+		m_failStage = BringupStage::kSwapChain;
+		LogError("D3D11Presenter: backbuffer RTV creation failed (%ux%u, hr=0x%08X)", w, h, static_cast<unsigned>(hr));
+		return false;
+	}
+	return true;
 }
 
 void D3D11Presenter::ReleaseBackbuffer()
