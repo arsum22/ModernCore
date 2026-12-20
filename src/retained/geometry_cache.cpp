@@ -172,7 +172,7 @@ uint64_t ComputeFastGeomHash(const rw::RwV3d *verts, const rw::RwRGBA *dayCols,
 	for (uint32_t i = 0; i < nVerts; i += step) {
 		mix(fbits(verts[i].x)); mix(fbits(verts[i].y)); mix(fbits(verts[i].z));
 		if (nightCols) {
-			mix(rgbaBits(dayCols[i]));
+			if (dayCols) mix(rgbaBits(dayCols[i]));
 			mix(rgbaBits(nightCols[i]));
 		}
 		if (uv0)       { mix(fbits(uv0[i].u)); mix(fbits(uv0[i].v)); }

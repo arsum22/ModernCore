@@ -74,6 +74,9 @@ int main()
 	live[0] = {16, 16, 16, 255};
 	day[0] = {224, 224, 224, 255};
 	night[0] = {64, 64, 64, 255};
+	// A partial extension must not require a day pointer to read the available table.
+	const auto onlyNight = retained::ComputeFastGeomHash(positions, nullptr, night, nullptr, 3);
+	assert(onlyNight != retained::ComputeFastGeomHash(positions, nullptr, nullptr, nullptr, 3));
 	Building building;
 	auto &geom = building.geom;
 	geom.mesh = &meshes.header;
