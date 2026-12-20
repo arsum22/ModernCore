@@ -11,6 +11,7 @@
 #include "readback_staging.h"
 #include "../core/readback_profile.h"
 #include "window_focus_policy.h"
+#include "bringup_diag.h"
 
 #include <atomic>
 #include <d3d11.h>
@@ -120,6 +121,8 @@ public:
 	bool            IsHybridGpu() const { return m_exec.IsHybridGpu(); }
 	bool            IsAppleMetal() const { return m_exec.IsAppleMetal(); }
 	bool            IsUnsupportedHardware() const { return m_unsupportedHw; }
+	// Startup result owned by the thread that calls Init().
+	BringupStage    BringupFailStage() const { return m_failStage; }
 	UINT            SwapBufferCount() const {
 		if (m_legacySwapChain) return 2u;
 		if (IsAppleMetal()) return 3u;
@@ -191,6 +194,7 @@ private:
 	bool                    m_swapChainHasTearing = false;
 	bool                    m_legacySwapChain     = false;
 	bool                    m_unsupportedHw       = false;
+	BringupStage            m_failStage          = BringupStage::kNone; // [Init thread]
 	bool                    m_hasWaitableLatency  = false;
 	bool                    m_lastPresentDirectBb = false;
 	float                   m_presPaceDelayMs     = 0.0f;

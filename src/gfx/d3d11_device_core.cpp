@@ -124,6 +124,7 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 		m_pp.BackBufferHeight = fitted.height;
 	}
 	if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight)) {
+		m_ownFailStage = BringupStage::kMainTarget;
 		if (fitted.width) UninstallAmazingCameraExtent();
 		return false;
 	}
