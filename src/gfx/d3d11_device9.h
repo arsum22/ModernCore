@@ -7,6 +7,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
 #include "d3d11_resources.h"
+#include "d3d9_stub_diag.h"
 #include "map_texture_reserve.h"
 #include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
@@ -107,7 +108,11 @@ public:
 	HRESULT STDMETHODCALLTYPE GetLight(DWORD idx, D3DLIGHT9 *light) override;
 	HRESULT STDMETHODCALLTYPE LightEnable(DWORD idx, BOOL enable) override;
 	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD idx, BOOL *enable) override;
-	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, CONST float *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, CONST float *) override
+	{
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipPlane);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, 16); return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE state, DWORD *val) override;
@@ -123,13 +128,21 @@ public:
 	HRESULT STDMETHODCALLTYPE GetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE SetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *n) override { if (n) *n = 1; return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *) override
+	{
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetPaletteEntries);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *) override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE GetScissorRect(RECT *rc) override;
-	HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL) override
+	{
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetSoftwareVertexProcessing);
+		return D3D_OK;
+	}
 	BOOL    STDMETHODCALLTYPE GetSoftwareVertexProcessing() override { return FALSE; }
 	HRESULT STDMETHODCALLTYPE SetNPatchMode(float) override { return D3D_OK; }
 	float   STDMETHODCALLTYPE GetNPatchMode() override { return 0.0f; }
@@ -137,7 +150,11 @@ public:
 	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE pt, INT baseV, UINT minV, UINT numV, UINT startI, UINT primCnt) override;
 	HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE pt, UINT primCnt, CONST void *vData, UINT stride) override;
 	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE pt, UINT minV, UINT numV, UINT primCnt, CONST void *iData, D3DFORMAT iFmt, CONST void *vData, UINT stride) override;
-	HRESULT STDMETHODCALLTYPE ProcessVertices(UINT, UINT, UINT, IDirect3DVertexBuffer9 *, IDirect3DVertexDeclaration9 *, DWORD) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE ProcessVertices(UINT, UINT, UINT, IDirect3DVertexBuffer9 *, IDirect3DVertexDeclaration9 *, DWORD) override
+	{
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kProcessVertices);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(CONST D3DVERTEXELEMENT9 *elems, IDirect3DVertexDeclaration9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetVertexDeclaration(IDirect3DVertexDeclaration9 *decl) override;
 	HRESULT STDMETHODCALLTYPE GetVertexDeclaration(IDirect3DVertexDeclaration9 **pp) override;
