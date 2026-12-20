@@ -1,10 +1,13 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
 #include "d3d11_shaders.h"
+#include "mapped_upload.h"
+#include "../core/log.h"
 #include "../input/camera_1000hz.h"
 #include "../retained/local_live_pose.h"
 
 #include <algorithm>
+#include <atomic>
 #include <math.h>
 #include <string.h>
 
@@ -231,28 +234,34 @@ void RetainedGpuRenderer::ShutdownSkinnedAndIm3DResources()
 void RetainedGpuRenderer::StageCopyToDefaultBuf(ID3D11Buffer *dst, uint32_t dstOff, const void *src, uint32_t bytes)
 {
 	if (!dst || !m_ctx || !src || bytes == 0u) return;
-	if (!m_megaStageBuf || m_useDefaultSrvRing || bytes > kMegaStageBytes) {
+	const auto updateDirect = [&]() {
 		const D3D11_BOX box{ dstOff, 0u, 0u, dstOff + bytes, 1u, 1u };
 		m_ctx->UpdateSubresource(dst, 0, &box, src, 0, 0);
-		return;
-	}
+	};
+	if (!m_megaStageBuf || m_useDefaultSrvRing || bytes > kMegaStageBytes) return updateDirect();
 	const uint32_t alignedOff = (m_megaStageOff + 15u) & ~15u;
 	const bool doDiscard = m_megaStageNeedDiscard || (alignedOff + bytes > kMegaStageBytes);
 	const uint32_t srcOff = doDiscard ? 0u : alignedOff;
 	D3D11_MAPPED_SUBRESOURCE ms{};
-	if (SUCCEEDED(m_ctx->Map(m_megaStageBuf, 0, doDiscard ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &ms))) {
-		const bool ok = (ms.pData != nullptr);
-		if (ok) memcpy(static_cast<uint8_t *>(ms.pData) + srcOff, src, bytes);
-		m_ctx->Unmap(m_megaStageBuf, 0);
-		if (!ok) return;
-		const D3D11_BOX sbox{ srcOff, 0u, 0u, srcOff + bytes, 1u, 1u };
-		m_ctx->CopySubresourceRegion(dst, 0, dstOff, 0, 0, m_megaStageBuf, 0, &sbox);
-		m_megaStageOff = srcOff + bytes;
-		m_megaStageNeedDiscard = false;
-	} else {
-		const D3D11_BOX box{ dstOff, 0u, 0u, dstOff + bytes, 1u, 1u };
-		m_ctx->UpdateSubresource(dst, 0, &box, src, 0, 0);
+	const D3D11_MAP mode = doDiscard ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
+	if (FAILED(m_ctx->Map(m_megaStageBuf, 0, mode, 0, &ms))) return updateDirect();
+	const bool ok = ms.pData && reinterpret_cast<uintptr_t>(ms.pData) <= UINTPTR_MAX - srcOff &&
+	                TryWriteMappedUpload(static_cast<uint8_t *>(ms.pData) + srcOff, src, bytes);
+	m_ctx->Unmap(m_megaStageBuf, 0);
+	if (!ok) {
+		// A successful Map can still fault at a page boundary. Never submit or append to the partial range.
+		m_megaStageOff = 0u;
+		m_megaStageNeedDiscard = true;
+		static std::atomic<uint32_t> faults{ 0u };
+		if (faults.fetch_add(1u, std::memory_order_relaxed) < 4u)
+			LogWarn("RetainedGpu: staging write failed (mode=%u off=%u bytes=%u), using UpdateSubresource",
+			        static_cast<unsigned>(mode), srcOff, bytes);
+		return updateDirect();
 	}
+	const D3D11_BOX sbox{ srcOff, 0u, 0u, srcOff + bytes, 1u, 1u };
+	m_ctx->CopySubresourceRegion(dst, 0, dstOff, 0, 0, m_megaStageBuf, 0, &sbox);
+	m_megaStageOff = srcOff + bytes;
+	m_megaStageNeedDiscard = false;
 }
 
 void RetainedGpuRenderer::UploadSkinnedVerts(uint32_t baseVert, const CanonicalSkinnedVertex *verts, uint32_t vertCount)
