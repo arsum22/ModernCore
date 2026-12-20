@@ -5,7 +5,6 @@
 #include "front_buffer.h"
 #include "../core/debug_activity.h"
 #include "../core/debug_diag.h"
-#include "../core/patch.h"
 #include "../core/raster_read.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -426,9 +425,16 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateTexture(IDirect3DBaseTexture9
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurface9 *rt, IDirect3DSurface9 *dst)
 {
-	const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-	return CopyRenderTargetData(static_cast<D11Surface9 *>(rt), static_cast<D11Surface9 *>(dst),
-	                            MatchesRasterRead(caller, SentinelEnv(), SafeReadBytes) ? caller : 0);
+	auto *s = static_cast<D11Surface9 *>(rt);
+	auto *d = static_cast<D11Surface9 *>(dst);
+	uintptr_t origin = 0;
+	if (s && d && !d->D3DTex() && d->Desc().Pool == D3DPOOL_SYSTEMMEM &&
+	    d->Desc().Width == 512 && d->Desc().Height == 512 && d->Desc().Format == D3DFMT_A8R8G8B8) {
+		origin = RasterReadOrigin(reinterpret_cast<uintptr_t>(_ReturnAddress()),
+		                          reinterpret_cast<uintptr_t>(_AddressOfReturnAddress()),
+		                          reinterpret_cast<uintptr_t>(rt), reinterpret_cast<uintptr_t>(dst));
+	}
+	return CopyRenderTargetData(s, d, origin);
 }
 
 HRESULT ProxyD3D11Device9::CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, uintptr_t cpuCaller)

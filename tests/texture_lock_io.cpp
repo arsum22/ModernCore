@@ -100,7 +100,58 @@ bool TestRasterCopy(ID3D11Device *warp, ID3D11DeviceContext *ctx, const std::vec
 	calls[28] ^= 1;
 	gated &= !mc::MatchesRasterRead(caller, env, read);
 	calls[28] ^= 1;
-	const HRESULT hr = (dev->*Copy::value)(src, dst, mc::MatchesRasterRead(caller, env, read) ? caller : 0);
+	gated &= mc::MatchesRasterRead(caller, env, read);
+
+	// #181851: SAMPFUNCS forwards IDirect3DDevice9 slot 32 with the two original surface arguments.
+	env.hasSAMPFUNCS = true;
+	constexpr uintptr_t module = 0x55110000u;
+	constexpr uintptr_t forwarded = module + 0x356E0;
+	uint8_t dispatch[] = {
+		0xff, 0x74, 0x24, 0x2c, 0xff, 0x74, 0x24, 0x2c, 0x8b, 0x01, 0x51, 0xff,
+		0x90, 0x80, 0, 0, 0, 0x5e, 0x83, 0xc4, 0x1c, 0xc2, 0x0c, 0
+	};
+	uintptr_t stack[16]{forwarded, uintptr_t(dev), uintptr_t(src), uintptr_t(dst)};
+	stack[12] = caller;
+	stack[13] = module + 0x110000;
+	stack[14] = uintptr_t(src);
+	stack[15] = uintptr_t(dst);
+	auto wrappedRead = [&](const void *site, void *out, size_t size) {
+		if (uintptr_t(site) == forwarded - 17 && size == sizeof(dispatch))
+			memcpy(out, dispatch, size);
+		else if (site == &stack[12] && size == 4 * sizeof(uintptr_t))
+			memcpy(out, site, size);
+		else return read(site, out, size);
+		return true;
+	};
+	auto resolve = [&] {
+		return mc::ForwardedRasterRead(stack[0], uintptr_t(stack), uintptr_t(src), uintptr_t(dst), env,
+		                               module, module + 0x1E0000, wrappedRead);
+	};
+	gated &= !mc::ForwardedRasterRead(stack[0], uintptr_t(stack), uintptr_t(src), uintptr_t(dst), env,
+	                                 module, forwarded + 6, wrappedRead);
+	gated &= !mc::ForwardedRasterRead(stack[0], UINTPTR_MAX - 3, uintptr_t(src), uintptr_t(dst), env,
+	                                 module, module + 0x1E0000, wrappedRead);
+	const uintptr_t origin = resolve();
+	std::printf("Arizona #181851 forwarded RenderWare origin verified=%d\n", origin == caller);
+	gated &= origin == caller;
+	stack[12] += 1;
+	gated &= !resolve();
+	stack[12] = caller;
+	stack[14] = uintptr_t(dst);
+	gated &= !resolve();
+	stack[14] = uintptr_t(src);
+	stack[15] = uintptr_t(src);
+	gated &= !resolve();
+	stack[15] = uintptr_t(dst);
+	dispatch[20] ^= 4;
+	gated &= !resolve();
+	dispatch[20] ^= 4;
+	calls[28] ^= 1;
+	gated &= !resolve();
+	calls[28] ^= 1;
+	env.hasSAMPFUNCS = false;
+	gated &= !resolve();
+	const HRESULT hr = (dev->*Copy::value)(src, dst, origin);
 	SetEvent(wake);
 	renderer.join();
 	pres.*StaticThread::value = nullptr;
