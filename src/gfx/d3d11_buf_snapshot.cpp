@@ -186,7 +186,7 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 			if (c.discard) ++info->discardCount;
 			else if (info->discardCount == 0u) info->unsafe = true;
 		}
-		const uint8_t *src = buf.ArenaPtr(c.arenaOff);
+		const uint8_t *src = buf.ArenaPtr(c.arenaOff, c.size);
 		const bool wantShadow = info->needsReplaySnapshot || info->skipSimUpload ||
 		                        (info->isDynamic && !m_isVirtualGpu && m_world2d.HasActiveAnchors());
 		if (wantShadow && src)
@@ -214,13 +214,12 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 		if (canSkip) return;
 	}
 
-	const uint8_t *src = buf.ArenaPtr(c.arenaOff);
+	const uint8_t *src = buf.ArenaPtr(c.arenaOff, c.size);
 	D3D11_BUFFER_DESC bd{};
 	if (m_recordingReplayCl) {
 		// Preserve each version at its original position relative to draws. An upload
 		// at the start of replay would give earlier draws the final buffer contents.
-		if (!m_driverCmdLists || !m_ctx || m_ctx != m_defCtx || !record || !src || !c.size ||
-		    c.size > buf.ArenaBytes() - c.arenaOff) {
+		if (!m_driverCmdLists || !m_ctx || m_ctx != m_defCtx || !record || !src || !c.size) {
 			AbortReplayCl("upBufSource");
 			return;
 		}

@@ -151,6 +151,83 @@ uint32_t FloatBitsExec(float f)
 
 } // namespace
 
+static constexpr size_t kMaxArenaCap = 128u << 20;
+
+// A fragmented x86 process may fit each payload but have no hole large enough to move the whole frame.
+struct FrameCmdBuffer::ArenaTail {
+	struct Block { uint8_t *data; size_t start, capacity; };
+	Block blocks[128];
+	size_t used, count, reserved, highWater, frames;
+
+	void Trim(size_t keep)
+	{
+		if (keep >= count) return;
+		for (size_t i = keep; i < count; ++i) {
+			reserved -= blocks[i].capacity;
+			free(blocks[i].data);
+			blocks[i] = {};
+		}
+		count = keep;
+	}
+};
+
+void FrameCmdBuffer::FreeTail()
+{
+	if (!m_tail) return;
+	m_tail->Trim(0);
+	free(m_tail);
+	m_tail = nullptr;
+}
+
+uint8_t *FrameCmdBuffer::TailPtr(size_t off, size_t bytes) const
+{
+	size_t end = m_arenaBytes;
+	for (size_t i = m_tail->used; i; --i) {
+		const auto &block = m_tail->blocks[i - 1];
+		if (off >= block.start)
+			return off + bytes <= end && off + bytes <= block.start + block.capacity
+			       ? block.data + (off - block.start) : nullptr;
+		end = block.start;
+	}
+	return nullptr;
+}
+
+uint8_t *FrameCmdBuffer::AppendTail(size_t start, size_t bytes)
+{
+	if (!m_tail) {
+		m_tail = static_cast<ArenaTail *>(malloc(sizeof(ArenaTail)));
+		if (!m_tail) return nullptr;
+		*m_tail = {};
+	}
+	auto &tail = *m_tail;
+	if (tail.used) {
+		auto &last = tail.blocks[tail.used - 1];
+		if (start + bytes <= last.start + last.capacity) return last.data + (start - last.start);
+	}
+	if (tail.used == _countof(tail.blocks)) return nullptr;
+	// Keep each allocation contiguous. Offsets into a bone array or text batch must still resolve directly.
+	auto &next = tail.blocks[tail.used];
+	if (tail.used == tail.count || next.capacity < bytes) {
+		tail.Trim(tail.used);
+		const size_t remaining = kMaxArenaCap - m_arenaCap - tail.reserved;
+		if (bytes > remaining) return nullptr;
+		size_t cap = (std::min)(remaining, (std::max)(bytes, size_t{1u << 20}));
+		auto *p = static_cast<uint8_t *>(malloc(cap));
+		if (!p && cap > bytes) {
+			cap = bytes;
+			p = static_cast<uint8_t *>(malloc(cap));
+		}
+		if (!p) return nullptr;
+		next = {p, start, cap};
+		tail.reserved += cap;
+		++tail.count;
+	}
+	next.start = start;
+	if (!tail.used) m_tailStart = start;
+	++tail.used;
+	return next.data;
+}
+
 FrameCmdBuffer::FrameCmdBuffer()
 {
 	// Emit and AllocArena use capacity to decide when to retry a failed allocation.
@@ -169,6 +246,7 @@ FrameCmdBuffer::~FrameCmdBuffer()
 	ReleaseRetained();
 	free(m_cmdData);
 	free(m_arena);
+	FreeTail();
 }
 
 ID3D11Texture2D *FrameCmdBuffer::TakeShadowSource(ID3D11Texture2D *dst, UINT &subresource)
@@ -193,6 +271,16 @@ void FrameCmdBuffer::Reset(uint32_t newSeq)
 	m_shadowCopyEnd = 0;
 	m_storageFailure = false;
 	const size_t prevArena = m_arenaBytes;
+	if (m_tail) {
+		m_tailStart = SIZE_MAX;
+		m_tail->highWater = (std::max)(m_tail->highWater, m_tail->used);
+		m_tail->used = 0;
+		if (++m_tail->frames == 120u) {
+			m_tail->Trim(m_tail->highWater);
+			m_tail->frames = m_tail->highWater = 0;
+		}
+		if (!m_tail->count) FreeTail();
+	}
 	moon = {};
 	m_cmdBytes = 0; m_arenaBytes = 0; m_frameSeq = newSeq; m_motionDeltas.clear(); m_retainedDraws.clear();
 	// Shrink transient spikes > 16 MB back to 4 MB only after 120 small frames (avoids CEF realloc thrash).
@@ -229,7 +317,6 @@ void FrameCmdBuffer::GrowCmd(size_t need)
 void FrameCmdBuffer::GrowArena(size_t need)
 {
 	// Hard ceiling 128 MB in 32-bit address space so a rogue spike can never exhaust process VA.
-	constexpr size_t kMaxArenaCap = 128u * 1024u * 1024u;
 	if (need > kMaxArenaCap) return;
 	size_t cap = m_arenaCap ? m_arenaCap : (4u * 1024u * 1024u);
 	while (cap < need && cap < kMaxArenaCap) cap *= 2u;
@@ -253,14 +340,20 @@ uint32_t FrameCmdBuffer::AllocArena(const void *src, uint32_t bytes)
 		m_storageFailure = true;
 		return kInvalidArenaOff;
 	}
-	if (end > m_arenaCap) GrowArena(end);
-	if (end > m_arenaCap || !m_arena) {
+	if (end > m_arenaCap && !m_arenaBytes && end <= kMaxArenaCap) FreeTail();
+	if (end > m_arenaCap && !m_tail) GrowArena(end);
+	uint8_t *dst = nullptr;
+	if (m_tailStart == SIZE_MAX && end <= m_arenaCap && m_arena)
+		dst = m_arena + aligned;
+	else if (end <= kMaxArenaCap && m_arenaBytes && bytes)
+		dst = AppendTail(aligned, bytes);
+	if (!dst) {
 		if (ShouldLogAnomaly(Diag().arenaFail, 8u))
 			LogWarn("FrameCmdBuffer::AllocArena OOM (bytes=%u, need=%zu, cap=%zu)", bytes, end, m_arenaCap);
 		m_storageFailure = true;
 		return kInvalidArenaOff;
 	}
-	if (src && bytes) memcpy(m_arena + aligned, src, bytes);
+	if (src && bytes) memcpy(dst, src, bytes);
 	m_arenaBytes = end;
 	return static_cast<uint32_t>(aligned);
 }

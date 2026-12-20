@@ -172,13 +172,15 @@ public:
 	const std::vector<GpuMotionDelta> &MotionDeltas() const { return m_motionDeltas; }
 	RetainedDrawPool                  &RetainedDrawsMut() { return m_retainedDraws; }
 	const RetainedDrawSubmit          *RetainedDrawsAt(uint32_t i) const { return (i < m_retainedDraws.size()) ? (m_retainedDraws.data() + i) : nullptr; }
-	const uint8_t *ArenaPtr(uint32_t off) const
+	const uint8_t *ArenaPtr(uint32_t off, size_t bytes = 1) const
 	{
-		return (m_arena && off != kInvalidArenaOff && off < m_arenaBytes) ? (m_arena + off) : nullptr;
+		if (off >= m_arenaBytes || bytes > m_arenaBytes - off) return nullptr;
+		if (off >= m_tailStart) return TailPtr(off, bytes);
+		return off + bytes <= m_tailStart && off + bytes <= m_arenaCap ? m_arena + off : nullptr;
 	}
 	uint8_t *ArenaPtrMut(uint32_t off)
 	{
-		return (m_arena && off != kInvalidArenaOff && off < m_arenaBytes) ? (m_arena + off) : nullptr;
+		return const_cast<uint8_t *>(ArenaPtr(off));
 	}
 
 private:
@@ -207,6 +209,10 @@ private:
 
 	void GrowCmd(size_t need);
 	void GrowArena(size_t need);
+	struct ArenaTail;
+	uint8_t *AppendTail(size_t start, size_t bytes);
+	uint8_t *TailPtr(size_t off, size_t bytes) const;
+	void FreeTail();
 
 	uint8_t                 *m_cmdData  = nullptr;
 	size_t                   m_cmdBytes = 0;
@@ -215,6 +221,8 @@ private:
 	uint8_t                 *m_arena      = nullptr;
 	size_t                   m_arenaBytes = 0;
 	size_t                   m_arenaCap   = 0;
+	ArenaTail               *m_tail = nullptr; // [SimThread -> RenderThread] Owned by this slot, like m_arena.
+	size_t                   m_tailStart = SIZE_MAX;
 	uint32_t                    m_frameSeq = 0, m_arenaSmallStreak = 0;
 	bool                     m_storageFailure = false; // [SimThread] Sticky until the slot starts a fresh frame.
 	mutable std::vector<RetainedRef> m_retained;
