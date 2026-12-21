@@ -23,6 +23,10 @@
 
 namespace mc::gfx {
 
+// Thread-safe atomic query of the active ProxyD3D11Device9's D3D9 hardware cursor visibility
+// (safe to call from DirectInput / RawInput threads during device teardown without dereferencing g_activeDev).
+bool IsExternalD3DCursorVisible() noexcept;
+
 constexpr UINT kMsgDeferUserWindow = WM_APP + 0x4D4u;
 
 class D11StateBlock9;
@@ -369,6 +373,10 @@ public:
 	void                 SetOverlayCallbacks(D3D11Presenter::OverlayRenderFn renderFn, D3D11Presenter::OverlayShutFn shutFn) {
 		m_presenter.SetOverlayCallbacks(renderFn, shutFn);
 	}
+	void                 SetHostShutdownCallback(void (*fn)()) { m_hostShutdownFn = fn; }
+	uint32_t             DeviceGen() const { return m_deviceGen.load(std::memory_order_acquire); }
+	void                 RegisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.insert(s); ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.erase(s); ReleaseSRWLockExclusive(&m_liveResLock); }
 	float                MeasuredRenderFps() const { return m_presenter.MeasuredRenderFps(); }
 	float                TakeMaxFrameDtMs() { return m_presenter.TakeMaxFrameDtMs(); }
 	uint32_t             TakeReplayCount() { return m_presenter.TakeReplayCount(); }
@@ -811,7 +819,10 @@ private:
 	std::unordered_set<D11IndexBuffer9 *>  m_liveIbs;
 	std::unordered_set<D11VertexShader9 *> m_liveVs;
 	std::unordered_set<D11PixelShader9 *>  m_livePs;
+	std::unordered_set<D11Surface9 *>      m_liveShadowSurfs;
 	std::unordered_map<DWORD, D11VertexDecl9 *> m_fvfDeclCache;
+	std::atomic<uint32_t>                  m_deviceGen{ 1u };
+	void                                 (*m_hostShutdownFn)() = nullptr;
 };
 
 } // namespace mc::gfx

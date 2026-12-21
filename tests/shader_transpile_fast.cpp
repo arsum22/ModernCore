@@ -76,6 +76,45 @@ int main()
 		std::puts("FAIL: missing DXBC magic on alpha-test PS");
 		return 1;
 	}
-	std::puts("shader_transpile_fast: PASS (REP+texld direct [unroll] + LEVEL1)");
+
+	// SM 3.0 VS exercising D3DSIO_DST and D3DSIO_SGN (F3.7 regression).
+	const std::vector<DWORD> vsDstSgn = {
+		D3DVS_VERSION(3, 0),
+		// dcl_position0 v0
+		InstToken(D3DSIO_DCL, 2), 0x80000000u, RegToken(D3DSPR_INPUT, 0, 0, true),
+		// dcl_position0 o0
+		InstToken(D3DSIO_DCL, 2), 0x80000000u, RegToken(D3DSPR_OUTPUT, 0, 0, true),
+		// dst r0, v0, c0
+		InstToken(D3DSIO_DST, 3), RegToken(D3DSPR_TEMP, 0, 0, true), RegToken(D3DSPR_INPUT, 0), RegToken(D3DSPR_CONST, 0),
+		// sgn r1, r0, r2, r3
+		InstToken(D3DSIO_SGN, 4), RegToken(D3DSPR_TEMP, 1, 0, true), RegToken(D3DSPR_TEMP, 0),
+		RegToken(D3DSPR_TEMP, 2), RegToken(D3DSPR_TEMP, 3),
+		// mov o0, r1
+		InstToken(D3DSIO_MOV, 2), RegToken(D3DSPR_OUTPUT, 0, 0, true), RegToken(D3DSPR_TEMP, 1),
+		D3DVS_END(),
+	};
+	mc::gfx::TranspiledShader outVs{};
+	if (!mc::gfx::TranspileD3D9Shader(nullptr, vsDstSgn.data(), vsDstSgn.size(), outVs, false) ||
+	    outVs.dxbc.size() < 4 || std::memcmp(outVs.dxbc.data(), "DXBC", 4) != 0) {
+		std::puts("FAIL: TranspileD3D9Shader failed on SM3 VS with DST+SGN");
+		return 1;
+	}
+
+	// SM 1.4 PS exercising D3DSIO_CND (4 params with zeroed SM1 length field, F3.7 regression).
+	const std::vector<DWORD> psCnd14 = {
+		D3DPS_VERSION(1, 4),
+		// cnd r0, r0, c0, c1  (SM 1.x encodes nParam=0 in instruction token; parser must decode 4 params)
+		InstToken(D3DSIO_CND, 0), RegToken(D3DSPR_TEMP, 0, 0, true), RegToken(D3DSPR_TEMP, 0),
+		RegToken(D3DSPR_CONST, 0), RegToken(D3DSPR_CONST, 1),
+		D3DPS_END(),
+	};
+	mc::gfx::TranspiledShader outCnd{};
+	if (!mc::gfx::TranspileD3D9Shader(nullptr, psCnd14.data(), psCnd14.size(), outCnd, false) ||
+	    outCnd.dxbc.size() < 4 || std::memcmp(outCnd.dxbc.data(), "DXBC", 4) != 0) {
+		std::puts("FAIL: TranspileD3D9Shader failed on SM1.4 PS with CND");
+		return 1;
+	}
+
+	std::puts("shader_transpile_fast: PASS (REP+texld, SM3 DST+SGN, SM1.4 CND)");
 	return 0;
 }

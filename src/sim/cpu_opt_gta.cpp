@@ -684,38 +684,49 @@ int HookIatRegOpenKeyEx(HMODULE hMod, RegOpenKeyExAFn hkA, RegOpenKeyExAFn *orig
 {
 	if (!hMod) return 0;
 	auto *base = reinterpret_cast<uint8_t *>(hMod);
-	const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
-	if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) return 0;
-	const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
-	if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
-	const auto &impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-	if (impDir.VirtualAddress == 0u || impDir.Size == 0u) return 0;
+	if (!IsReadableRange(base, sizeof(IMAGE_DOS_HEADER))) return 0;
 	int mask = 0;
-	const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + impDir.VirtualAddress);
-	for (; imp->Name != 0u; ++imp) {
-		if (!imp->OriginalFirstThunk || !imp->FirstThunk) continue;
-		const auto *origThunk = reinterpret_cast<const IMAGE_THUNK_DATA32 *>(base + imp->OriginalFirstThunk);
-		auto       *iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + imp->FirstThunk);
-		for (; origThunk->u1.AddressOfData != 0u; ++origThunk, ++iatThunk) {
-			if (IMAGE_SNAP_BY_ORDINAL32(origThunk->u1.Ordinal)) continue;
-			const auto *byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + origThunk->u1.AddressOfData);
-			const char *fnName = reinterpret_cast<const char *>(byName->Name);
-			const bool isA = (hkA && origA && !(mask & 1) && strcmp(fnName, "RegOpenKeyExA") == 0);
-			const bool isW = (hkW && origW && !(mask & 2) && strcmp(fnName, "RegOpenKeyExW") == 0);
-			if (!isA && !isW) continue;
-			DWORD oldProt = 0;
-			if (!VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), PAGE_READWRITE, &oldProt)) continue;
-			if (isA) {
-				*origA = reinterpret_cast<RegOpenKeyExAFn>(static_cast<uintptr_t>(iatThunk->u1.Function));
-				iatThunk->u1.Function = static_cast<DWORD>(reinterpret_cast<uintptr_t>(hkA));
-				mask |= 1;
-			} else {
-				*origW = reinterpret_cast<RegOpenKeyExWFn>(static_cast<uintptr_t>(iatThunk->u1.Function));
-				iatThunk->u1.Function = static_cast<DWORD>(reinterpret_cast<uintptr_t>(hkW));
-				mask |= 2;
+	__try {
+		const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+		if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) return 0;
+		const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
+		if (!IsReadableRange(nt, sizeof(IMAGE_NT_HEADERS32)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+		const auto &impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+		if (impDir.VirtualAddress == 0u || impDir.Size == 0u) return 0;
+		const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + impDir.VirtualAddress);
+		for (; IsReadableRange(imp, sizeof(IMAGE_IMPORT_DESCRIPTOR)) && imp->Name != 0u; ++imp) {
+			if (!imp->OriginalFirstThunk || !imp->FirstThunk) continue;
+			const auto *origThunk = reinterpret_cast<const IMAGE_THUNK_DATA32 *>(base + imp->OriginalFirstThunk);
+			auto       *iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + imp->FirstThunk);
+			for (; IsReadableRange(origThunk, sizeof(IMAGE_THUNK_DATA32)) &&
+			       IsReadableRange(iatThunk, sizeof(IMAGE_THUNK_DATA32)) &&
+			       origThunk->u1.AddressOfData != 0u; ++origThunk, ++iatThunk) {
+				if (IMAGE_SNAP_BY_ORDINAL32(origThunk->u1.Ordinal)) continue;
+				const auto *byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + origThunk->u1.AddressOfData);
+				if (!IsReadableRange(byName, 16u)) continue;
+				const char *fnName = reinterpret_cast<const char *>(byName->Name);
+				const bool isA = (hkA && origA && !(mask & 1) && strcmp(fnName, "RegOpenKeyExA") == 0);
+				const bool isW = (hkW && origW && !(mask & 2) && strcmp(fnName, "RegOpenKeyExW") == 0);
+				if (!isA && !isW) continue;
+				DWORD oldProt = 0;
+				if (!VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), PAGE_READWRITE, &oldProt)) continue;
+				if (isA) {
+					InterlockedExchangePointer(reinterpret_cast<void *volatile *>(origA),
+					                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk->u1.Function)));
+					InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk->u1.Function),
+					                    static_cast<LONG>(reinterpret_cast<uintptr_t>(hkA)));
+					mask |= 1;
+				} else {
+					InterlockedExchangePointer(reinterpret_cast<void *volatile *>(origW),
+					                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk->u1.Function)));
+					InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk->u1.Function),
+					                    static_cast<LONG>(reinterpret_cast<uintptr_t>(hkW)));
+					mask |= 2;
+				}
+				VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), oldProt, &oldProt);
 			}
-			VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), oldProt, &oldProt);
 		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
 	}
 	return mask;
 }

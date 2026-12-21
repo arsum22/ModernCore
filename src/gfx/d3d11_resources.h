@@ -366,6 +366,10 @@ public:
 		if (m_roDsv) { m_roDsv->Release(); m_roDsv = nullptr; }
 		if (m_srv)   m_srv->Release();
 		m_tex = newTex; m_rtv = newRtv; m_dsv = newDsv; m_srv = newSrv;
+		if (!newTex) {
+			m_pooledShadow = false;
+			m_shadowDeviceGen = 0u;
+		}
 		m_gpuWritten = false;
 	}
 	UINT                      SampleCount() const { return m_sampleCount; }
@@ -418,6 +422,7 @@ private:
 	bool                      m_trimQueued   = false;
 	bool                      m_needsFullInit = false;
 	bool                      m_pooledShadow = false;
+	uint32_t                  m_shadowDeviceGen = 0u;
 	DXGI_FORMAT               m_shadowFmt    = DXGI_FORMAT_UNKNOWN;
 	RECT                      m_lockRect{};
 	RawByteBuf                m_cpuBuf;

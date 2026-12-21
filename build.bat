@@ -44,6 +44,7 @@ if /I "%~1"=="offline" (
 set "OBJ_DIR=%OUT_DIR%\obj"
 set "OUT_ASI=%OUT_DIR%\ModernCore.asi"
 if not exist "%OBJ_DIR%" mkdir "%OBJ_DIR%"
+if exist "%OBJ_DIR%\*.obj" del /q "%OBJ_DIR%\*.obj"
 
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\write_msvc_sources.ps1 -RepoRoot . -OutputPath "%OUT_DIR%\compile_sources.rsp" -BuildInfoPath "%OUT_DIR%\build_identity.h" || exit /b 1
 

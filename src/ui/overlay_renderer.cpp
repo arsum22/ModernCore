@@ -22,7 +22,6 @@ namespace {
 constexpr uint32_t kColHudOutline = 0xE0000000u;
 constexpr uint32_t kColHudValue   = 0xFAFAF7F5u;
 constexpr uint32_t kColHudLabel   = 0xFAD6CCC2u;
-constexpr uint32_t kColHudWarn    = 0xFA3BA9E5u;
 
 constexpr uint32_t kHudFontAtlasX = 8u;
 constexpr uint32_t kHudFontAtlasY = 0u;
@@ -97,24 +96,8 @@ float4 OvPSMain(VsOut i) : SV_TARGET {
 		float s = saturate(i.uv.x);
 		return float4(i.col.rgb, i.col.a * s * s);
 	}
-	if (i.params.w < 0.0f) {
-		float4 t = g_atlas.Sample(g_samp, i.uv);
-		return float4(i.col.rgb * t.rgb, i.col.a * t.a);
-	}
-	float2 he  = i.params.xy;
-	float  rad = min(i.params.z, min(he.x, he.y));
-	float2 q   = abs(i.uv) - (he - rad);
-	float  d   = length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f) - rad;
-	float  cov;
-	if (i.params.w > 0.0f) {
-		float halfSw = max(i.params.w * 0.5f, 0.55f);
-		float aa = 0.50f;
-		cov = 1.0f - smoothstep(halfSw - aa, halfSw + aa, abs(d + halfSw));
-	} else {
-		float aa = 0.55f;
-		cov = 1.0f - smoothstep(-aa, aa, d);
-	}
-	return float4(i.col.rgb, i.col.a * cov);
+	float4 t = g_atlas.Sample(g_samp, i.uv);
+	return float4(i.col.rgb * t.rgb, i.col.a * t.a);
 }
 )";
 #else
@@ -348,24 +331,6 @@ void NativeUiRenderer::PushHorizShadow(float x, float y, float w, float h, uint3
 	PushQuadRaw(x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, -2.0f, col);
 }
 
-void NativeUiRenderer::PushRoundRect(float x, float y, float w, float h, float rad, uint32_t col)
-{
-	if (w <= 0.0f || h <= 0.0f) return;
-	const float hx = w * 0.5f, hy = h * 0.5f;
-	constexpr float m = 1.0f;
-	PushQuadRaw(x - m, y - m, w + m * 2.0f, h + m * 2.0f,
-	            -hx - m, -hy - m, hx + m, hy + m, hx, hy, rad, 0.0f, col);
-}
-
-void NativeUiRenderer::PushRoundBorder(float x, float y, float w, float h, float rad, float strokeW, uint32_t col)
-{
-	if (w <= 0.0f || h <= 0.0f || strokeW <= 0.0f) return;
-	const float hx = w * 0.5f, hy = h * 0.5f;
-	constexpr float m = 1.0f;
-	PushQuadRaw(x - m, y - m, w + m * 2.0f, h + m * 2.0f,
-	            -hx - m, -hy - m, hx + m, hy + m, hx, hy, rad, strokeW, col);
-}
-
 void NativeUiRenderer::PushSocialIcon(int32_t iconIdx, float x, float y, float sz, uint32_t col)
 {
 	if (iconIdx < 0 || iconIdx >= 4) return;
@@ -546,19 +511,19 @@ float NativeUiRenderer::CenteredTextY(int fontIdx, float boxY, float boxH) const
 	return floorf(boxY + boxH * 0.5f - (m_ascent[fontIdx] - m_capH[fontIdx] * 0.5f) + 0.5f);
 }
 
-float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol,
+float NativeUiRenderer::PushBitmapHudLine(UINT hudAreaW, UINT swapW, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol,
                                           int tgLinkStart, int tgLinkLen, bool tgHovered)
 {
 	int len = static_cast<int>(strlen(line));
 	if (len <= 0) return 0.0f;
 	if (len > 140) len = 140;
 
-	const float scale  = (static_cast<float>(len) * 12.0f > static_cast<float>(sw) - 16.0f) ? 1.0f : 2.0f;
+	const float scale  = (static_cast<float>(len) * 12.0f > static_cast<float>(hudAreaW) - 16.0f) ? 1.0f : 2.0f;
 	const float cellW  = 6.0f * scale;
 	const float glyphW = 5.0f * scale;
 	const float glyphH = 7.0f * scale;
 	const float totalW = static_cast<float>(len) * cellW - scale;
-	const float startX = floorf((static_cast<float>(sw) - totalW) * 0.5f);
+	const float startX = floorf((static_cast<float>(hudAreaW) - totalW) * 0.5f);
 	const float startY = floorf(bottomY - glyphH);
 
 	if (tgLinkStart >= 0 && tgLinkLen > 0 && tgLinkStart + tgLinkLen <= len) {
@@ -566,7 +531,7 @@ float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const
 		const float lx1 = lx0 + static_cast<float>(tgLinkLen) * cellW - scale;
 		SetHudTgLinkRect(static_cast<int32_t>(lx0), static_cast<int32_t>(startY),
 		                 static_cast<int32_t>(lx1), static_cast<int32_t>(startY + glyphH),
-		                 static_cast<int32_t>(sw), static_cast<int32_t>(sh));
+		                 static_cast<int32_t>(swapW), static_cast<int32_t>(sh));
 		if (tgHovered) {
 			const float uy = startY + glyphH + 2.0f;
 			PushRect(lx0 - 1.0f, uy - 1.0f, (lx1 - lx0) + 2.0f, scale + 2.0f, kColHudOutline);
@@ -605,7 +570,7 @@ float NativeUiRenderer::PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const
 	return glyphH;
 }
 
-void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t)
+void NativeUiRenderer::RenderHud(UINT hudAreaW, UINT swapW, UINT sh, const TelemetrySnapshot &t)
 {
 	const ULONGLONG now = GetTickCount64();
 	if (!m_hudLine[0] || (now - m_lastHudTick) >= 250u) {
@@ -652,7 +617,7 @@ void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t)
 	const int tgLen   = static_cast<int>(sizeof(kTgTag) - 1u);
 	const bool tgHov  = IsHudTgLinkHovered();
 	m_lastTgHovered   = tgHov;
-	PushBitmapHudLine(sw, sh, curBottomY, m_hudLine, 0u, tgStart, tgLen, tgHov);
+	PushBitmapHudLine(hudAreaW, swapW, sh, curBottomY, m_hudLine, 0u, tgStart, tgLen, tgHov);
 }
 
 void NativeUiRenderer::RecordDrawCommands(ID3D11DeviceContext *target, ID3D11RenderTargetView *bbRtv,
@@ -724,7 +689,7 @@ void NativeUiRenderer::Render(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D1
 				if (tmpLo.panelRect.x >= 320.0f)
 					hudSw = static_cast<UINT>(tmpLo.panelRect.x);
 			}
-			RenderHud(hudSw, sh, t);
+			RenderHud(hudSw, sw, sh, t);
 		}
 		if (st.menuOpen)
 			RenderDrawer(sw, sh, t, st);

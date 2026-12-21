@@ -275,8 +275,12 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	if (buffer.written.exchange(true, std::memory_order_relaxed))
 		return;
 
-	HANDLE hf = CreateFileA(CrashLogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-	                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const wchar_t *logW = LogPathW();
+	HANDLE hf = (logW && logW[0] != L'\0')
+		? CreateFileW(logW, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+		              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)
+		: CreateFileA(CrashLogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+		              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (hf != INVALID_HANDLE_VALUE) {
 		SetFilePointer(hf, 0, nullptr, FILE_END);
 		const CONTEXT &c = *ep->ContextRecord;
@@ -338,12 +342,18 @@ LONG WINAPI FallbackTopLevelFilter(EXCEPTION_POINTERS *ep)
 
 // Lightweight background Hang Watchdog: detects SimThread freeze/deadlock (>= 8s without Present)
 // and captures both SimThread + RenderThread stack traces automatically.
+struct HangWatchdogCtx {
+	HANDLE  stopEv    = nullptr;
+	HANDLE  simThread = nullptr;
+	HANDLE  renThread = nullptr;
+	HWND    hwnd      = nullptr;
+	HMODULE selfMod   = nullptr;
+};
+
 std::atomic<uint64_t> g_simBeatMs{ 0 };
-std::atomic<bool>     g_wdStop{ false };
-HANDLE                g_wdThread     = nullptr;
-HANDLE                g_wdSimThread  = nullptr;
-HANDLE                g_wdRenThread  = nullptr;
-HWND                  g_wdHwnd       = nullptr;
+SRWLOCK               g_wdLock    = SRWLOCK_INIT;
+HANDLE                g_wdThread  = nullptr;
+HANDLE                g_wdStopEv  = nullptr;
 
 bool CaptureThreadContextSafe(HANDLE hThread, CONTEXT &outCtx)
 {
@@ -357,26 +367,28 @@ bool CaptureThreadContextSafe(HANDLE hThread, CONTEXT &outCtx)
 	return ok;
 }
 
-DWORD WINAPI HangWatchdogProc(LPVOID)
+DWORD WINAPI HangWatchdogProc(LPVOID param)
 {
+	auto *ctx = static_cast<HangWatchdogCtx *>(param);
+	if (!ctx) return 0;
 	HangWatchdogWindow window;
 
-	while (!g_wdStop.load(std::memory_order_acquire)) {
-		Sleep(2000);
-		if (g_wdStop.load(std::memory_order_acquire))
+	for (;;) {
+		const DWORD wr = WaitForSingleObject(ctx->stopEv, 2000);
+		if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED)
 			break;
 
 		const uint64_t beat = g_simBeatMs.load(std::memory_order_acquire);
 		const uint64_t now = GetTickCount64();
-		const uint64_t stallMs = window.Observe(now, beat, g_wdHwnd && IsIconic(g_wdHwnd));
+		const uint64_t stallMs = window.Observe(now, beat, ctx->hwnd && IsIconic(ctx->hwnd));
 		if (!stallMs) continue;
-		const bool foreground = g_wdHwnd && GetForegroundWindow() == g_wdHwnd;
+		const bool foreground = ctx->hwnd && GetForegroundWindow() == ctx->hwnd;
 		const auto progress = g_stallProgress.Sample(static_cast<uint32_t>(now));
 
 		CONTEXT simCtx{};
 		CONTEXT renCtx{};
-		const bool gotSim = CaptureThreadContextSafe(g_wdSimThread, simCtx);
-		const bool gotRen = CaptureThreadContextSafe(g_wdRenThread, renCtx);
+		const bool gotSim = CaptureThreadContextSafe(ctx->simThread, simCtx);
+		const bool gotRen = CaptureThreadContextSafe(ctx->renThread, renCtx);
 
 		char simLoc[320] = "unknown";
 		char renLoc[320] = "unknown";
@@ -389,8 +401,12 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 		            static_cast<double>(stallMs) * 0.001, simLoc, renLoc);
 		LogWarn("%s", summary);
 
-		HANDLE hf = CreateFileA(CrashLogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-		                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const wchar_t *logW = LogPathW();
+		HANDLE hf = (logW && logW[0] != L'\0')
+			? CreateFileW(logW, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+			              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)
+			: CreateFileA(CrashLogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+			              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (hf != INVALID_HANDLE_VALUE) {
 			SetFilePointer(hf, 0, nullptr, FILE_END);
 			char hdr[768];
@@ -419,6 +435,12 @@ DWORD WINAPI HangWatchdogProc(LPVOID)
 		}
 		IssueReportNotifyCrashImmediate(summary);
 	}
+	HMODULE selfMod = ctx->selfMod;
+	if (ctx->simThread) CloseHandle(ctx->simThread);
+	if (ctx->renThread) CloseHandle(ctx->renThread);
+	if (ctx->stopEv)    CloseHandle(ctx->stopEv);
+	delete ctx;
+	if (selfMod) FreeLibraryAndExitThread(selfMod, 0);
 	return 0;
 }
 
@@ -565,21 +587,46 @@ void SehProbeLeave() noexcept { if (g_sehProbeDepth > 0u) --g_sehProbeDepth; }
 
 void HangWatchdogStart(void *hwnd, void *renderThread)
 {
-	if (g_wdThread)
+	AcquireSRWLockExclusive(&g_wdLock);
+	if (g_wdThread) {
+		ReleaseSRWLockExclusive(&g_wdLock);
 		return;
-	g_stallProgress.Reset();
-	g_wdHwnd = static_cast<HWND>(hwnd);
+	}
+	HANDLE stopEvHost = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	HANDLE stopEvWorker = nullptr;
+	if (!stopEvHost || !DuplicateHandle(GetCurrentProcess(), stopEvHost, GetCurrentProcess(),
+	                                    &stopEvWorker, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		if (stopEvHost) CloseHandle(stopEvHost);
+		ReleaseSRWLockExclusive(&g_wdLock);
+		return;
+	}
+	auto *ctx = new HangWatchdogCtx{};
+	ctx->stopEv = stopEvWorker;
+	ctx->hwnd   = static_cast<HWND>(hwnd);
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
-	                &g_wdSimThread, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
+	                &ctx->simThread, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
 	if (renderThread) {
 		DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(renderThread), GetCurrentProcess(),
-		                &g_wdRenThread, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
+		                &ctx->renThread, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
 	}
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+	                   reinterpret_cast<LPCWSTR>(&HangWatchdogProc), &ctx->selfMod);
+	g_stallProgress.Reset();
 	g_simBeatMs.store(GetTickCount64(), std::memory_order_release);
-	g_wdStop.store(false, std::memory_order_release);
-	g_wdThread = CreateThread(nullptr, 0, HangWatchdogProc, nullptr, 0, nullptr);
-	if (g_wdThread)
-		SetThreadPriority(g_wdThread, THREAD_PRIORITY_BELOW_NORMAL);
+	HANDLE th = CreateThread(nullptr, 0, HangWatchdogProc, ctx, 0, nullptr);
+	if (th) {
+		SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
+		g_wdThread = th;
+		g_wdStopEv = stopEvHost;
+	} else {
+		if (ctx->selfMod) FreeLibrary(ctx->selfMod);
+		if (ctx->simThread) CloseHandle(ctx->simThread);
+		if (ctx->renThread) CloseHandle(ctx->renThread);
+		if (ctx->stopEv) CloseHandle(ctx->stopEv);
+		delete ctx;
+		CloseHandle(stopEvHost);
+	}
+	ReleaseSRWLockExclusive(&g_wdLock);
 }
 
 void HangWatchdogBeat()
@@ -590,15 +637,21 @@ void HangWatchdogBeat()
 
 void HangWatchdogStop()
 {
-	g_wdStop.store(true, std::memory_order_release);
-	if (g_wdThread) {
-		WaitForSingleObject(g_wdThread, 2500);
-		CloseHandle(g_wdThread);
-		g_wdThread = nullptr;
+	HANDLE th = nullptr;
+	HANDLE ev = nullptr;
+	AcquireSRWLockExclusive(&g_wdLock);
+	th = g_wdThread; g_wdThread = nullptr;
+	ev = g_wdStopEv; g_wdStopEv = nullptr;
+	ReleaseSRWLockExclusive(&g_wdLock);
+
+	if (ev) {
+		SetEvent(ev);
+		CloseHandle(ev);
 	}
-	if (g_wdSimThread) { CloseHandle(g_wdSimThread); g_wdSimThread = nullptr; }
-	if (g_wdRenThread) { CloseHandle(g_wdRenThread); g_wdRenThread = nullptr; }
-	g_wdHwnd = nullptr;
+	if (th) {
+		WaitForSingleObject(th, 2500);
+		CloseHandle(th);
+	}
 	g_simBeatMs.store(0, std::memory_order_release);
 }
 

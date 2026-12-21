@@ -230,7 +230,8 @@ D11Surface9::~D11Surface9()
 		m_dcBmp = nullptr;
 	}
 	if (m_dev) {
-		if (m_pooledShadow && m_tex && !m_rtv && !m_dsv) {
+		if (m_shadowDeviceGen != 0u) m_dev->UnregisterLiveShadowSurf(this);
+		if (m_pooledShadow && m_tex && !m_rtv && !m_dsv && m_shadowDeviceGen == m_dev->DeviceGen()) {
 			m_dev->RecycleShadowTex(m_tex, m_srv, m_desc.Width, m_desc.Height, m_shadowFmt);
 			m_tex = nullptr;
 			m_srv = nullptr;
@@ -359,10 +360,22 @@ void D11Surface9::MarkGpuWritten()
 
 void D11Surface9::RetireReadShadow()
 {
-	m_dev->RecycleShadowTex(m_tex, m_srv, m_desc.Width, m_desc.Height, m_shadowFmt);
+	if (m_dev) {
+		if (m_shadowDeviceGen != 0u) m_dev->UnregisterLiveShadowSurf(this);
+		if (m_shadowDeviceGen == m_dev->DeviceGen()) {
+			m_dev->RecycleShadowTex(m_tex, m_srv, m_desc.Width, m_desc.Height, m_shadowFmt);
+		} else {
+			m_dev->DeferRelease(m_srv);
+			m_dev->DeferRelease(m_tex);
+		}
+	} else {
+		if (m_srv) m_srv->Release();
+		if (m_tex) m_tex->Release();
+	}
 	m_tex = nullptr;
 	m_srv = nullptr;
 	m_pooledShadow = false;
+	m_shadowDeviceGen = 0u;
 	m_keepCpuBuf = true;
 }
 
@@ -372,7 +385,7 @@ void D11Surface9::AttachGpuShadowTex(ID3D11Texture2D *tex, ID3D11ShaderResourceV
 	if (tex) tex->AddRef();
 	if (srv) srv->AddRef();
 	if (m_dev) {
-		if (m_pooledShadow && m_tex && !m_rtv && !m_dsv) {
+		if (m_pooledShadow && m_tex && !m_rtv && !m_dsv && m_shadowDeviceGen == m_dev->DeviceGen()) {
 			m_dev->RecycleShadowTex(m_tex, m_srv, m_desc.Width, m_desc.Height, m_shadowFmt);
 		} else {
 			m_dev->DeferRelease(m_srv);
@@ -386,6 +399,17 @@ void D11Surface9::AttachGpuShadowTex(ID3D11Texture2D *tex, ID3D11ShaderResourceV
 	m_srv          = srv;
 	m_pooledShadow = pooled;
 	m_shadowFmt    = fmt;
+	if (m_dev) {
+		if (tex) {
+			m_shadowDeviceGen = m_dev->DeviceGen();
+			m_dev->RegisterLiveShadowSurf(this);
+		} else if (m_shadowDeviceGen != 0u) {
+			m_shadowDeviceGen = 0u;
+			m_dev->UnregisterLiveShadowSurf(this);
+		}
+	} else {
+		m_shadowDeviceGen = 0u;
+	}
 	if (HasInflightUploads() && m_dev) m_dev->DrainStaticTexUploads();
 	m_cpuBuf.clear();
 }
@@ -1017,6 +1041,13 @@ HRESULT STDMETHODCALLTYPE D11Texture9::UnlockRect(UINT Level)
 
 bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
+	const bool hadSrvMip0 = (m_srvMip0 != nullptr);
+	for (D11Surface9 *s : m_surfs)
+		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	if (m_srvMip0) { m_srvMip0->Release(); m_srvMip0 = nullptr; }
+	if (m_srv)     { m_srv->Release();     m_srv     = nullptr; }
+	if (m_tex)     { m_tex->Release();     m_tex     = nullptr; }
+	m_poolable = false;
 	if (!dev) return false;
 	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
 	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_w, m_h);
@@ -1045,7 +1076,7 @@ bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ct
 	if (FAILED(dev->CreateShaderResourceView(newTex, &sd, &newSrv)) || !newSrv) {
 		newTex->Release(); return false;
 	}
-	if (m_srvMip0) {
+	if (hadSrvMip0) {
 		sd.Texture2D.MipLevels = 1u;
 		dev->CreateShaderResourceView(newTex, &sd, &newSrvMip0);
 	}
@@ -1077,11 +1108,7 @@ bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ct
 		if (rtv) rtv->Release();
 		if (dsv) dsv->Release();
 	}
-	if (m_srvMip0) m_srvMip0->Release();
-	if (m_srv) m_srv->Release();
-	if (m_tex) m_tex->Release();
 	m_tex = newTex; m_srv = newSrv; m_srvMip0 = newSrvMip0;
-	m_poolable = false;
 	++m_contentRev;
 	return true;
 }
@@ -1163,6 +1190,10 @@ ULONG STDMETHODCALLTYPE D11CubeTexture9::Release()
 
 bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	for (D11Surface9 *s : m_surfs)
+		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	if (m_srv) { m_srv->Release(); m_srv = nullptr; }
+	if (m_tex) { m_tex->Release(); m_tex = nullptr; }
 	if (!dev) return false;
 	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
 	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_edge, m_edge);
@@ -1191,8 +1222,6 @@ bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev)
 		s->ResetDeviceViews(newTex, rtv, nullptr, newSrv);
 		if (rtv) rtv->Release();
 	}
-	if (m_srv) m_srv->Release();
-	if (m_tex) m_tex->Release();
 	m_tex = newTex; m_srv = newSrv;
 	return true;
 }

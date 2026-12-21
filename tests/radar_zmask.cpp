@@ -45,6 +45,7 @@ namespace mc {
 Config g_cfg{};
 std::atomic<bool> g_debugSessionActive{ false };
 const char *PluginDir() { return ""; }
+const wchar_t *PluginDirW() { return L""; }
 void LogInfo(const char *, ...) {}
 void LogWarn(const char *fmt, ...)
 {

@@ -45,6 +45,7 @@ jobs:
         shell: cmd
         run: |
           call build.bat || exit /b 1
+          call build.bat offline || exit /b 1
 
       - name: Build & run unit tests
         shell: cmd

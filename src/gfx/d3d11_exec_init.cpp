@@ -930,9 +930,23 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			if (scanOnMain) noteMainWriteForCf();
 			bool flatUp2d = false;
 			if (scanOnMain && !scanStencilEn && IsRhwPosAtZero(scanDecl, scanFvf)) {
-				const uint32_t vOff = (hdr->op == CmdOp::DrawUP) ? static_cast<const CmdDrawUP *>(pay)->arenaOff : static_cast<const CmdDrawIndexedUP *>(pay)->vertArenaOff;
-				const uint32_t vLen = (hdr->op == CmdOp::DrawUP) ? static_cast<const CmdDrawUP *>(pay)->vertBytes : static_cast<const CmdDrawIndexedUP *>(pay)->vertBytes;
-				if (vLen >= 16u) if (const auto *vf = reinterpret_cast<const float *>(buf.ArenaPtr(vOff))) flatUp2d = (vf[2] <= 1e-4f || fabsf(vf[3] - 1.0f) < 1e-3f);
+				const bool isUp = (hdr->op == CmdOp::DrawUP);
+				const uint32_t vOff = isUp ? static_cast<const CmdDrawUP *>(pay)->arenaOff : static_cast<const CmdDrawIndexedUP *>(pay)->vertArenaOff;
+				const uint32_t vLen = isUp ? static_cast<const CmdDrawUP *>(pay)->vertBytes : static_cast<const CmdDrawIndexedUP *>(pay)->vertBytes;
+				const uint32_t vStr = isUp ? static_cast<const CmdDrawUP *>(pay)->stride : static_cast<const CmdDrawIndexedUP *>(pay)->stride;
+				if (vLen >= 16u && vStr >= 16u) {
+					const uint32_t vCnt = vLen / vStr;
+					if (vCnt > 0u && vCnt <= 64u) {
+						if (const uint8_t *vp = buf.ArenaPtr(vOff)) {
+							bool allFlatZ = true;
+							for (uint32_t vi = 0u; vi < vCnt; ++vi) {
+								const auto *vf = reinterpret_cast<const float *>(vp + vi * vStr);
+								if (!(vf[2] <= 1e-4f)) { allFlatZ = false; break; }
+							}
+							flatUp2d = allFlatZ;
+						}
+					}
+				}
 			}
 			noteMsaa2dDraw(cmdOff, false, flatUp2d); recordHudDraw(cmdOff, hdr->size, isHudDrawEligible());
 			if (!decidedFirst && scanOnMain) { if (sawMainZClear && sawOpaqueSkybox) info.overwritesMainFirst = true; decidedFirst = true; }

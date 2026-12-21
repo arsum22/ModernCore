@@ -283,6 +283,8 @@ bool PatchInlineJump5(void *targetFn, void *hook, void **origTrampoline)
 		int32_t oldRel = 0;
 		memcpy(&oldRel, target - 4, 4);
 		void *oldTarget = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(target) + static_cast<intptr_t>(oldRel));
+		if (oldTarget == hook) return true;
+		if (!IsExecutableCodeAddr(reinterpret_cast<uintptr_t>(oldTarget))) return false;
 		if (origTrampoline)
 			*origTrampoline = oldTarget;
 		const int32_t newRel = static_cast<int32_t>(
@@ -299,6 +301,8 @@ bool PatchInlineJump5(void *targetFn, void *hook, void **origTrampoline)
 		int32_t oldRel = 0;
 		memcpy(&oldRel, target + 1, 4);
 		void *oldTarget = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(target + 5) + static_cast<intptr_t>(oldRel));
+		if (oldTarget == hook) return true;
+		if (!IsExecutableCodeAddr(reinterpret_cast<uintptr_t>(oldTarget))) return false;
 		if (origTrampoline)
 			*origTrampoline = oldTarget;
 		const int32_t rel = Rel32(reinterpret_cast<uintptr_t>(target), reinterpret_cast<uintptr_t>(hook));
@@ -314,6 +318,9 @@ bool PatchInlineJump5(void *targetFn, void *hook, void **origTrampoline)
 		void **slot = nullptr;
 		memcpy(&slot, target + 2, 4);
 		if (!slot || !IsReadableRange(slot, sizeof(void *)) || !*slot)
+			return false;
+		if (*slot == hook) return true;
+		if (!IsExecutableCodeAddr(reinterpret_cast<uintptr_t>(*slot)))
 			return false;
 		if (origTrampoline)
 			*origTrampoline = *slot;
@@ -409,20 +416,26 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 
 	// If another mod already placed a detour at addr (E9 rel32, EB F9 hotpatch, push+ret, or jmp [mem32]),
 	// chain cleanly onto its target so both mods coexist.
+	const uintptr_t hookAddr = reinterpret_cast<uintptr_t>(hook);
 	if (target[0] == 0xE9) {
 		uint8_t cur5[5]{};
 		memcpy(cur5, target, 5);
 		int32_t oldRel = 0;
 		memcpy(&oldRel, cur5 + 1, 4);
 		const uintptr_t oldTgt = addr + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(oldRel));
+		if (oldTgt == hookAddr) return true;
 		if (!IsExecutableCodeAddr(oldTgt))
 			return false;
 		if (origTrampoline)
 			*origTrampoline = reinterpret_cast<void *>(oldTgt);
 		uint8_t jmp[5] = { 0xE9 };
-		const int32_t rel = Rel32(addr, reinterpret_cast<uintptr_t>(hook));
+		const int32_t rel = Rel32(addr, hookAddr);
 		memcpy(jmp + 1, &rel, 4);
-		return PatchBytes(addr, cur5, jmp, 5);
+		if (!PatchBytes(addr, cur5, jmp, 5)) {
+			if (origTrampoline) *origTrampoline = nullptr;
+			return false;
+		}
+		return true;
 	}
 	if (target[0] == 0xEB && target[1] == 0xF9 && IsReadableRange(target - 5, 5) && target[-5] == 0xE9) {
 		uint8_t cur5[5]{};
@@ -430,12 +443,17 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 		int32_t oldRel = 0;
 		memcpy(&oldRel, cur5 + 1, 4);
 		const uintptr_t oldTgt = addr + static_cast<uintptr_t>(static_cast<intptr_t>(oldRel));
+		if (oldTgt == hookAddr) return true;
 		if (IsExecutableCodeAddr(oldTgt)) {
 			if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
 			uint8_t jmp[5] = { 0xE9 };
-			const int32_t rel = Rel32(addr - 5u, reinterpret_cast<uintptr_t>(hook));
+			const int32_t rel = Rel32(addr - 5u, hookAddr);
 			memcpy(jmp + 1, &rel, 4);
-			return PatchBytes(addr - 5u, cur5, jmp, 5);
+			if (!PatchBytes(addr - 5u, cur5, jmp, 5)) {
+				if (origTrampoline) *origTrampoline = nullptr;
+				return false;
+			}
+			return true;
 		}
 	}
 	if (copyLen >= 6 && target[0] == 0x68 && target[5] == 0xC3) {
@@ -443,12 +461,17 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 		memcpy(cur6, target, 6);
 		uintptr_t oldTgt = 0;
 		memcpy(&oldTgt, cur6 + 1, 4);
+		if (oldTgt == hookAddr) return true;
 		if (IsExecutableCodeAddr(oldTgt)) {
 			if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
 			uint8_t jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
-			const int32_t rel = Rel32(addr, reinterpret_cast<uintptr_t>(hook));
+			const int32_t rel = Rel32(addr, hookAddr);
 			memcpy(jmp + 1, &rel, 4);
-			return PatchBytes(addr, cur6, jmp, 6);
+			if (!PatchBytes(addr, cur6, jmp, 6)) {
+				if (origTrampoline) *origTrampoline = nullptr;
+				return false;
+			}
+			return true;
 		}
 	}
 	if (copyLen >= 6 && target[0] == 0xFF && target[1] == 0x25) {
@@ -457,13 +480,19 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 		uintptr_t slotAddr = 0, oldTgt = 0;
 		memcpy(&slotAddr, cur6 + 2, 4);
 		if (IsReadableRange(reinterpret_cast<const void *>(slotAddr), 4) &&
-		    SafeReadBytes(reinterpret_cast<const void *>(slotAddr), &oldTgt, 4) &&
-		    IsExecutableCodeAddr(oldTgt)) {
-			if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
-			uint8_t jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
-			const int32_t rel = Rel32(addr, reinterpret_cast<uintptr_t>(hook));
-			memcpy(jmp + 1, &rel, 4);
-			return PatchBytes(addr, cur6, jmp, 6);
+		    SafeReadBytes(reinterpret_cast<const void *>(slotAddr), &oldTgt, 4)) {
+			if (oldTgt == hookAddr) return true;
+			if (IsExecutableCodeAddr(oldTgt)) {
+				if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
+				uint8_t jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+				const int32_t rel = Rel32(addr, hookAddr);
+				memcpy(jmp + 1, &rel, 4);
+				if (!PatchBytes(addr, cur6, jmp, 6)) {
+					if (origTrampoline) *origTrampoline = nullptr;
+					return false;
+				}
+				return true;
+			}
 		}
 	}
 

@@ -501,7 +501,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			const float tickOver = floorf(3.0f * scale);
 			PushRect(tickX - 1.0f, tr.y - tickOver, 2.0f, tr.h + tickOver * 2.0f,
 			         ScaleAlpha(lit ? kColTextPrimary : kColPillActiveBg, alpha));
-		} else if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) {
+		} else if (d.kind == ControlKind::Segment3) {
 			PushText(2, rl.labelX + slideX, CenteredTextY(2, rl.rowRect.y, rl.rowRect.h),
 			         label, ScaleAlpha(kColTextPrimary, alpha));
 			DrawInfoIcon(infoR, st.hoverInfoRow == i, infoWarn, alpha);
@@ -511,7 +511,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			PushRect(gr.x, gr.y, gr.w, gr.h, ScaleAlpha(kColControlBg, alpha));
 			PushFlatBorder(*this, gr.x, gr.y, gr.w, gr.h, ScaleAlpha(rowHov ? kColControlEdgeHi : kColControlEdge, alpha));
 
-			const int32_t cnt = (d.kind == ControlKind::Segment3) ? 3 : 2;
+			constexpr int32_t cnt = 3;
 			const int32_t cur = GetSettingSegmentIndex(i);
 			for (int32_t k = 0; k < cnt; ++k) {
 				UiRect sr = rl.segRect[k];

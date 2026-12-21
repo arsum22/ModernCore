@@ -21,6 +21,15 @@
 
 namespace mc::gfx {
 
+namespace {
+std::atomic<bool> g_externalD3DCursorVisible{ false };
+}
+
+bool IsExternalD3DCursorVisible() noexcept
+{
+	return g_externalD3DCursorVisible.load(std::memory_order_acquire);
+}
+
 ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3DPRESENT_PARAMETERS &pp,
                                      UINT adapter, D3DDEVTYPE devType, DWORD behaviorFlags)
 	: m_parentD3D(parentD3D), m_hwnd(hwnd), m_pp(pp)
@@ -36,6 +45,7 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
 
 ProxyD3D11Device9::~ProxyD3D11Device9()
 {
+	g_externalD3DCursorVisible.store(false, std::memory_order_release);
 	m_mapReserve.Stop();
 	m_presenter.Drain();
 	DiscardAsyncUploads();
@@ -61,6 +71,11 @@ ProxyD3D11Device9::~ProxyD3D11Device9()
 	ClearScratchDsvPool(); ClearShadowTexPool(); if (m_blitTmpRtv) { m_blitTmpRtv->Release(); m_blitTmpRtv = nullptr; } if (m_blitTmpTex) { m_blitTmpTex->Release(); m_blitTmpTex = nullptr; }
 	ClearTex2DPool();
 	m_presenter.Shutdown();
+	if (m_hostShutdownFn) {
+		auto fn = m_hostShutdownFn;
+		m_hostShutdownFn = nullptr;
+		fn();
+	}
 	RestoreDisplayModeIfNeeded();
 	m_deferQueue.FlushAll();
 	ClearShadowTexPool();
@@ -392,6 +407,7 @@ BOOL STDMETHODCALLTYPE ProxyD3D11Device9::ShowCursor(BOOL bShow)
 	const BOOL prev = m_cursorVis;
 	m_cursorVis = bShow;
 	m_d3dCursorVis.store(bShow != FALSE, std::memory_order_release);
+	g_externalD3DCursorVisible.store(bShow != FALSE, std::memory_order_release);
 	m_presenter.SetCursorVisible(bShow != FALSE);
 	if (!bShow && !UiIsMenuOpen() && m_hwnd && m_presenter.IsAppActive() && GetForegroundWindow() == m_hwnd)
 		::SetCursor(nullptr);
@@ -604,7 +620,6 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 {
 	ID3D11Device *dev = m_presenter.Device();
-	ID3D11DeviceContext *ctx = m_presenter.ImmediateContext();
 	if (!dev) return;
 	std::vector<D11Texture9 *>      texs;
 	std::vector<D11CubeTexture9 *>  cubes;
@@ -612,23 +627,62 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 	std::vector<D11IndexBuffer9 *>  ibs;
 	std::vector<D11VertexShader9 *> vss;
 	std::vector<D11PixelShader9 *>  pss;
-	AcquireSRWLockShared(&m_liveResLock);
+	std::vector<D11Surface9 *>      shadowSurfs;
+	AcquireSRWLockExclusive(&m_liveResLock);
 	texs.assign(m_liveTextures.begin(), m_liveTextures.end());
+	for (auto *t : texs) if (t) t->AddRefPrivate();
 	cubes.assign(m_liveCubes.begin(), m_liveCubes.end());
+	for (auto *c : cubes) if (c) c->AddRefPrivate();
 	vbs.assign(m_liveVbs.begin(), m_liveVbs.end());
+	for (auto *b : vbs) if (b) b->AddRefPrivate();
 	ibs.assign(m_liveIbs.begin(), m_liveIbs.end());
+	for (auto *b : ibs) if (b) b->AddRefPrivate();
 	vss.assign(m_liveVs.begin(), m_liveVs.end());
+	for (auto *s : vss) if (s) s->AddRefPrivate();
 	pss.assign(m_livePs.begin(), m_livePs.end());
-	ReleaseSRWLockShared(&m_liveResLock);
+	for (auto *s : pss) if (s) s->AddRefPrivate();
+	shadowSurfs.assign(m_liveShadowSurfs.begin(), m_liveShadowSurfs.end());
+	for (auto *s : shadowSurfs) if (s) s->AddRefPrivate();
+	m_liveShadowSurfs.clear();
+	ReleaseSRWLockExclusive(&m_liveResLock);
+
+	for (auto *s : shadowSurfs) {
+		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	}
 	uint32_t okTex = 0, okBuf = 0, okShd = 0;
-	for (auto *t : texs)  if (t && t->RebuildForNewDevice(dev, ctx)) ++okTex;
-	for (auto *c : cubes) if (c && c->RebuildForNewDevice(dev))      ++okTex;
-	for (auto *b : vbs)   if (b && b->RebuildForNewDevice(dev))      ++okBuf;
-	for (auto *b : ibs)   if (b && b->RebuildForNewDevice(dev))      ++okBuf;
-	for (auto *s : vss)   if (s && s->RebuildForNewDevice(dev))      ++okShd;
-	for (auto *s : pss)   if (s && s->RebuildForNewDevice(dev))      ++okShd;
-	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu)",
-	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size());
+	// Execute ID3D11DeviceContext texture uploads/GenerateMips on RenderThread to avoid cross-thread context race.
+	struct TexRebuildCtx {
+		std::vector<D11Texture9 *> *texs;
+		uint32_t ok;
+	} texCtx{ &texs, 0u };
+	if (!texs.empty()) {
+		if (m_presenter.CanSubmitSync()) {
+			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
+				auto *tc = static_cast<TexRebuildCtx *>(u);
+				for (auto *t : *tc->texs)
+					if (t && t->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
+			}, &texCtx, /*preserveReplay=*/false);
+		} else {
+			for (auto *t : texs)
+				if (t && t->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
+		}
+	}
+	okTex += texCtx.ok;
+	for (auto *c : cubes) if (c && c->RebuildForNewDevice(dev)) ++okTex;
+	for (auto *b : vbs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
+	for (auto *b : ibs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
+	for (auto *s : vss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
+	for (auto *s : pss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
+	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu)",
+	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size());
+
+	for (auto *t : texs)        if (t) t->ReleasePrivate();
+	for (auto *c : cubes)       if (c) c->ReleasePrivate();
+	for (auto *b : vbs)         if (b) b->ReleasePrivate();
+	for (auto *b : ibs)         if (b) b->ReleasePrivate();
+	for (auto *s : vss)         if (s) s->ReleasePrivate();
+	for (auto *s : pss)         if (s) s->ReleasePrivate();
+	for (auto *s : shadowSurfs) if (s) s->ReleasePrivate();
 }
 
 HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
@@ -636,8 +690,10 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	const UINT oldW = m_mainColor ? m_mainColor->Desc().Width : 0u;
 	const UINT oldH = m_mainColor ? m_mainColor->Desc().Height : 0u;
 	const bool recoveringFromLoss = m_presenter.IsDeviceRemoved();
-	DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
 	if (recoveringFromLoss) {
+		DiscardAsyncUploads();
+		m_savedMainCmd = nullptr;
+		m_mainColorCopied = false;
 		if (m_curCmd) { m_curCmd->ReleaseRetained(); m_curCmd->Reset(0u); m_curCmd = nullptr; m_curSlot = -1; }
 		m_offscreenCmd.ReleaseRetained(); m_offscreenCmd.Reset(0u); m_offscreenDirty = false;
 		m_skinnedArenaSlices.clear(); m_worldTextArenaSlices.clear();
@@ -671,20 +727,24 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		}
 		if (!m_presenter.RecreateDeviceAfterLoss(swapW, swapH))
 			return D3DERR_DEVICELOST;
+		m_deviceGen.fetch_add(1u, std::memory_order_acq_rel);
 		RebuildLiveResourcesAfterDeviceLoss();
 		RecordLifecycle(LifecycleEvent::TdrRecovered, 1, 0);
-	} else if (m_curCmd && m_curSlot >= 0) {
-		// Flush pending resource uploads (e.g. fonts.txd / hud.txd loaded before boot Reset)
-		// before resetting device state, because D3DPOOL_MANAGED textures survive IDirect3DDevice9::Reset!
-		if (m_curCmd->CmdBytes() > 0) {
-			LogInfo("ResetInternal: flushing %zu pending cmd bytes before Reset", m_curCmd->CmdBytes());
-			m_skinnedArenaSlices.clear(); m_worldTextArenaSlices.clear();
-			SyncHeldDeviceRefs(); m_presenter.SubmitSlot(m_curSlot, nullptr, m_mainColor ? m_mainColor->Rtv() : nullptr,
-			                       true, &m_deferQueue, m_frameId.load(std::memory_order_relaxed), false);
-			m_curCmd  = nullptr;
-			m_curSlot = -1;
-		} else {
-			m_curCmd->Reset(m_curCmd->FrameSeq());
+	} else {
+		DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
+		if (m_curCmd && m_curSlot >= 0) {
+			// Flush pending resource uploads (e.g. fonts.txd / hud.txd loaded before boot Reset)
+			// before resetting device state, because D3DPOOL_MANAGED textures survive IDirect3DDevice9::Reset!
+			if (m_curCmd->CmdBytes() > 0) {
+				LogInfo("ResetInternal: flushing %zu pending cmd bytes before Reset", m_curCmd->CmdBytes());
+				m_skinnedArenaSlices.clear(); m_worldTextArenaSlices.clear();
+				SyncHeldDeviceRefs(); m_presenter.SubmitSlot(m_curSlot, nullptr, m_mainColor ? m_mainColor->Rtv() : nullptr,
+				                       true, &m_deferQueue, m_frameId.load(std::memory_order_relaxed), false);
+				m_curCmd  = nullptr;
+				m_curSlot = -1;
+			} else {
+				m_curCmd->Reset(m_curCmd->FrameSeq());
+			}
 		}
 	}
 	if (!recoveringFromLoss) {

@@ -10,7 +10,7 @@
 #include "../core/rw_types.h"
 #include "../core/samp_detect.h"
 #include "../core/local_live_pose_iface.h"
-#include "../sim/subtick_engine.h"
+#include "../core/subtick_state.h"
 
 #include <algorithm>
 #include <math.h>
@@ -657,7 +657,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 			}
 		}
 	}
-	const bool subExiting = mc::sim::IsSubtickExiting();
+	const bool subExiting = mc::IsSubtickExitingFlag();
 	const bool prePublished = m_preRenderSubPub;
 	m_preRenderSubPub = false;
 	if (!subExiting && prePublished && m_subCamUsed && !next.snapped && allow && m_subLast.valid && m_subLast.publishQpc > 0 && m_subLast.periodQpc > 0) {

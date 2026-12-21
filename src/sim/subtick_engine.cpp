@@ -14,6 +14,7 @@
 #include "../core/client_site.h"
 #include "../core/patch.h"
 #include "../core/sentinel.h"
+#include "../core/subtick_state.h"
 #include "../core/rw_types.h"
 #include "../core/samp_detect.h"
 #include "../input/camera_1000hz.h"
@@ -172,7 +173,10 @@ void ReportChainRefusal(bool &reported, const char *name, uintptr_t site, uintpt
 }
 
 int             g_inHookedIdle = 0, g_inGpEventGuard = 0, g_bypassedIdleFrames = 0;
-std::atomic<bool>     g_subtickActive{ false }, g_subtickExiting{ false }, g_subtickDownsample{ false }, g_subtickClampDuck{ false }, g_inSimOnlyTick{ false };
+std::atomic<bool>    &g_subtickActive     = mc::SubtickFlags().active;
+std::atomic<bool>    &g_subtickExiting    = mc::SubtickFlags().exiting;
+std::atomic<bool>    &g_subtickDownsample = mc::SubtickFlags().downsample;
+std::atomic<bool>     g_subtickClampDuck{ false }, g_inSimOnlyTick{ false };
 uint32_t              g_lastActiveMode = 0;
 std::atomic<uint32_t> g_lastTargetSimHz{ 0u }, g_lastRenderSubmitHz{ 0u };
 int64_t g_nextSimQpc = 0, g_nextRenderQpc = 0, g_lastTickQpc = 0, g_lastTimerUpdateQpc = 0, g_subtickPaceSleepQpc = 0;

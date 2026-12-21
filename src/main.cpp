@@ -318,7 +318,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 
 bool IsExternalD3DCursorVisibleBridge()
 {
-	return g_activeDev && g_activeDev->IsD3DCursorVisible();
+	return mc::gfx::IsExternalD3DCursorVisible();
 }
 
 bool IsD3DCursorVisibleBridge()
@@ -376,7 +376,8 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::JobSystem::Instance().InitLazy();
 	mc::ui::InitOverlayController();
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
-	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &OnMainDeviceShutdown);
+	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &mc::ui::ShutdownOverlayOnRenderThread);
+	dev->SetHostShutdownCallback(&OnMainDeviceShutdown);
 	dev->SetGtaHostCallbacks(&ReadGtaCamPosBridge, &FlushRwDirtyStatesBridge);
 	mc::gfx::SetWndProcFilter(&mc::ui::HandleOverlayWndProc);
 	mc::sim::InstallRefPoolFix();
@@ -399,11 +400,13 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::retained::World2DAnchorCollector::Instance().Install();
 	mc::retained::TryActivateWorldTextL5(dev);
 	if (mc::g_cfg.decoupledTick && mc::SentinelLevel() >= mc::DegradeLevel::kL4UniversalUltra) {
-		if (mc::g_cfg.rawInput1000Hz) {
-			mc::input::RawInputThread::Instance().SetD3DCursorChecker(&IsD3DCursorVisibleBridge);
+		// Always publish game HWND & cursor checker so Camera1000Hz and DecoupledLoop menu/CEF boost work even when RawInput1000Hz=0.
+		mc::input::RawInputThread::Instance().SetD3DCursorChecker(&IsD3DCursorVisibleBridge);
+		mc::input::RawInputThread::Instance().SetGameHwnd(dev->GameHwnd());
+		if (mc::g_cfg.rawInput1000Hz)
 			mc::input::RawInputThread::Instance().Start(dev->GameHwnd());
+		if (mc::g_cfg.cameraInterp || mc::g_cfg.rawInput1000Hz)
 			mc::input::Camera1000Hz::Instance().Install();
-		}
 		auto &loop = mc::sim::DecoupledLoop::Instance();
 		if (loop.IsActive() || loop.Install())
 			dev->SetDecoupledCallbacks(&ProvideLiveView1000Hz, &PublishSimViewToCamera, &IsMenuActiveBridge);

@@ -70,18 +70,20 @@ function Gate-Loc {
 }
 
 function Gate-Build {
-    Step-Banner "[GATE 2] FULL RELEASE BUILD (build.bat, MSVC x86 /W4 /WX)"
+    Step-Banner "[GATE 2] FULL RELEASE & OFFLINE BUILD (build.bat, MSVC x86 /W4 /WX)"
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $rc = Run-InVs32 "call build.bat || exit /b 1"
+    $rc = Run-InVs32 "call build.bat || exit /b 1`r`ncall build.bat offline || exit /b 1"
     $sw.Stop()
     if ($rc -ne 0) {
         Write-Host "  [FAIL] build.bat exited with code $rc" -ForegroundColor Red
         exit $rc
     }
     $asi = Join-Path $RepoRoot "build\ModernCore(tg @softik_inquisitor).asi"
+    $asiOff = Join-Path $RepoRoot "build\offline\ModernCore(tg @softik_inquisitor).asi"
     $sha = (Get-FileHash $asi -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 16)
     $kb  = [Math]::Round((Get-Item $asi).Length / 1024.0, 1)
-    Write-Host ("  [PASS] Build green in {0:N1}s | {1} KB | sha256={2}..." -f $sw.Elapsed.TotalSeconds, $kb, $sha) -ForegroundColor Green
+    $kbOff = [Math]::Round((Get-Item $asiOff).Length / 1024.0, 1)
+    Write-Host ("  [PASS] Release + Offline green in {0:N1}s | {1} KB (offline {2} KB) | sha256={3}..." -f $sw.Elapsed.TotalSeconds, $kb, $kbOff, $sha) -ForegroundColor Green
 }
 
 function Get-Vs32Env {
@@ -150,6 +152,7 @@ function Gate-Tests {
         $preFlag = if (Test-Path -LiteralPath (Join-Path $RepoRoot "build\precompiled_shaders.h")) { "/DMC_HAS_PRECOMPILED_SHADERS /Ibuild" } else { "" }
         $libBat = @"
 if not exist build\obj_test mkdir build\obj_test
+if exist build\obj_test\*.obj del /q build\obj_test\*.obj
 cl /nologo /MP /c /O2 /Gw /arch:SSE2 /MT /GR- /EHs-c- /W4 /WX /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX $preFlag /FI"$idHdr" /Isrc /Fo"build\obj_test\\" @"build\compile_sources.rsp" >nul || exit /b 1
 lib /nologo /out:"build\obj\moderncore_test.lib" "build\obj_test\*.obj" || exit /b 1
 "@

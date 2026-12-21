@@ -538,12 +538,6 @@ int32_t __cdecl hkRwIm3DRenderIndexedPrimitive(uint32_t primType, uint16_t *indi
 	}
 
 	const uint32_t idxStart = static_cast<uint32_t>(g_indices.size());
-	if (g_inRenderStoredShadows && primType == kRwPrimTriList && HasActiveShadowMotionBoxes() && g_curNumVerts <= 4096u) {
-		static std::vector<uint16_t> s_seqIdx;
-		s_seqIdx.resize(g_curNumVerts);
-		for (uint32_t i = 0; i < g_curNumVerts; ++i) s_seqIdx[i] = static_cast<uint16_t>(i);
-		ApplyStoredShadowMotionToMesh(g_verts.data() + g_curBaseVert, g_curNumVerts, s_seqIdx.data(), g_curNumVerts);
-	}
 	if (primType == kRwPrimTriList) {
 		if (g_inRenderStoredShadows && g_activeIm3DMotionId == 0u && HasActiveShadowMotionBoxes()) {
 			ApplyStoredShadowMotionToMesh(g_verts.data() + g_curBaseVert, g_curNumVerts, indices, n);

@@ -81,7 +81,7 @@ std::atomic<bool>    g_loggedRedirect   { false };
 PVOID                g_ldrNotifyCookie  = nullptr;
 
 constexpr uint32_t kD3dxQueueCap = 16u;
-HMODULE               g_d3dxQueue[kD3dxQueueCap] = {};
+std::atomic<HMODULE>  g_d3dxQueue[kD3dxQueueCap]{};
 std::atomic<uint32_t> g_d3dxQueueTail{0};
 uint32_t              g_d3dxQueueHead = 0;
 
@@ -871,12 +871,12 @@ void EnqueueD3DX9Module(HMODULE hm)
 	const uint32_t tail = g_d3dxQueueTail.load(std::memory_order_acquire);
 	const uint32_t count = tail < kD3dxQueueCap ? tail : kD3dxQueueCap;
 	for (uint32_t i = 0; i < count; ++i) {
-		if (g_d3dxQueue[i] == hm)
+		if (g_d3dxQueue[i].load(std::memory_order_acquire) == hm)
 			return;
 	}
 	const uint32_t idx = g_d3dxQueueTail.fetch_add(1, std::memory_order_acq_rel);
 	if (idx < kD3dxQueueCap)
-		g_d3dxQueue[idx] = hm;
+		g_d3dxQueue[idx].store(hm, std::memory_order_release);
 }
 
 void FlushPendingD3DX9Hooks()
@@ -891,9 +891,11 @@ void FlushPendingD3DX9Hooks()
 	const uint32_t tail = g_d3dxQueueTail.load(std::memory_order_acquire);
 	const uint32_t limit = tail < kD3dxQueueCap ? tail : kD3dxQueueCap;
 	while (g_d3dxQueueHead < limit) {
-		HMODULE hm = g_d3dxQueue[g_d3dxQueueHead++];
-		if (hm)
-			OnD3DX9ModuleLoaded(hm);
+		HMODULE hm = g_d3dxQueue[g_d3dxQueueHead].load(std::memory_order_acquire);
+		if (!hm)
+			break; // Producer incremented tail but has not yet published hm; retry next flush.
+		++g_d3dxQueueHead;
+		OnD3DX9ModuleLoaded(hm);
 	}
 }
 

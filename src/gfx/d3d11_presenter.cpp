@@ -11,7 +11,7 @@
 #include "../core/log.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
-#include "../sim/subtick_engine.h"
+#include "../core/subtick_state.h"
 #include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,12 +158,19 @@ void D3D11Presenter::Shutdown()
 		m_stop.store(true, std::memory_order_release);
 		SetEvent(m_evWake);
 		if (m_evMainResume) SetEvent(m_evMainResume);
-		const uint64_t tEnd = GetTickCount64() + 3000ull;
-		while (GetTickCount64() < tEnd) {
+		const uint64_t tStart = GetTickCount64();
+		uint64_t nextWarn = tStart + 3000ull;
+		for (;;) {
 			const DWORD wr = MsgWaitForMultipleObjects(1, &m_thread, FALSE, 50, QS_SENDMESSAGE);
-			if (wr == WAIT_OBJECT_0) break;
+			if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) break;
 			MSG msg{};
 			PeekMessageA(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+			const uint64_t now = GetTickCount64();
+			if (now >= nextWarn) {
+				LogWarn("D3D11Presenter::Shutdown: waiting for RenderThread exit (%llums elapsed)",
+				        static_cast<unsigned long long>(now - tStart));
+				nextWarn = now + 3000ull;
+			}
 		}
 		CloseHandle(m_thread);
 		m_thread = nullptr;
@@ -963,7 +970,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	if (m_repTsIssued[0] || m_repTsIssued[1]) PollReplayGpuTimer();
 
 	const uint32_t cap = GetMaxFps();
-	const bool subtickDownsample = mc::sim::IsSubtickDownsampleActive();
+	const bool subtickDownsample = mc::IsSubtickDownsampleActiveFlag();
 	const uint32_t effCfgSimHz = (g_cfg.cameraInterp || (cap > 0u && g_cfg.simHz > cap)) ? g_cfg.simHz : 0u;
 	uint32_t effSimHz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, cap, effSimHz, presentStride);

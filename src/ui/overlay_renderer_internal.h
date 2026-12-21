@@ -104,8 +104,6 @@ public:
 	void PushAtlasQuad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, uint32_t col);
 	void PushRect(float x, float y, float w, float h, uint32_t col);
 	void PushHorizShadow(float x, float y, float w, float h, uint32_t col);
-	void PushRoundRect(float x, float y, float w, float h, float rad, uint32_t col);
-	void PushRoundBorder(float x, float y, float w, float h, float rad, float strokeW, uint32_t col);
 	void PushSocialIcon(int32_t iconIdx, float x, float y, float sz, uint32_t col);
 	void PushFlagIcon(int32_t flagIdx, float x, float y, float w, float h, uint32_t col);
 
@@ -127,9 +125,9 @@ public:
 	float CapH(int i) const { return m_capH[i]; }
 
 private:
-	float PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol = 0u,
+	float PushBitmapHudLine(UINT hudAreaW, UINT swapW, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol = 0u,
 	                        int tgLinkStart = -1, int tgLinkLen = 0, bool tgHovered = false);
-	void  RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t);
+	void  RenderHud(UINT hudAreaW, UINT swapW, UINT sh, const TelemetrySnapshot &t);
 	void  RecordDrawCommands(ID3D11DeviceContext *target, ID3D11RenderTargetView *bbRtv,
 	                         ID3D11Buffer *vb, UINT sw, UINT sh, UINT drawVertCount) const;
 

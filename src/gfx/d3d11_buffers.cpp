@@ -44,6 +44,8 @@ D11VertexBuffer9::~D11VertexBuffer9()
 
 bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	if (m_buf) { m_buf->Release(); m_buf = nullptr; }
+	m_gpuStart = m_gpuEnd = 0u;
 	if (!dev || m_desc.Size == 0u) return false;
 	D3D11_BUFFER_DESC bd{};
 	bd.ByteWidth      = (m_desc.Size + 15u) & ~15u;
@@ -59,9 +61,7 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	}
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
-	if (m_buf) m_buf->Release();
 	m_buf = newBuf;
-	m_gpuStart = m_gpuEnd = 0u;
 	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
 	return true;
 }
@@ -557,6 +557,8 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::GetDesc(D3DINDEXBUFFER_DESC *pDesc)
 
 bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	if (m_buf) { m_buf->Release(); m_buf = nullptr; }
+	m_gpuStart = m_gpuEnd = 0u;
 	if (!dev || m_desc.Size == 0u) return false;
 	D3D11_BUFFER_DESC bd{};
 	bd.ByteWidth      = (m_desc.Size + 15u) & ~15u;
@@ -739,10 +741,11 @@ void CALLBACK VertexCompileJob::Run(PTP_CALLBACK_INSTANCE instance, void *contex
 	const bool ok = TranspileD3D9Shader(job->device, job->code.data(), job->code.size(), job->result);
 	job->device->Release();
 	std::vector<DWORD>().swap(job->code);
+	const uint64_t hash = job->result.hash;
 	job->ready.store(true, std::memory_order_release);
 	SetEvent(job->done);
 	g_activeVertexJobs.fetch_sub(1, std::memory_order_relaxed);
-	LogInfo("Async VS hash=%llu ready=%d elapsed=%llums", job->result.hash, ok, GetTickCount64() - start);
+	LogInfo("Async VS hash=%llu ready=%d elapsed=%llums", hash, ok, GetTickCount64() - start);
 	job->Release();
 }
 
@@ -776,7 +779,6 @@ D11VertexShader9::~D11VertexShader9()
 
 bool D11VertexShader9::RebuildForNewDevice(ID3D11Device *dev)
 {
-	if (!dev) return false;
 	if (m_job) {
 		while (Pending()) WaitForSingleObject(m_job->done, INFINITE);
 		if (m_compiled.dxbc.empty() && !m_job->result.dxbc.empty()) {
@@ -786,11 +788,11 @@ bool D11VertexShader9::RebuildForNewDevice(ID3D11Device *dev)
 		m_job->Release();
 		m_job = nullptr;
 	}
-	if (m_compiled.dxbc.empty()) return false;
+	if (m_compiled.vs) { m_compiled.vs->Release(); m_compiled.vs = nullptr; }
+	if (!dev || m_compiled.dxbc.empty()) return false;
 	ID3D11VertexShader *newVs = nullptr;
 	if (FAILED(dev->CreateVertexShader(m_compiled.dxbc.data(), m_compiled.dxbc.size(), nullptr, &newVs)) || !newVs)
 		return false;
-	if (m_compiled.vs) m_compiled.vs->Release();
 	m_compiled.vs = newVs;
 	return true;
 }
@@ -856,6 +858,8 @@ D11PixelShader9::~D11PixelShader9()
 
 bool D11PixelShader9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	if (m_compiled.ps)          { m_compiled.ps->Release();          m_compiled.ps          = nullptr; }
+	if (m_compiled.psAlphaTest) { m_compiled.psAlphaTest->Release(); m_compiled.psAlphaTest = nullptr; }
 	if (!dev || m_compiled.dxbc.empty()) return false;
 	ID3D11PixelShader *newPs = nullptr;
 	if (FAILED(dev->CreatePixelShader(m_compiled.dxbc.data(), m_compiled.dxbc.size(), nullptr, &newPs)) || !newPs)
@@ -863,8 +867,6 @@ bool D11PixelShader9::RebuildForNewDevice(ID3D11Device *dev)
 	ID3D11PixelShader *newPsAt = nullptr;
 	if (!m_compiled.dxbcAlphaTest.empty())
 		dev->CreatePixelShader(m_compiled.dxbcAlphaTest.data(), m_compiled.dxbcAlphaTest.size(), nullptr, &newPsAt);
-	if (m_compiled.ps) m_compiled.ps->Release();
-	if (m_compiled.psAlphaTest) m_compiled.psAlphaTest->Release();
 	m_compiled.ps = newPs;
 	m_compiled.psAlphaTest = newPsAt;
 	return true;

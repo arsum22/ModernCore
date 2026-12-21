@@ -231,11 +231,15 @@ void __cdecl HkWorldProcess()
 	g_localPed = *reinterpret_cast<void *const *>(kLocalPedPtrAddr);
 	g_localVeh = nullptr;
 	if (g_localPed) {
-		const auto *lp = reinterpret_cast<const uint8_t *>(g_localPed);
-		g_localVeh = *reinterpret_cast<void *const *>(lp + kOffPedVehPtr);
-		if (!g_localVeh) {
-			auto *c = *reinterpret_cast<uint8_t *const *>(lp + 0x584u);
-			if (c && reinterpret_cast<uintptr_t>(c) >= 0x10000u && (c[0x36u] & 7u) == 2u) g_localVeh = c;
+		__try {
+			const auto *lp = reinterpret_cast<const uint8_t *>(g_localPed);
+			g_localVeh = *reinterpret_cast<void *const *>(lp + kOffPedVehPtr);
+			if (!g_localVeh) {
+				auto *c = *reinterpret_cast<uint8_t *const *>(lp + 0x584u);
+				if (c && reinterpret_cast<uintptr_t>(c) >= 0x10000u && (c[0x36u] & 7u) == 2u) g_localVeh = c;
+			}
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			g_localVeh = nullptr;
 		}
 	}
 	if (!g_localVeh)

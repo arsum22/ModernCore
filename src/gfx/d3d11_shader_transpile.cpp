@@ -18,7 +18,7 @@ namespace {
 
 // Persistent disk DXBC shader cache (eliminates 25-50ms D3DCompile hitches on Amazing/Arizona).
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
-constexpr uint32_t kShaderCacheVer   = 16u; // v16: preserve SM3 sampler channel selection before alpha testing.
+constexpr uint32_t kShaderCacheVer   = 17u; // v17: emit D3DSIO_DST / D3DSIO_SGN / SM1.x D3DSIO_CND cleanly.
 constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
@@ -55,8 +55,9 @@ std::unordered_map<uint64_t, CachedShaderBlob> g_shCache;
 void BuildShaderCachePath(wchar_t *outPath, size_t cap)
 {
 	outPath[0] = L'\0';
-	const char *dir = PluginDir();
-	if (!dir || !dir[0]) return;
+	const wchar_t *dirW = PluginDirW();
+	const char *dirA = PluginDir();
+	if ((!dirW || !dirW[0]) && (!dirA || !dirA[0])) return;
 	wchar_t base[MAX_PATH]{}, cacheDir[MAX_PATH]{};
 	const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
 	if (n == 0 || n >= MAX_PATH - 64u) return;
@@ -65,9 +66,12 @@ void BuildShaderCachePath(wchar_t *outPath, size_t cap)
 	swprintf_s(outPath, cap, L"%s\\transpiled_v%u.bin", cacheDir, kShaderCacheVer);
 	if (GetFileAttributesW(outPath) == INVALID_FILE_ATTRIBUTES) {
 		wchar_t game[MAX_PATH]{}, legacy[MAX_PATH]{};
+		const wchar_t *gameDir = (dirW && dirW[0]) ? dirW : nullptr;
+		if (!gameDir && dirA && dirA[0] && MultiByteToWideChar(CP_ACP, 0, dirA, -1, game, MAX_PATH) > 0)
+			gameDir = game;
 		WIN32_FILE_ATTRIBUTE_DATA info{};
-		if (MultiByteToWideChar(CP_ACP, 0, dir, -1, game, MAX_PATH) > 0 &&
-		    _snwprintf_s(legacy, _countof(legacy), _TRUNCATE, L"%s\\ModernCore_shaders.cache", game) > 0 &&
+		if (gameDir &&
+		    _snwprintf_s(legacy, _countof(legacy), _TRUNCATE, L"%s\\ModernCore_shaders.cache", gameDir) > 0 &&
 		    GetFileAttributesExW(legacy, GetFileExInfoStandard, &info) && !info.nFileSizeHigh &&
 		    info.nFileSizeLow >= 8u && info.nFileSizeLow <= kMaxShaderCacheBytes)
 			CopyFileW(legacy, outPath, TRUE);
@@ -649,7 +653,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 				nParam = (isPs && out.minorVer <= 3) ? 1u : 2u;
 				break;
 			case D3DSIO_MAD: case D3DSIO_LRP: case D3DSIO_SGN: case D3DSIO_SINCOS:
-			case D3DSIO_DP2ADD: case D3DSIO_CMP:
+			case D3DSIO_DP2ADD: case D3DSIO_CMP: case D3DSIO_CND:
 				nParam = 4; break;
 			case D3DSIO_DEF: case D3DSIO_DEFI: case D3DSIO_TEXLDD:
 				nParam = 5; break;
@@ -918,6 +922,9 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		else if (op == D3DSIO_NRM) expr = "((" + src[0] + ") * rsqrt(max(dot((" + src[0] + ").xyz, (" + src[0] + ").xyz), 1e-20f)))" + wm;
 		else if (op == D3DSIO_SINCOS) expr = "float4(cos((" + src[0] + ").x), sin((" + src[0] + ").x), 0.0f, 1.0f)" + wm;
 		else if (op == D3DSIO_CMP && nSrc >= 3) expr = "((" + src[0] + " >= 0.0f) ? (" + src[1] + ") : (" + src[2] + "))" + wm;
+		else if (op == D3DSIO_CND && nSrc >= 3) expr = "((" + src[0] + " > 0.5f) ? (" + src[1] + ") : (" + src[2] + "))" + wm;
+		else if (op == D3DSIO_DST && nSrc >= 2) expr = "float4(1.0f, (" + src[0] + ").y * (" + src[1] + ").y, (" + src[0] + ").z, (" + src[1] + ").w)" + wm;
+		else if (op == D3DSIO_SGN && nSrc >= 1) expr = "float4(sign(" + src[0] + "))" + wm;
 		else if (op == D3DSIO_DP2ADD && nSrc >= 3) expr = "(dot((" + src[0] + ").xy, (" + src[1] + ").xy) + (" + src[2] + ").x)";
 		else if (op == D3DSIO_DSX && isPs) { if (repDepth > 0) repNeedsUnroll = true; expr = "ddx(" + src[0] + ")" + wm; }
 		else if (op == D3DSIO_DSY && isPs) { if (repDepth > 0) repNeedsUnroll = true; expr = "ddy(" + src[0] + ")" + wm; }

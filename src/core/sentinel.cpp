@@ -19,10 +19,10 @@ constexpr DWORD    kVaSoftCooldownMs      = 15000u;
 constexpr DWORD    kVaCritCooldownMs      = 5000u;
 
 EnvInfo                   g_env{};
+SRWLOCK                   g_sentinelLock     = SRWLOCK_INIT;
 std::atomic<uint32_t>     g_level{static_cast<uint32_t>(DegradeLevel::kL2Passthrough)};
 uint32_t                  g_consecutiveFails = 0;
 uint32_t                  g_healthyFrames    = 0;
-DWORD                     g_bootStartMs      = 0;
 bool                      g_bootArmed        = false;
 bool                      g_bootCleared      = false;
 DWORD                     g_lastTdrMs        = 0;
@@ -103,7 +103,6 @@ uint32_t SentinelQueryFreeVaMB()
 
 void SentinelBootBegin()
 {
-	g_bootStartMs = GetTickCount();
 	g_env.isGta10US     = IsGta10US();
 	g_env.isLAA         = IsProcessLAA();
 	g_env.hasLocalD3D9  = HasLocalD3D9Dll();
@@ -217,23 +216,28 @@ void SentinelSetPhase(const char *phase)
 {
 	if (!phase)
 		return;
+	AcquireSRWLockExclusive(&g_sentinelLock);
 	_snprintf_s(g_phase, sizeof(g_phase), _TRUNCATE, "%s", phase);
 	if (strcmp(phase, "INIT_D3D11") == 0 && !g_bootCleared &&
 	    g_level.load(std::memory_order_acquire) > static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe)) {
-		g_bootArmed   = true;
-		g_bootStartMs = GetTickCount();
+		g_bootArmed = true;
 		WriteStateFile(true);
+		ReleaseSRWLockExclusive(&g_sentinelLock);
 		return;
 	}
 	if (g_bootArmed && !g_bootCleared)
 		WriteStateFile(true);
+	ReleaseSRWLockExclusive(&g_sentinelLock);
 }
 
 void SentinelOnHealthyFrame()
 {
 	HangWatchdogBeat();
-	if (g_bootCleared)
+	AcquireSRWLockExclusive(&g_sentinelLock);
+	if (g_bootCleared) {
+		ReleaseSRWLockExclusive(&g_sentinelLock);
 		return;
+	}
 	++g_healthyFrames;
 	// Clear BootInProgress as soon as 5 healthy frames render (no 3000ms wall-clock hold that falsely
 	// demotes fast GPUs on quick /q or third-party mod exit during startup).
@@ -241,11 +245,15 @@ void SentinelOnHealthyFrame()
 		g_bootCleared      = true;
 		g_bootArmed        = false;
 		g_consecutiveFails = 0;
+		const uint32_t frames = g_healthyFrames;
 		_snprintf_s(g_phase, sizeof(g_phase), _TRUNCATE, "RUNNING");
 		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
 		DeleteFileA(StatePath());
-		LogInfo("Boot Sentinel: healthy (%u frames) -> cleared boot guard", g_healthyFrames);
+		ReleaseSRWLockExclusive(&g_sentinelLock);
+		LogInfo("Boot Sentinel: healthy (%u frames) -> cleared boot guard", frames);
+		return;
 	}
+	ReleaseSRWLockExclusive(&g_sentinelLock);
 }
 
 void SentinelPromoteToL5()
@@ -259,34 +267,43 @@ void SentinelPromoteToL5()
 
 void SentinelStepDown(const char *reason)
 {
+	AcquireSRWLockExclusive(&g_sentinelLock);
 	const uint32_t cur = g_level.load(std::memory_order_acquire);
 	const uint32_t next = (cur > 1u) ? (cur - 1u) : 1u;
 	g_level.store(next, std::memory_order_release);
+	WriteStateFile(g_bootArmed && !g_bootCleared);
+	ReleaseSRWLockExclusive(&g_sentinelLock);
+
 	RecordLifecycle(LifecycleEvent::Degrade, cur, next);
 	LogWarn("Degrade L%u -> L%u: %s", cur, next, reason ? reason : "fault");
-	WriteStateFile(g_bootArmed && !g_bootCleared);
 	IssueReportNotifyBootOrDegradeAsync("[AUTO-DEGRADE]", reason ? reason : "stepdown");
 }
 
 void SentinelDisableQuiet()
 {
+	AcquireSRWLockExclusive(&g_sentinelLock);
 	g_level.store(static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe), std::memory_order_release);
 	g_bootArmed   = false;
 	g_bootCleared = true;
 	WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
 	DeleteFileA(StatePath());
+	ReleaseSRWLockExclusive(&g_sentinelLock);
 }
 
 void SentinelOnTdr()
 {
+	AcquireSRWLockExclusive(&g_sentinelLock);
 	const DWORD now = GetTickCount();
 	if (g_lastTdrMs != 0 && (now - g_lastTdrMs) < 60000u)
 		++g_tdrCount;
 	else
 		g_tdrCount = 1u;
 	g_lastTdrMs = now;
-	RecordLifecycle(LifecycleEvent::TdrDetected, g_tdrCount, 0);
-	if (g_tdrCount >= 2u)
+	const uint32_t count = g_tdrCount;
+	ReleaseSRWLockExclusive(&g_sentinelLock);
+
+	RecordLifecycle(LifecycleEvent::TdrDetected, count, 0);
+	if (count >= 2u)
 		SentinelStepDown("2 TDRs within 60s");
 }
 

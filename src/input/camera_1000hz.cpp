@@ -14,7 +14,7 @@
 #include "../core/rw_types.h"
 #include "../core/samp_detect.h"
 #include "../core/sentinel.h"
-#include "../sim/subtick_engine.h"
+#include "../core/subtick_state.h"
 
 #include <algorithm>
 #include <math.h>
@@ -738,7 +738,7 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	}
 	if (IsDebugSessionActive()) {
 		DebugCamSimSample cs{}; cs.frameId = frameId; cs.mode = next.mode; cs.snapMask = snapMask; cs.snapped = next.snapped;
-		cs.inTransition = probe.inTransition; cs.cbugActive = mc::sim::IsSubtickEngineActive(); cs.lmbHeld = lmbHeld; cs.rmbHeld = rmbHeld; cs.simDtMs = simDtMs;
+		cs.inTransition = probe.inTransition; cs.cbugActive = mc::IsSubtickEngineActiveFlag(); cs.lmbHeld = lmbHeld; cs.rmbHeld = rmbHeld; cs.simDtMs = simDtMs;
 		cs.periodMs = (freqLi.QuadPart > 0) ? static_cast<float>(static_cast<double>(next.simPeriodQpc) * 1000.0 / static_cast<double>(freqLi.QuadPart)) : 0.0f;
 		cs.consumedDx = consumedDx; cs.consumedDy = consumedDy; cs.rawDx = rawDxTick; cs.rawDy = rawDyTick;
 		cs.baseLagX = baseLagX; cs.baseLagY = baseLagY; cs.baseFallback = baseFb; cs.allow = allow; cs.hasTarget = next.hasTarget;

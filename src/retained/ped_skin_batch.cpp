@@ -368,17 +368,23 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 	if (totalIdx == 0) return nullptr;
 
 	auto tryEvictLru = [&]() -> bool {
-		// Evict oldest unused geometry (>32 frames old) to reclaim skinned VB/IB pool space without touching live draws.
-		const rw::RpGeometry *oldest = nullptr;
+		// Evict oldest unused geometry (>32 frames old, strictly beyond kRetireDelayFrames=16) and reclaim
+		// its VB/IB spans immediately so the retry AllocSpan() succeeds on the very next iteration.
+		auto oldestIt = m_cache.end();
 		uint64_t oldestFid = UINT64_MAX;
-		for (const auto &kv : m_cache) {
-			if (curFid > kv.second.lastUsedFid + 32u && kv.second.lastUsedFid < oldestFid) {
-				oldestFid = kv.second.lastUsedFid;
-				oldest = kv.first;
+		for (auto it = m_cache.begin(); it != m_cache.end(); ++it) {
+			if (curFid > it->second.lastUsedFid + 32u && it->second.lastUsedFid < oldestFid) {
+				oldestFid = it->second.lastUsedFid;
+				oldestIt  = it;
 			}
 		}
-		if (!oldest) return false;
-		EvictGeometry(oldest);
+		if (oldestIt == m_cache.end()) return false;
+		const rw::RpGeometry *geomKey = oldestIt->first;
+		auto &fs = m_geomFast[(reinterpret_cast<uintptr_t>(geomKey) >> 4u) & kGeomFastMask];
+		if (fs.geom == geomKey) { fs.geom = nullptr; fs.cg = nullptr; }
+		FreeSpan(m_vbFree, oldestIt->second.baseVertex, oldestIt->second.vertCount);
+		FreeSpan(m_ibFree, oldestIt->second.firstIndex, oldestIt->second.totalIndices);
+		m_cache.erase(oldestIt);
 		return true;
 	};
 	uint32_t baseV = 0, firstI = 0;
@@ -642,7 +648,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		sd.sunDir[1]      = sunDir[1];
 		sd.sunDir[2]      = sunDir[2];
 		const bool isTranslucent = texHasAlpha || VertAlphaBlends(cs.hasVertexAlpha, hasPrelit) || (mCol.a < 255u);
-		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
+		const bool rwAlphaTest   = isTranslucent && rs.alphaTest;
 		uint32_t flags = 0;
 		if (pTex) flags |= 1u;
 		if (cg->hasNormals && (geomFlags & rw::kRpGeomLight)) flags |= 4u;

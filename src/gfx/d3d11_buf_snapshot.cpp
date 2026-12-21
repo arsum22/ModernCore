@@ -572,7 +572,7 @@ void D3D11Executor::PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf)
 {
 	bool any = false;
 	for (const auto &e : m_dynBufStats) {
-		if (e.hasUnpromotedReplayDraw && e.isDynamic && e.discardCount <= 1u &&
+		if (e.hasUnpromotedReplayDraw && e.isDynamic && e.discardCount == 0u &&
 		    e.unsafe && e.buf) {
 			any = true;
 			break;
@@ -587,7 +587,7 @@ void D3D11Executor::PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf)
 			const auto &c = *static_cast<const CmdUploadBuffer *>(static_cast<const void *>(hdr + 1));
 			for (auto &e : m_dynBufStats) {
 				if (e.buf == c.buf && e.hasUnpromotedReplayDraw && e.isDynamic &&
-				    e.discardCount <= 1u && e.unsafe) {
+				    e.discardCount == 0u && e.unsafe) {
 					if (const uint8_t *src = buf.ArenaPtr(c.arenaOff); src && c.size > 0u) {
 						const D3D11_MAP mt = c.discard ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
 						SafeMapWriteBuf(m_ctx, c.buf, mt, c.dstOff, src, c.size, "PreUploadUnsafe");
@@ -599,7 +599,7 @@ void D3D11Executor::PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf)
 		p += hdr->size;
 	}
 	for (auto &e : m_dynBufStats) {
-		if (e.hasUnpromotedReplayDraw && e.isDynamic && e.discardCount <= 1u &&
+		if (e.hasUnpromotedReplayDraw && e.isDynamic && e.discardCount == 0u &&
 		    e.unsafe) {
 			e.unsafe = false;
 		}

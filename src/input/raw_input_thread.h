@@ -16,7 +16,8 @@ public:
 
 	bool Start(HWND gameHwnd);
 	void Stop();
-	void SetD3DCursorChecker(CursorVisFn fn) { m_d3dCursorFn = fn; }
+	void SetGameHwnd(HWND gameHwnd) { m_gameHwnd.store(gameHwnd, std::memory_order_release); }
+	void SetD3DCursorChecker(CursorVisFn fn) { m_d3dCursorFn.store(fn, std::memory_order_release); }
 
 	// [SimThread] Drains 1-tick button latches for CPad::UpdateMouse.
 	void     DrainSimMouse(int32_t &dx, int32_t &dy, uint32_t &latchedButtons);
@@ -46,9 +47,9 @@ private:
 	RawInputThread() = default;
 	~RawInputThread() { Stop(); }
 
-	HWND              m_gameHwnd     = nullptr;
-	CursorVisFn       m_d3dCursorFn  = nullptr;
-	std::atomic<bool> m_running{ false }; // [Atomic: Sim->RawInput/Render] acquire pairs with m_gameHwnd/m_qpcFreq init
+	std::atomic<HWND>        m_gameHwnd{ nullptr };
+	std::atomic<CursorVisFn> m_d3dCursorFn{ nullptr };
+	std::atomic<bool>        m_running{ false }; // [Atomic: Sim->RawInput/Render] acquire pairs with m_gameHwnd/m_qpcFreq init
 
 	// Lock-free atomic accumulators written by dinput8's RawInput thread, read/drained by [SimThread]/[RenderThread].
 	volatile long   m_simDx        = 0;

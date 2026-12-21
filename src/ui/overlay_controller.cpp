@@ -30,7 +30,7 @@ static constexpr const char *const kSocialUrls[4] = {
 	"https://t.me/softik_inquisitor",
 	"https://www.youtube.com/@softikq",
 	"https://www.tiktok.com/@softik_inquisitor",
-	"https://discord.gg/jhhMMRGEu",
+	"https://discord.gg/a9tQ66UfpX",
 };
 
 using D3DCursorVisFn = bool (*)();
@@ -466,8 +466,8 @@ void UpdateHoverAt(const DrawerLayout &lo, float mx, float my)
 			g_st.hoverInputRow = i;
 			return;
 		}
-		if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) {
-			const int32_t cnt = (d.kind == ControlKind::Segment3) ? 3 : 2;
+		if (d.kind == ControlKind::Segment3) {
+			constexpr int32_t cnt = 3;
 			for (int32_t k = 0; k < cnt; ++k) {
 				if (rl.segRect[k].Contains(mx, my)) {
 					g_st.hoverSegIdx = k;
@@ -586,8 +586,8 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 					SetCapture(hwnd);
 					ApplySliderAtX(i, lo, mx, false);
 				}
-			} else if (d.kind == ControlKind::Segment3 || d.kind == ControlKind::Segment2) {
-				const int32_t cnt = (d.kind == ControlKind::Segment3) ? 3 : 2;
+			} else if (d.kind == ControlKind::Segment3) {
+				constexpr int32_t cnt = 3;
 				int32_t picked = -1;
 				for (int32_t k = 0; k < cnt; ++k) {
 					if (rl.segRect[k].Contains(mx, my)) { picked = k; break; }
@@ -642,7 +642,8 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 {
 	const bool open = UiIsMenuOpen();
-	const bool editingCommand = open && g_st.editRow == static_cast<int32_t>(SettingId::ChatCommand);
+	const bool editingAnyField = open && g_st.editRow >= 0;
+	const bool editingCommand = editingAnyField && g_st.editRow == static_cast<int32_t>(SettingId::ChatCommand);
 	const ULONGLONG now = GetTickCount64();
 
 	if (g_swallowEscUntilMs > now && wp == VK_ESCAPE &&
@@ -669,7 +670,7 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 			}
 			return true;
 		}
-		if (!editingCommand && g_cfg.hudToggleVk != 0u &&
+		if (!editingAnyField && g_cfg.hudToggleVk != 0u &&
 		    wp == static_cast<WPARAM>(g_cfg.hudToggleVk) && !(lp & (1 << 29))) {
 			if (!(lp & (1 << 30)) && (now - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!open);
@@ -882,8 +883,7 @@ void TickOverlayController()
 		const bool nowF12 = !altDn && (g_cfg.hudToggleVk != 0u) &&
 		                    ((GetAsyncKeyState(static_cast<int>(g_cfg.hudToggleVk)) & 0x8000) != 0);
 
-		if (nowF12 && !g_f12PollWasDown && fgOk && !g_st.bindingKey &&
-		    g_st.editRow != static_cast<int32_t>(SettingId::ChatCommand)) {
+		if (nowF12 && !g_f12PollWasDown && fgOk && !g_st.bindingKey && g_st.editRow < 0) {
 			const ULONGLONG now64 = GetTickCount64();
 			if ((now64 - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!UiIsMenuOpen());
