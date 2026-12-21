@@ -222,6 +222,7 @@ public:
 	};
 	const CpuHiZSnapshot &GetCpuHiZ() const { return m_cpuHiZ; }
 
+	bool                      CanBuildMippedCopy() const { return m_texPool.CanBuildMippedCopy(); }
 	ID3D11ShaderResourceView *BuildMippedCopy(ID3D11ShaderResourceView *src, uint32_t w, uint32_t h) { return m_texPool.BuildMippedCopy(src, w, h); }
 	bool Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu = false,
 	          bool isLowEndIgpu = false, bool compactTexPool = false);

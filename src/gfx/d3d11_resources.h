@@ -545,9 +545,21 @@ public:
 		uint32_t                  rev       = 0u; // content revision of srv, or of the texture being watched
 		uint32_t                  sinceTick = 0u;
 	} m_worldMips;
+	static bool IsColorWorldMipFormat(D3DFORMAT fmt)
+	{
+		switch (fmt) {
+		case D3DFMT_DXT1: case D3DFMT_DXT3: case D3DFMT_DXT5:
+		case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_A8B8G8R8: case D3DFMT_X8B8G8R8:
+		case D3DFMT_R5G6B5: case D3DFMT_X1R5G5B5: case D3DFMT_A1R5G5B5: case D3DFMT_A4R4G4B4:
+			return true;
+		default:
+			return false;
+		}
+	}
 	bool     WantsWorldMips() const
 	{
-		return m_levels == 1u && m_usage == 0u && !m_isDepth && !m_noArrayPool && m_w >= 32u && m_h >= 32u && m_w <= 512u && m_h <= 512u &&
+		return m_levels == 1u && m_usage == 0u && !m_isDepth && !m_noArrayPool && IsColorWorldMipFormat(m_fmt) &&
+		       m_w >= 32u && m_h >= 32u && m_w <= 512u && m_h <= 512u &&
 		       (m_w & (m_w - 1u)) == 0u && (m_h & (m_h - 1u)) == 0u;
 	}
 	uint8_t  MipFlags() const // CmdSetTexture::kFullMips | kAlphaTexels
@@ -556,7 +568,7 @@ public:
 		return static_cast<uint8_t>((full ? 1u : 0u) | ((m_fmt != D3DFMT_DXT1 && m_fmt != D3DFMT_X8R8G8B8) ? 2u : 0u));
 	}
 	uint32_t WorldMipBytes() const { return m_w * m_h * 16u / 3u; }
-	void     DropWorldMips();
+	void     DropWorldMips(bool immediate = false);
 	static inline std::atomic<uint32_t> s_worldMipBytes{ 0u };
 
 private:

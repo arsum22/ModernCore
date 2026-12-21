@@ -61,6 +61,7 @@ public:
 	TexArrayHandle ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t uniqueKey, uint32_t contentRev, uint32_t validMips = 0);
 	void           Evict(uint64_t uniqueKey);
 	// [RenderThread, immediate context] Full-mip BGRA8 copy of one texture for draws outside the arrays; null in compact mode.
+	bool                      CanBuildMippedCopy() const { return m_dev && m_ctx && !m_compact && m_mipVs && m_mipPs && m_mipSmp && m_mipBs && m_mipDs && m_mipRs; }
 	ID3D11ShaderResourceView *BuildMippedCopy(ID3D11ShaderResourceView *srcSrv, uint32_t w, uint32_t h);
 
 	uint32_t                  BucketCount() const { return static_cast<uint32_t>(m_buckets.size()); }

@@ -804,6 +804,9 @@ void D3D11Executor::InvalidateBindCache()
 	m_dirtyFlags      = 0xFFFFFFFFu;
 	m_dirtySmpMask    = kPixelSamplerMask;
 	m_mipOwner        = nullptr;
+	m_mipRev          = 0u;
+	m_mipFlags        = 0u;
+	m_mipSmpMode      = 0u;
 	m_boundFfpVsCbs   = false;
 	m_boundFfpPsCb    = false;
 	m_boundPsIsFfp    = false;
