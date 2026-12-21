@@ -84,6 +84,27 @@ function Gate-Build {
     Write-Host ("  [PASS] Build green in {0:N1}s | {1} KB | sha256={2}..." -f $sw.Elapsed.TotalSeconds, $kb, $sha) -ForegroundColor Green
 }
 
+function Get-Vs32Env {
+    $vsDir = Find-VsDir
+    $tmp = Join-Path $env:TEMP ("mc_vsenv_" + [guid]::NewGuid().ToString("N") + ".cmd")
+    $content = "@echo off`r`ncall `"$vsDir\VC\Auxiliary\Build\vcvars32.bat`" >nul || exit /b 1`r`nset`r`n"
+    Set-Content -Path $tmp -Value $content -Encoding ASCII
+    try {
+        $lines = & cmd.exe /c $tmp
+        if ($LASTEXITCODE -ne 0) { throw "vcvars32.bat failed (exit=$LASTEXITCODE)" }
+        $envMap = @{}
+        foreach ($line in $lines) {
+            $idx = $line.IndexOf('=')
+            if ($idx -gt 0) {
+                $envMap[$line.Substring(0, $idx)] = $line.Substring($idx + 1)
+            }
+        }
+        return $envMap
+    } finally {
+        Remove-Item -Force -ErrorAction SilentlyContinue $tmp
+    }
+}
+
 function Gate-Tests {
     Step-Banner "[GATE 3] REGRESSION & GPU TEST SUITE (tests\*.cpp)"
     $tests = Get-ChildItem -Path "tests\*.cpp" | Sort-Object Name
@@ -91,21 +112,202 @@ function Gate-Tests {
         Write-Host "  [WARN] No tests found in tests\" -ForegroundColor Yellow
         return
     }
-    $lines = @("if not exist build\tests mkdir build\tests")
-    foreach ($t in $tests) {
-        $name = $t.BaseName
-        $lines += "echo   [TEST] Building $name..."
-        $lines += "cl /nologo /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /DNOMINMAX /Isrc `"tests\$($t.Name)`" /Fo:build\tests\ /Fe:`"build\tests\$name.exe`" || exit /b 1"
-        $lines += "`"build\tests\$name.exe`" || exit /b 1"
-    }
+    $testDir = Join-Path $RepoRoot "build\tests"
+    $null = New-Item -ItemType Directory -Path $testDir -Force
+
+    # Embed asInvoker + Win10/11 supportedOS manifest so Windows PCA never pops up
+    # Installer Detection dialogs on tests with "install" in their filename.
+    $manifestPath = Join-Path $testDir "test_asinvoker.manifest"
+    $manifestXml = @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>
+'@
+    Set-Content -LiteralPath $manifestPath -Value $manifestXml -Encoding UTF8
+
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $rc = Run-InVs32 ($lines -join "`r`n")
-    $sw.Stop()
+
+    # Phase 0: Build a non-/GL moderncore_test.lib so linking 50+ tests skips 50x redundant LTCG codegen
+    # (ModernCore.asi itself stays 100% /GL /LTCG from Gate-Build).
+    $useNonGlLib = $false
+    $rspSrc = Join-Path $RepoRoot "build\compile_sources.rsp"
+    $idHdr  = Join-Path $RepoRoot "build\build_identity.h"
+    if ((Test-Path -LiteralPath $rspSrc) -and (Test-Path -LiteralPath $idHdr)) {
+        Write-Host "  [TESTS] Building non-LTCG moderncore_test.lib (cl /MP)..." -ForegroundColor Gray
+        $swLib = [Diagnostics.Stopwatch]::StartNew()
+        $preFlag = if (Test-Path -LiteralPath (Join-Path $RepoRoot "build\precompiled_shaders.h")) { "/DMC_HAS_PRECOMPILED_SHADERS /Ibuild" } else { "" }
+        $libBat = @"
+if not exist build\obj_test mkdir build\obj_test
+cl /nologo /MP /c /O2 /Gw /arch:SSE2 /MT /GR- /EHs-c- /W4 /WX /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX $preFlag /FI"$idHdr" /Isrc /Fo"build\obj_test\\" @"build\compile_sources.rsp" >nul || exit /b 1
+lib /nologo /out:"build\obj\moderncore_test.lib" "build\obj_test\*.obj" || exit /b 1
+"@
+        $rcLib = Run-InVs32 $libBat
+        $swLib.Stop()
+        if ($rcLib -ne 0) {
+            Write-Host "  [FAIL] Test library build failed (exit=$rcLib)" -ForegroundColor Red
+            exit $rcLib
+        }
+        $useNonGlLib = $true
+        Write-Host ("  [TESTS] Built non-LTCG test lib in {0:N1}s" -f $swLib.Elapsed.TotalSeconds) -ForegroundColor Gray
+    }
+
+    # Phase 1: Compile all test TUs in one parallel /MP compiler invocation.
+    $rspPath = Join-Path $testDir "test_sources.rsp"
+    $rspLines = $tests | ForEach-Object { "`"tests\$($_.Name)`"" }
+    Set-Content -LiteralPath $rspPath -Value $rspLines -Encoding ASCII
+    Write-Host ("  [TESTS] Compiling {0} test units in parallel (cl /MP)..." -f $tests.Count) -ForegroundColor Gray
+    $swCompile = [Diagnostics.Stopwatch]::StartNew()
+    $rc = Run-InVs32 "cl /nologo /MP /c /std:c++20 /EHsc /O2 /W4 /WX /utf-8 /DNOMINMAX /Isrc /Fo`"build\tests\\`" @`"build\tests\test_sources.rsp`""
+    $swCompile.Stop()
     if ($rc -ne 0) {
-        Write-Host "  [FAIL] Regression test suite failed (exit=$rc)" -ForegroundColor Red
+        Write-Host "  [FAIL] Test compilation failed (exit=$rc)" -ForegroundColor Red
         exit $rc
     }
-    Write-Host ("  [PASS] All {0} test suites PASSED in {1:N1}s" -f $tests.Count, $sw.Elapsed.TotalSeconds) -ForegroundColor Green
+    Write-Host ("  [TESTS] Compiled {0} units in {1:N1}s" -f $tests.Count, $swCompile.Elapsed.TotalSeconds) -ForegroundColor Gray
+
+    # Phase 2: Link all test executables in parallel across CPU workers.
+    $vsEnv = Get-Vs32Env
+    $linkExe = ($vsEnv["PATH"] -split ';' | Where-Object { $_ -and (Test-Path (Join-Path $_ "link.exe")) } | Select-Object -First 1)
+    if (-not $linkExe) { throw "link.exe not found in vcvars32 PATH." }
+    $linkExe = Join-Path $linkExe "link.exe"
+    $linkWorkers = [Math]::Max(2, [Math]::Min([Environment]::ProcessorCount, 16))
+    Write-Host ("  [TESTS] Linking {0} executables ({1} workers)..." -f $tests.Count, $linkWorkers) -ForegroundColor Gray
+    $swLink = [Diagnostics.Stopwatch]::StartNew()
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, $linkWorkers)
+    $pool.Open()
+    $linkJobs = @()
+    $linkScript = {
+        param($RepoRoot, $LinkExe, $Name, $UseLtcg, $ManifestPath, $VsEnv)
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = $LinkExe
+        $ltcgArg = if ($UseLtcg) { "/LTCG" } else { "" }
+        $psi.Arguments = "/nologo /INCREMENTAL:NO $ltcgArg /MANIFEST:EMBED /MANIFESTINPUT:`"$ManifestPath`" /OUT:`"build\tests\$Name.exe`" `"build\tests\$Name.obj`""
+        $psi.WorkingDirectory = $RepoRoot
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        foreach ($kv in $VsEnv.GetEnumerator()) {
+            $psi.EnvironmentVariables[$kv.Key] = $kv.Value
+        }
+        $p = [Diagnostics.Process]::Start($psi)
+        $errTask = $p.StandardError.ReadToEndAsync()
+        $out = $p.StandardOutput.ReadToEnd()
+        $err = $errTask.GetAwaiter().GetResult()
+        $p.WaitForExit()
+        [PSCustomObject]@{ Name = $Name; ExitCode = $p.ExitCode; Output = ($out + $err).Trim() }
+    }
+    try {
+        foreach ($t in $tests) {
+            $name = $t.BaseName
+            $useLtcg = (-not $useNonGlLib) -and [IO.File]::ReadAllText($t.FullName).Contains("moderncore_test.lib")
+            $ps = [PowerShell]::Create()
+            $ps.RunspacePool = $pool
+            $null = $ps.AddScript($linkScript).AddArgument($RepoRoot).AddArgument($linkExe).AddArgument($name).AddArgument($useLtcg).AddArgument($manifestPath).AddArgument($vsEnv)
+            $linkJobs += [PSCustomObject]@{ Name = $name; PS = $ps; Handle = $ps.BeginInvoke() }
+        }
+        $linkFailed = @()
+        foreach ($j in $linkJobs) {
+            $res = $j.PS.EndInvoke($j.Handle)[0]
+            $j.PS.Dispose()
+            if ($res.ExitCode -ne 0) {
+                $linkFailed += $res
+            }
+        }
+    } finally {
+        $pool.Close()
+        $pool.Dispose()
+    }
+    $swLink.Stop()
+    if ($linkFailed.Count -gt 0) {
+        foreach ($f in $linkFailed) {
+            Write-Host "  [FAIL] Link failed: $($f.Name) (exit=$($f.ExitCode))" -ForegroundColor Red
+            if ($f.Output) { Write-Host $f.Output }
+        }
+        exit 1
+    }
+    Write-Host ("  [TESTS] Linked {0} executables in {1:N1}s" -f $tests.Count, $swLink.Elapsed.TotalSeconds) -ForegroundColor Gray
+
+    # Phase 3: Run compiled test executables in parallel (keep shared-CWD tests isolated at the end).
+    $serialNames = @("boot_inject_regression", "check_pipeline", "crash_observer", "frame_dump_owner")
+    $parallelTests = $tests | Where-Object { $serialNames -notcontains $_.BaseName }
+    $serialTests   = $tests | Where-Object { $serialNames -contains $_.BaseName }
+
+    $runWorkers = [Math]::Max(2, [Math]::Min([Math]::Floor([Environment]::ProcessorCount / 4), 8))
+    Write-Host ("  [TESTS] Running {0} executables ({1} workers + {2} serial)..." -f $tests.Count, $runWorkers, $serialTests.Count) -ForegroundColor Gray
+    $swRun = [Diagnostics.Stopwatch]::StartNew()
+    $runFailed = @()
+
+    $runPool = [RunspaceFactory]::CreateRunspacePool(1, $runWorkers)
+    $runPool.Open()
+    $runJobs = @()
+    $runScript = {
+        param($RepoRoot, $Name)
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = Join-Path $RepoRoot "build\tests\$Name.exe"
+        $psi.WorkingDirectory = $RepoRoot
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        $errTask = $p.StandardError.ReadToEndAsync()
+        $out = $p.StandardOutput.ReadToEnd()
+        $err = $errTask.GetAwaiter().GetResult()
+        $p.WaitForExit()
+        [PSCustomObject]@{ Name = $Name; ExitCode = $p.ExitCode; Output = ($out + $err).Trim() }
+    }
+    try {
+        foreach ($t in $parallelTests) {
+            $name = $t.BaseName
+            $ps = [PowerShell]::Create()
+            $ps.RunspacePool = $runPool
+            $null = $ps.AddScript($runScript).AddArgument($RepoRoot).AddArgument($name)
+            $runJobs += [PSCustomObject]@{ Name = $name; PS = $ps; Handle = $ps.BeginInvoke() }
+        }
+        foreach ($j in $runJobs) {
+            $res = $j.PS.EndInvoke($j.Handle)[0]
+            $j.PS.Dispose()
+            if ($res.ExitCode -ne 0) {
+                $runFailed += $res
+            }
+        }
+    } finally {
+        $runPool.Close()
+        $runPool.Dispose()
+    }
+
+    foreach ($t in $serialTests) {
+        $name = $t.BaseName
+        $res = & $runScript $RepoRoot $name
+        if ($res.ExitCode -ne 0) {
+            $runFailed += $res
+        }
+    }
+    $swRun.Stop()
+    $sw.Stop()
+
+    if ($runFailed.Count -gt 0) {
+        foreach ($f in $runFailed) {
+            Write-Host "  [FAIL] Test failed: $($f.Name) (exit=$($f.ExitCode))" -ForegroundColor Red
+            if ($f.Output) { Write-Host $f.Output }
+        }
+        exit 1
+    }
+    Write-Host ("  [PASS] All {0} test suites PASSED in {1:N1}s (compile {2:N1}s, link {3:N1}s, run {4:N1}s)" -f `
+        $tests.Count, $sw.Elapsed.TotalSeconds, $swCompile.Elapsed.TotalSeconds, $swLink.Elapsed.TotalSeconds, $swRun.Elapsed.TotalSeconds) -ForegroundColor Green
 }
 
 function Parse-BenchMetrics([string]$Text) {
