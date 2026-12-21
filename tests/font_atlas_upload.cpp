@@ -79,16 +79,6 @@ void LogInfo(const char *, ...) {}
 bool PatchExportJump5(HMODULE, const char *, void *, void **) { return false; }
 }
 
-namespace mc::retained {
-World2DAnchorCollector::World2DAnchorCollector() = default;
-World2DAnchorCollector &World2DAnchorCollector::Instance()
-{
-	static World2DAnchorCollector collector;
-	return collector;
-}
-void World2DAnchorCollector::RecordCalcScreenAnchor(float, float, float, float, float, float) {}
-}
-
 namespace {
 struct TestFont final : mc::gfx::ID3DXFontRaw {
 	HDC dc = CreateCompatibleDC(nullptr);

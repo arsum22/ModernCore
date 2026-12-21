@@ -97,6 +97,7 @@ constexpr uintptr_t kFnIsOccluded         = 0x71FAE0u;
 // Dynamically captured live operands (FLA / core.asi / arizona.asi / vorbisfile.dll safe).
 uintptr_t        g_modelInfoPtrsOnScreen = 0xA9B0C8u;
 bool             g_unsignedIdOnScreen    = false;
+int32_t          g_modelInfoMaxCount     = 0;
 
 uintptr_t        g_modelInfoPtrsBig      = 0xA9B0C8u;
 bool             g_unsignedIdBig         = false;
@@ -295,7 +296,9 @@ __forceinline uintptr_t LiveModelInfoPtrs(uintptr_t &cached) noexcept
 
 bool __fastcall HkEntityGetIsOnScreen(const uint8_t *ent, void *)
 {
+	if (reinterpret_cast<uintptr_t>(ent) < 0x10000u) return false;
 	const int modelId = ReadModelId(ent, g_unsignedIdOnScreen);
+	if (modelId < 0 || (g_modelInfoMaxCount > 0 && modelId >= g_modelInfoMaxCount)) return false;
 	const auto *const *miTable = reinterpret_cast<const uint8_t *const *>(LiveModelInfoPtrs(g_modelInfoPtrsOnScreen));
 	const uint8_t *mi = miTable[modelId];
 	if (reinterpret_cast<uintptr_t>(mi) < 0x10000u) return false;
@@ -523,6 +526,7 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				if ((*(ent + 0x36) & 7u) != 4u)
 					break;
 				const int mid = ReadModelId(ent, g_unsignedIdObj);
+				if (mid < 0 || (g_modelInfoMaxCount > 0 && mid >= g_modelInfoMaxCount)) break;
 				uint8_t *mi = miTable[mid];
 				if (reinterpret_cast<uintptr_t>(mi) < 0x10000u) break;
 				void **miVt = *reinterpret_cast<void ***>(mi);
@@ -966,6 +970,7 @@ void InstallRendererOpt(bool retainedReady)
 	if (okInsert) ++hooked;
 
 	// 7. Full CRenderer::PreRender (0x553910) + non-CObject InsertEntityIntoSortedList fast path.
+	g_modelInfoMaxCount = ProbeModelInfoTable().count;
 	uintptr_t preMiPtrs = g_modelInfoPtrsOnScreen;
 	bool      preUnsId  = g_unsignedIdOnScreen;
 	if (preMiPtrs == 0xA9B0C8u && okBigVis && g_modelInfoPtrsBig != 0xA9B0C8u) {

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "samp_detect.h"
 #include "config.h"
+#include "gta_addrs.h"
 #include "log.h"
 #include "patch.h"
 
@@ -778,12 +779,13 @@ bool SampIsUiActive()
 
 bool IsGtaInputLocked()
 {
+	if (!IsGta10US()) return SampIsUiActive();
 	__try {
-		if (*reinterpret_cast<const uint8_t *>(0x00BA67A4u) != 0u) return true;
-		if (*reinterpret_cast<const uint16_t *>(0x00B73458u + 0x10Eu) != 0u) return true;
-		if (*reinterpret_cast<const uint8_t *>(0x0053F417u) == 0x90u) return true;
-		if (*reinterpret_cast<const uint8_t *>(0x0053F41Fu) == 0x33u) return true;
-		if (*reinterpret_cast<const uint8_t *>(0x00541DF5u) == 0x90u) return true;
+		if (*reinterpret_cast<const uint8_t *>(gta::kFrontEndMenuActive) != 0u) return true;
+		if (*reinterpret_cast<const uint16_t *>(gta::kPadActiveState + 0x10Eu) != 0u) return true;
+		if (*reinterpret_cast<const uint8_t *>(gta::kPadMouseLock1) == 0x90u) return true;
+		if (*reinterpret_cast<const uint8_t *>(gta::kPadMouseLock2) == 0x33u) return true;
+		if (*reinterpret_cast<const uint8_t *>(gta::kPadMouseLock3) == 0x90u) return true;
 		if (SampIsUiActive()) return true;
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 	}

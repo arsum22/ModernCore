@@ -31,34 +31,16 @@ struct VehOccupantEntry {
 
 VehOccupantEntry g_occ[kMaxVehOccupants]{};
 uint32_t         g_occCount      = 0u;
-bool             g_poolProbed    = false;
-uintptr_t        g_pedPoolAddr   = 0x00B74490u;
-int              g_pedStride     = 0x7C4;
+uintptr_t        g_pedPoolAddr   = 0u;
+int              g_pedStride     = 0;
+bool             g_pedPoolOk     = false;
 
 void ProbePedPoolOnce()
 {
-	if (g_poolProbed) return;
-	g_poolProbed = true;
-	auto readU32 = [](uintptr_t addr, uint32_t &out) -> bool {
-		return IsReadableRange(reinterpret_cast<const void *>(addr), 4) &&
-		       SafeReadBytes(reinterpret_cast<const void *>(addr), &out, 4);
-	};
-	auto matchB = [](uintptr_t addr, const uint8_t *pat, size_t n) -> bool {
-		uint8_t buf[8]{};
-		return n <= sizeof(buf) && SafeReadBytes(reinterpret_cast<const void *>(addr), buf, n) &&
-		       memcmp(buf, pat, n) == 0;
-	};
-	static constexpr uint8_t kMovEdi[2]  = { 0x8B, 0x3D };
-	static constexpr uint8_t kImulEbx[2] = { 0x69, 0xDB };
-	static constexpr uint8_t kSubEbx[2]  = { 0x81, 0xEB };
-	uint32_t pPool = 0, pStr1 = 0, pStr2 = 0;
-	if (matchB(0x00571BC3u, kMovEdi, 2) && matchB(0x00571BD2u, kImulEbx, 2) && matchB(0x00571BE0u, kSubEbx, 2) &&
-	    readU32(0x00571BC5u, pPool) && readU32(0x00571BD4u, pStr1) && readU32(0x00571BE2u, pStr2) &&
-	    pStr1 == pStr2 && pStr1 >= 0x200u && pStr1 <= 0x4000u &&
-	    IsReadableRange(reinterpret_cast<const void *>(pPool), 4)) {
-		g_pedPoolAddr = pPool;
-		g_pedStride   = static_cast<int>(pStr1);
-	}
+	const GtaPoolLayout lay = ProbePedPoolLayout();
+	g_pedPoolOk   = lay.verified;
+	g_pedPoolAddr = lay.poolPtrAddr;
+	g_pedStride   = lay.stride;
 }
 
 inline const rw::RwFrame *EntityRootFrame(const uint8_t *ent)
@@ -116,6 +98,7 @@ void RefreshOccupantsSeh(const rw::RwFrame *localVehRoot)
 		const float vehVz  = *reinterpret_cast<const float *>(veh + 0x4Cu);
 		const bool hasVehObb = vehMat && reinterpret_cast<uintptr_t>(vehMat) >= 0x10000u &&
 		                       (vehVx * vehVx + vehVy * vehVy + vehVz * vehVz) >= 0.0025f;
+		if (!g_pedPoolOk || !g_pedPoolAddr || g_pedStride <= 0) return;
 		const GtaPool *pool = *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr);
 		if (!pool || !pool->objects || !pool->flags || pool->size <= 0 || pool->size > 16384) return;
 		for (int32_t i = 0; i < pool->size && g_occCount < kMaxVehOccupants; ++i) {

@@ -264,7 +264,23 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
 		return false;
 	}
 	hr = m_dev->CreateRenderTargetView(m_bbTex, nullptr, &m_bbRtv);
-	IssueReportRecordGpuInfo(m_dev);
+	{
+		IDXGIDevice *dxgiDev = nullptr;
+		if (SUCCEEDED(m_dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void **>(&dxgiDev))) && dxgiDev) {
+			IDXGIAdapter *adp = nullptr;
+			if (SUCCEEDED(dxgiDev->GetAdapter(&adp)) && adp) {
+				DXGI_ADAPTER_DESC desc{};
+				if (SUCCEEDED(adp->GetDesc(&desc))) {
+					char gpuName[128]{};
+					WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, gpuName, sizeof(gpuName), nullptr, nullptr);
+					const uint32_t vramMB = static_cast<uint32_t>(desc.DedicatedVideoMemory / (1024ull * 1024ull));
+					IssueReportRecordGpuInfo(gpuName, desc.VendorId, desc.DeviceId, vramMB);
+				}
+				adp->Release();
+			}
+			dxgiDev->Release();
+		}
+	}
 	DebugSessionSetHwnd(m_hwnd);
 	DebugSessionRecordSwapMeta(w, h, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing,
 	                           m_isExclusiveFs.load(std::memory_order_relaxed), m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());

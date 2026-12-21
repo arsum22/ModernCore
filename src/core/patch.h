@@ -12,6 +12,15 @@ struct ModelInfoTable {
 	bool     uint16Index = false;
 };
 
+struct GtaPoolLayout {
+	uintptr_t poolPtrAddr = 0u;
+	int32_t   stride      = 0;
+	bool      verified    = false;
+};
+
+GtaPoolLayout ProbePedPoolLayout();
+GtaPoolLayout ProbeObjectPoolLayout();
+
 bool IsReadableRange(const void *addr, size_t size);
 bool IsExecutableCodeAddr(uintptr_t addr);
 bool ValidateJumpChainExecutable(void *entry, uintptr_t *outBadAddr = nullptr);

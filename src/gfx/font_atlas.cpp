@@ -6,9 +6,9 @@
 #include "../core/debug_session.h"
 #include "../core/log.h"
 #include "../core/patch.h"
-#include "../retained/world2d_anchors.h"
 
 #include <algorithm>
+#include <atomic>
 #include <d3d9.h>
 #include <intrin.h>
 #include <math.h>
@@ -1084,6 +1084,7 @@ HRESULT WINAPI hkCreateFontIndirectW(IDirect3DDevice9 *dev, const D3DXFontDescW 
 struct D3DXProjVec3 { float x, y, z; };
 using D3DXVec3ProjectFn = D3DXProjVec3 *(WINAPI *)(D3DXProjVec3 *, const D3DXProjVec3 *, const D3DVIEWPORT9 *, const D3DMATRIX *, const D3DMATRIX *, const D3DMATRIX *);
 D3DXVec3ProjectFn g_origVec3Project[kMaxFontDllSlots] = {};
+std::atomic<FontAtlasScreenAnchorFn> g_screenAnchorFn{ nullptr };
 
 template <size_t Slot>
 D3DXProjVec3 *WINAPI hkVec3Project(D3DXProjVec3 *pOut, const D3DXProjVec3 *pV, const D3DVIEWPORT9 *pVp,
@@ -1100,8 +1101,10 @@ D3DXProjVec3 *WINAPI hkVec3Project(D3DXProjVec3 *pOut, const D3DXProjVec3 *pV, c
 			wz = pV->x * pWorld->_13 + pV->y * pWorld->_23 + pV->z * pWorld->_33 + pWorld->_43;
 		}
 		const float clipW = (wx * pView->_13 + wy * pView->_23 + wz * pView->_33 + pView->_43) * pProj->_34;
-		if (isfinite(wx) && isfinite(wy) && isfinite(wz) && isfinite(clipW) && clipW > 0.35f)
-			mc::retained::World2DAnchorCollector::Instance().RecordCalcScreenAnchor(wx, wy, wz, ret->x, ret->y, clipW);
+		if (isfinite(wx) && isfinite(wy) && isfinite(wz) && isfinite(clipW) && clipW > 0.35f) {
+			if (auto fn = g_screenAnchorFn.load(std::memory_order_acquire))
+				fn(wx, wy, wz, ret->x, ret->y, clipW);
+		}
 	}
 	return ret;
 }
@@ -1157,6 +1160,11 @@ void HookD3DX9FontExports(HMODULE hD3DX)
 	                     reinterpret_cast<void **>(&g_origVec3Project[slot]))) {
 		LogInfo("World2DAnchors: hooked D3DXVec3Project (slot=%zu mod=%p)", slot, static_cast<void *>(hD3DX));
 	}
+}
+
+void SetFontAtlasScreenAnchorCallback(FontAtlasScreenAnchorFn fn)
+{
+	g_screenAnchorFn.store(fn, std::memory_order_release);
 }
 
 bool GetSampWorldFontSpec(SampWorldFontSpec &out)

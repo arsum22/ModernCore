@@ -3,7 +3,7 @@
 #include "frame_spikes.h"
 #ifdef MC_OFFLINE
 namespace mc {
-void IssueReportRecordGpuInfo(ID3D11Device *) {}
+void IssueReportRecordGpuInfo(const char *, uint32_t, uint32_t, uint32_t) {}
 void IssueReportRecordFrameTiming(const HitchFrameSample &, bool) {}
 void IssueReportNotifyDeviceReset() {}
 void IssueReportSubmitAsync(const char *) {}
@@ -22,7 +22,6 @@ void IssueReportNotifyBootOrDegradeAsync(const char *, const char *) {}
 #include "telemetry.h"
 
 #include <windows.h>
-#include <dxgi.h>
 #include <intrin.h>
 #include <tlhelp32.h>
 #include <winhttp.h>
@@ -508,26 +507,17 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 
 } // namespace
 
-void IssueReportRecordGpuInfo(ID3D11Device *dev)
+void IssueReportRecordGpuInfo(const char *adapterNameUtf8, uint32_t vendorId, uint32_t deviceId, uint32_t vramMB)
 {
-	if (!dev) return;
-	IDXGIDevice *dxgiDev = nullptr;
-	if (FAILED(dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void **>(&dxgiDev))) || !dxgiDev)
-		return;
-	IDXGIAdapter *adp = nullptr;
-	if (SUCCEEDED(dxgiDev->GetAdapter(&adp)) && adp) {
-		DXGI_ADAPTER_DESC desc{};
-		if (SUCCEEDED(adp->GetDesc(&desc))) {
-			AcquireSRWLockExclusive(&g_metaLock);
-			WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, g_gpuMeta.name, sizeof(g_gpuMeta.name), nullptr, nullptr);
-			g_gpuMeta.vendorId = desc.VendorId;
-			g_gpuMeta.deviceId = desc.DeviceId;
-			g_gpuMeta.vramMB   = static_cast<uint32_t>(desc.DedicatedVideoMemory / (1024ull * 1024ull));
-			ReleaseSRWLockExclusive(&g_metaLock);
-		}
-		adp->Release();
-	}
-	dxgiDev->Release();
+	AcquireSRWLockExclusive(&g_metaLock);
+	if (adapterNameUtf8 && adapterNameUtf8[0])
+		_snprintf_s(g_gpuMeta.name, sizeof(g_gpuMeta.name), _TRUNCATE, "%s", adapterNameUtf8);
+	else
+		g_gpuMeta.name[0] = '\0';
+	g_gpuMeta.vendorId = vendorId;
+	g_gpuMeta.deviceId = deviceId;
+	g_gpuMeta.vramMB   = vramMB;
+	ReleaseSRWLockExclusive(&g_metaLock);
 }
 
 const char *DetectGameTag()

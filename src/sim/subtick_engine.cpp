@@ -18,7 +18,7 @@
 #include "../core/samp_detect.h"
 #include "../input/camera_1000hz.h"
 #include "../input/raw_input_thread.h"
-#include "../retained/local_live_pose.h"
+#include "../core/local_live_pose_iface.h"
 
 #include <algorithm>
 #include <intrin.h>

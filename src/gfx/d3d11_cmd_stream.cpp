@@ -7,7 +7,6 @@
 #include "../core/debug_session_cam_deep.h"
 #include "../core/log.h"
 #include "../core/render_debug.h"
-#include "../retained/local_live_pose.h"
 #include <algorithm>
 #include <math.h>
 #include <stdlib.h>

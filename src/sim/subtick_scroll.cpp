@@ -55,39 +55,16 @@ constexpr uint32_t kMaxGpSuppressedPeds = 32u;
 constexpr int32_t  kMaxGpScanPedSlots   = 4096;
 GpSuppressedPed    g_gpSupPeds[kMaxGpSuppressedPeds]{};
 uint32_t           g_gpSupCount         = 0u;
-bool               g_gpPoolProbed       = false;
-uintptr_t          g_gpPedPoolAddr      = 0x00B74490u;
-int32_t            g_gpPedStride        = 0x7C4;
-
-void ProbeGpPedPoolOnce()
-{
-	if (g_gpPoolProbed) return;
-	g_gpPoolProbed = true;
-	auto readU32 = [](uintptr_t addr, uint32_t &out) -> bool {
-		return IsReadableRange(reinterpret_cast<const void *>(addr), 4) &&
-		       SafeReadBytes(reinterpret_cast<const void *>(addr), &out, 4);
-	};
-	auto matchB = [](uintptr_t addr, const uint8_t *pat, size_t n) -> bool {
-		uint8_t buf[8]{};
-		return n <= sizeof(buf) && SafeReadBytes(reinterpret_cast<const void *>(addr), buf, n) &&
-		       memcmp(buf, pat, n) == 0;
-	};
-	static constexpr uint8_t kMovEdi[2]  = { 0x8B, 0x3D };
-	static constexpr uint8_t kImulEbx[2] = { 0x69, 0xDB };
-	static constexpr uint8_t kSubEbx[2]  = { 0x81, 0xEB };
-	uint32_t pPool = 0, pStr1 = 0, pStr2 = 0;
-	if (matchB(0x00571BC3u, kMovEdi, 2) && matchB(0x00571BD2u, kImulEbx, 2) && matchB(0x00571BE0u, kSubEbx, 2) &&
-	    readU32(0x00571BC5u, pPool) && readU32(0x00571BD4u, pStr1) && readU32(0x00571BE2u, pStr2) &&
-	    pStr1 == pStr2 && pStr1 >= 0x200u && pStr1 <= 0x4000u &&
-	    IsReadableRange(reinterpret_cast<const void *>(pPool), 4)) {
-		g_gpPedPoolAddr = pPool;
-		g_gpPedStride   = static_cast<int32_t>(pStr1);
-	}
-}
+uintptr_t          g_gpPedPoolAddr      = 0u;
+int32_t            g_gpPedStride        = 0;
 
 inline GtaPedPoolRaw *GetGpPedPool()
 {
-	ProbeGpPedPoolOnce();
+	const GtaPoolLayout layout = ProbePedPoolLayout();
+	if (!layout.verified || layout.stride <= 0)
+		return nullptr;
+	g_gpPedPoolAddr = layout.poolPtrAddr;
+	g_gpPedStride   = layout.stride;
 	auto *pool = *reinterpret_cast<GtaPedPoolRaw *const *>(g_gpPedPoolAddr);
 	if (!pool || reinterpret_cast<uintptr_t>(pool) < 0x10000u ||
 	    !pool->objects || !pool->flags || pool->size <= 0 || pool->size > 65536)

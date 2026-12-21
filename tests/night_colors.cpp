@@ -14,7 +14,6 @@ bool PatchBytes(uintptr_t, const void *, const void *, size_t) { return false; }
 bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **) { return false; }
 bool IsGta10US() { return false; }
 DegradeLevel SentinelLevel() { return DegradeLevel::kL3CoupledRetained; }
-bool retained::IsBuildingDnRetainedActive() { return true; }
 JobSystem &JobSystem::Instance() { static JobSystem jobs; return jobs; }
 void JobSystem::Shutdown() {}
 void JobSystem::ParallelFor(uint32_t n, uint32_t, RangeFn fn, void *ctx) { fn(0, n, ctx); }

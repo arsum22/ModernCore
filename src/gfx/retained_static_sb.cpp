@@ -5,7 +5,7 @@
 #include "d3d11_shaders.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
-#include "../retained/local_live_pose.h"
+#include "../core/local_live_pose_iface.h"
 
 #include <algorithm>
 #include <math.h>

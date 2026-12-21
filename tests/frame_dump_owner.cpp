@@ -51,7 +51,7 @@ void Capture(uint32_t seq, const char *text)
 
 namespace mc {
 
-void IssueReportRecordGpuInfo(ID3D11Device *) {}
+void IssueReportRecordGpuInfo(const char *, uint32_t, uint32_t, uint32_t) {}
 void IssueReportRecordFrameTiming(const HitchFrameSample &, bool) {}
 void IssueReportNotifyDeviceReset() {}
 void IssueReportSubmitAsync(const char *) {}

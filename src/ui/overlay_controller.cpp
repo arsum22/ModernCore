@@ -5,6 +5,7 @@
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
+#include "../core/gta_addrs.h"
 #include "../core/issue_reporter.h"
 #include "../core/log.h"
 #include "../core/patch.h"
@@ -49,6 +50,7 @@ bool                   g_f12PollWasDown    = false;
 // Balanced, CEF/SA-MP-safe cursor & GTA mouse lock state (MainThread only).
 bool                   g_cursorLocked      = false;
 bool                   g_patchedGtaMouse   = false;
+bool                   g_patched6194A0     = false;
 int                    g_cursorShowAdds    = 0;
 int                    g_hideCursorFrames  = 0;
 uint8_t                g_orig541DF5[5]     = {};
@@ -96,8 +98,9 @@ bool IsCursorVisibleNow()
 
 void SetDiMouseAcquired(bool acquire)
 {
+	if (!IsGta10US()) return;
 	__try {
-		auto *psGlobal = *reinterpret_cast<uint8_t *const *>(0x00C17054u);
+		auto *psGlobal = *reinterpret_cast<uint8_t *const *>(gta::kPsGlobalPtr);
 		if (!psGlobal) return;
 		void *mouse = *reinterpret_cast<void *const *>(psGlobal + 0x1Cu);
 		if (!mouse) return;
@@ -169,14 +172,17 @@ void RestoreGtaMousePatches()
 	static constexpr uint8_t kSkip4[4] = { 0x33, 0xC0, 0x0F, 0x84 };
 	static constexpr uint8_t kRet1[1]  = { 0xC3 };
 	// Only overwrite sites that still hold our injected bytes (never clobber SA-MP/CEF patches).
-	PatchBytes(0x00541DF5u, kNop5, g_orig541DF5, 5);
-	PatchBytes(0x0053F417u, kNop5, g_orig53F417, 5);
-	PatchBytes(0x0053F41Fu, kSkip4, g_orig53F41F, 4);
-	PatchBytes(0x006194A0u, kRet1, g_orig6194A0, 1);
+	PatchBytes(gta::kPadMouseLock3, kNop5, g_orig541DF5, 5);
+	PatchBytes(gta::kPadMouseLock1, kNop5, g_orig53F417, 5);
+	PatchBytes(gta::kPadMouseLock2, kSkip4, g_orig53F41F, 4);
+	if (g_patched6194A0) {
+		PatchBytes(gta::kRsMouseSetPos, kRet1, g_orig6194A0, 1);
+		g_patched6194A0 = false;
+	}
 	__try {
-		*reinterpret_cast<uint32_t *>(0x00B73424u) = 0;
-		*reinterpret_cast<uint32_t *>(0x00B73428u) = 0;
-		reinterpret_cast<void(__cdecl *)()>(0x00541BD0u)();
+		*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaX) = 0;
+		*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaY) = 0;
+		reinterpret_cast<void(__cdecl *)()>(gta::kPadClearMouseHistory)();
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 	}
 	SetDiMouseAcquired(true);
@@ -209,10 +215,10 @@ void ApplyMenuCursorLock(bool lock)
 		const bool extUiNow = IsExternalUiActive();
 		if (!g_patchedGtaMouse && IsGta10US() && !extUiNow) {
 			uint8_t cur541DF5[5]{}, cur53F417[5]{}, cur53F41F[4]{}, cur6194A0[1]{};
-			if (SafeReadBytes(reinterpret_cast<const void *>(0x00541DF5u), cur541DF5, 5) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(0x0053F417u), cur53F417, 5) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(0x0053F41Fu), cur53F41F, 4) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(0x006194A0u), cur6194A0, 1)) {
+			if (SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock3), cur541DF5, 5) &&
+			    SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock1), cur53F417, 5) &&
+			    SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock2), cur53F41F, 4) &&
+			    SafeReadBytes(reinterpret_cast<const void *>(gta::kRsMouseSetPos), cur6194A0, 1)) {
 				// Only patch GTA mouse lock when SA-MP / CEF hasn't already NOPed 0x53F417.
 				const bool alreadyLockedByMod = (cur53F417[0] == 0x90u || cur541DF5[0] == 0x90u);
 				if (!alreadyLockedByMod) {
@@ -224,14 +230,17 @@ void ApplyMenuCursorLock(bool lock)
 					static constexpr uint8_t kNop5[5]  = { 0x90, 0x90, 0x90, 0x90, 0x90 };
 					static constexpr uint8_t kSkip4[4] = { 0x33, 0xC0, 0x0F, 0x84 };
 					static constexpr uint8_t kRet1[1]  = { 0xC3 };
-					PatchBytes(0x00541DF5u, nullptr, kNop5, 5);
-					PatchBytes(0x0053F417u, nullptr, kNop5, 5);
-					PatchBytes(0x0053F41Fu, nullptr, kSkip4, 4);
-					PatchBytes(0x006194A0u, nullptr, kRet1, 1);
+					PatchBytes(gta::kPadMouseLock3, cur541DF5, kNop5, 5);
+					PatchBytes(gta::kPadMouseLock1, cur53F417, kNop5, 5);
+					PatchBytes(gta::kPadMouseLock2, cur53F41F, kSkip4, 4);
+					// Never clobber an external E9/EB/FF detour at RsMouseSetPos (0x006194A0).
+					const bool safe6194A0 = (cur6194A0[0] != 0xE9u && cur6194A0[0] != 0xEBu &&
+					                         cur6194A0[0] != 0xFFu && cur6194A0[0] != 0xC3u);
+					g_patched6194A0 = safe6194A0 && PatchBytes(gta::kRsMouseSetPos, cur6194A0, kRet1, 1);
 					__try {
-						*reinterpret_cast<uint32_t *>(0x00B73424u) = 0;
-						*reinterpret_cast<uint32_t *>(0x00B73428u) = 0;
-						reinterpret_cast<void(__cdecl *)()>(0x00541BD0u)(); // CPad::ClearMouseHistory
+						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaX) = 0;
+						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaY) = 0;
+						reinterpret_cast<void(__cdecl *)()>(gta::kPadClearMouseHistory)(); // CPad::ClearMouseHistory
 					} __except (EXCEPTION_EXECUTE_HANDLER) {
 					}
 					SetDiMouseAcquired(false);
@@ -258,10 +267,10 @@ bool IsLocalPlayerSpawned()
 {
 	if (!IsGta10US()) return true;
 	__try {
-		if (*reinterpret_cast<const int *>(0x00C8D4C0u) != 9 || *reinterpret_cast<const uint8_t *>(0x00BA67A4u) != 0) return false;
-		const auto *ped = *reinterpret_cast<const uint8_t *const *>(0x00B7CD98u);
+		if (*reinterpret_cast<const int *>(gta::kGameState) != 9 || *reinterpret_cast<const uint8_t *>(gta::kFrontEndMenuActive) != 0) return false;
+		const auto *ped = *reinterpret_cast<const uint8_t *const *>(gta::kPlayersArrayPed);
 		if (!ped || *reinterpret_cast<const float *>(ped + 0x540u) <= 0.0f) return false;
-		const auto *cObj = reinterpret_cast<const uint8_t *>(0x00B6F028u);
+		const auto *cObj = reinterpret_cast<const uint8_t *>(gta::kTheCamera);
 		if (cObj[0x03Du] != 0) return false;
 		const uint8_t *cam = cObj + 0x174u + static_cast<size_t>((cObj[0x059u] < 3u) ? cObj[0x059u] : 0u) * 0x238u;
 		const int16_t mode = *reinterpret_cast<const int16_t *>(cam + 0x00Cu);

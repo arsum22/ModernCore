@@ -80,7 +80,8 @@ VehHeadReflSglFn  g_origVehHeadReflSgl  = nullptr;
 VehHeadReflTwinFn g_origVehHeadReflTwin = nullptr;
 StoreShadowVehFn  g_origStoreShadowVeh  = nullptr;
 RenderStoredShdFn g_origRenderStoredShd = nullptr;
-CalcScreenCoorsFn g_origCoronaCalcCoors = nullptr;
+CalcScreenCoorsFn g_origCoronaCalcRawCoors = nullptr;
+CalcScreenCoorsFn g_origCoronaCalcCoors    = nullptr;
 DrawCoronaSprFn   g_origCoronaDrawSpr   = nullptr;
 RadarDrawFn       g_origRadarDrawMap    = nullptr;
 RadarDrawFn       g_origRadarDrawBlips  = nullptr;
@@ -217,7 +218,7 @@ uint32_t ResolveCoronaMotionIdSeh(const rw::RwV3d &worldPos)
 
 uint8_t __cdecl hkCoronaCalcRawCoors(const rw::RwV3d *inPos, rw::RwV3d *outPos, float *outW, float *outH, uint8_t checkFar, uint8_t checkNear)
 {
-	const uint8_t ok = g_origCoronaCalcCoors(inPos, outPos, outW, outH, checkFar, checkNear);
+	const uint8_t ok = (g_origCoronaCalcRawCoors ? g_origCoronaCalcRawCoors : g_origCoronaCalcCoors)(inPos, outPos, outW, outH, checkFar, checkNear);
 	if (ok && inPos && outPos && outPos->z > 0.05f) { g_corRawWorldPos = *inPos; g_corRawScreenZ = outPos->z; g_corRawValid = true; }
 	else g_corRawValid = false;
 	return ok;
@@ -818,16 +819,26 @@ bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 		if (SafeReadBytes(reinterpret_cast<const void *>(gta::kCoronasCallCalcCoors), bCalc, 5) && bCalc[0] == 0xE8u &&
 		    SafeReadBytes(reinterpret_cast<const void *>(gta::kCoronasCallDrawSprite), bDraw, 5) && bDraw[0] == 0xE8u) {
 			int32_t relC = 0, relD = 0; memcpy(&relC, bCalc + 1, 4); memcpy(&relD, bDraw + 1, 4);
-			g_origCoronaCalcCoors = reinterpret_cast<CalcScreenCoorsFn>(static_cast<intptr_t>(gta::kCoronasCallCalcCoors + 5u) + relC);
-			g_origCoronaDrawSpr   = reinterpret_cast<DrawCoronaSprFn>(static_cast<intptr_t>(gta::kCoronasCallDrawSprite + 5u) + relD);
-			auto patchE8 = [](uintptr_t site, void *fn) {
-				uint8_t p[5] = { 0xE8u }; const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(fn) - static_cast<intptr_t>(site + 5u));
-				memcpy(p + 1, &r, 4); return PatchBytes(site, nullptr, p, 5);
-			};
-			if (SafeReadBytes(reinterpret_cast<const void *>(gta::kCoronasCallCalcRawCoors), bRaw, 5) && bRaw[0] == 0xE8u)
-				patchE8(gta::kCoronasCallCalcRawCoors, reinterpret_cast<void *>(&hkCoronaCalcRawCoors));
-			okCor = patchE8(gta::kCoronasCallCalcCoors, reinterpret_cast<void *>(&hkCoronaCalcScreenCoors)) &&
-			        patchE8(gta::kCoronasCallDrawSprite, reinterpret_cast<void *>(&hkCoronaDrawSprite));
+			const uintptr_t tgtC = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCoronasCallCalcCoors + 5u) + relC);
+			const uintptr_t tgtD = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCoronasCallDrawSprite + 5u) + relD);
+			if (IsExecutableCodeAddr(tgtC) && IsExecutableCodeAddr(tgtD)) {
+				g_origCoronaCalcCoors = reinterpret_cast<CalcScreenCoorsFn>(tgtC);
+				g_origCoronaDrawSpr   = reinterpret_cast<DrawCoronaSprFn>(tgtD);
+				auto patchE8 = [](uintptr_t site, const uint8_t expect[5], void *fn) {
+					uint8_t p[5] = { 0xE8u }; const int32_t r = static_cast<int32_t>(reinterpret_cast<intptr_t>(fn) - static_cast<intptr_t>(site + 5u));
+					memcpy(p + 1, &r, 4); return PatchBytes(site, expect, p, 5);
+				};
+				if (SafeReadBytes(reinterpret_cast<const void *>(gta::kCoronasCallCalcRawCoors), bRaw, 5) && bRaw[0] == 0xE8u) {
+					int32_t relR = 0; memcpy(&relR, bRaw + 1, 4);
+					const uintptr_t tgtR = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCoronasCallCalcRawCoors + 5u) + relR);
+					if (IsExecutableCodeAddr(tgtR)) {
+						g_origCoronaCalcRawCoors = reinterpret_cast<CalcScreenCoorsFn>(tgtR);
+						patchE8(gta::kCoronasCallCalcRawCoors, bRaw, reinterpret_cast<void *>(&hkCoronaCalcRawCoors));
+					}
+				}
+				okCor = patchE8(gta::kCoronasCallCalcCoors, bCalc, reinterpret_cast<void *>(&hkCoronaCalcScreenCoors)) &&
+				        patchE8(gta::kCoronasCallDrawSprite, bDraw, reinterpret_cast<void *>(&hkCoronaDrawSprite));
+			}
 		}
 	}
 	LogInfo("Im3DCapture: installed (Transform=%d Idx=%d Prim=%d Line=%d Tri=%d End=%d skygrad=%d beam=%d refl=%d/%d shd=%d/%d cor=%d rad=%d/%d hud=%d)",

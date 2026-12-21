@@ -17,6 +17,7 @@
 #include "core/telemetry.h"
 #include "gfx/d3d11_device9.h"
 #include "gfx/d3d9_bridge.h"
+#include "gfx/font_atlas.h"
 #include "input/camera_1000hz.h"
 #include "input/raw_input_thread.h"
 #include "retained/leaf_capture.h"
@@ -358,6 +359,11 @@ void OnMainDeviceShutdown()
 	mc::retained::DetachLeafCaptureDevice();
 }
 
+void RecordFontAtlasScreenAnchorBridge(float wx, float wy, float wz, float sx, float sy, float clipW)
+{
+	mc::retained::World2DAnchorCollector::Instance().RecordCalcScreenAnchor(wx, wy, wz, sx, sy, clipW);
+}
+
 void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 {
 	g_activeDev  = dev;
@@ -376,7 +382,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::sim::InstallRefPoolFix();
 	mc::sim::InstallStaticShadowCache();
 	mc::sim::InstallOcclusionOff();
-	mc::sim::InstallBuildingDnVertColOpt(dev->IsRetainedReady());
+	mc::sim::InstallBuildingDnVertColOpt(dev->IsRetainedReady(), &mc::retained::IsBuildingDnRetainedActive);
 	mc::sim::InstallModelInfoHashOpt();
 	mc::sim::InstallDsoundAplCache();
 	mc::sim::InstallVehEnvMapCoeffCache();
@@ -458,6 +464,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 			mc::LogWarn("Sentinel L1 passive-safe active: %s", mc::SentinelBootReason());
 		} else {
 			mc::InstallSupersededPluginGuard();
+			mc::gfx::SetFontAtlasScreenAnchorCallback(&RecordFontAtlasScreenAnchorBridge);
 			mc::gfx::SetDeviceReadyCallback(&OnMainDeviceReady);
 			mc::gfx::InstallD3D9Bridge();
 		}

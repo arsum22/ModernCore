@@ -27,8 +27,6 @@ constexpr uint32_t kGridMask          = kGridSize - 1u;
 constexpr float    kInvCell           = 0.25f; // 4.0 m cells
 constexpr uint32_t kMaxRescues        = 128u;
 constexpr uint32_t kMaxCjFix          = 16u;
-constexpr int      kDefaultPedStride  = 0x7C4;
-constexpr int      kDefaultObjStride  = 0x19C;
 
 using RwFrameGetLtmFn    = rw::RwMatrix *(__cdecl *)(rw::RwFrame *);
 using CObjectRenderFn    = void(__fastcall *)(void *self, void *edx);
@@ -92,10 +90,12 @@ uint8_t                     g_savedPostCall[5] = {};
 uint8_t                     g_savedObjE9[5] = {}, g_savedWeapE9[5] = {}, g_savedPedE9[5] = {};
 bool                        g_objChained = false, g_weapChained = false, g_pedChained = false;
 
-uintptr_t g_pedPoolAddr = gta::kPedPoolPtr;
-int       g_pedStride   = kDefaultPedStride;
-uintptr_t g_objPoolAddr = gta::kObjectPoolPtr;
-int       g_objStride   = kDefaultObjStride;
+uintptr_t g_pedPoolAddr     = 0u;
+int       g_pedStride       = 0;
+bool      g_pedPoolVerified = false;
+uintptr_t g_objPoolAddr     = 0u;
+int       g_objStride       = 0;
+bool      g_objPoolVerified = false;
 uintptr_t g_visArrAddr  = gta::kVisibleEntitiesArray;
 uintptr_t g_visCntAddr  = gta::kVisibleEntitiesCount;
 int32_t   g_skinAtmOff  = 0;
@@ -256,30 +256,15 @@ void ProbeLiveAddresses()
 		return n <= sizeof(buf) && SafeReadBytes(reinterpret_cast<const void *>(addr), buf, n) &&
 		       memcmp(buf, pat, n) == 0;
 	};
-	// FLA-safe probe of CPools::ms_pPedPool / ms_pObjectPool (matches ref_pool_fix.cpp).
-	static constexpr uint8_t kMovEdi[2]  = { 0x8B, 0x3D };
-	static constexpr uint8_t kImulEbx[2] = { 0x69, 0xDB };
-	static constexpr uint8_t kSubEbx[2]  = { 0x81, 0xEB };
-	static constexpr uint8_t kMovEbx[2]  = { 0x8B, 0x1D };
-	static constexpr uint8_t kImulEdi[2] = { 0x69, 0xFF };
-	static constexpr uint8_t kSubEdi[2]  = { 0x81, 0xEF };
-
-	uint32_t pPool = 0, pStr1 = 0, pStr2 = 0;
-	if (matchB(0x00571BC3u, kMovEdi, 2) && matchB(0x00571BD2u, kImulEbx, 2) && matchB(0x00571BE0u, kSubEbx, 2) &&
-	    readU32(0x00571BC5u, pPool) && readU32(0x00571BD4u, pStr1) && readU32(0x00571BE2u, pStr2) &&
-	    pStr1 == pStr2 && pStr1 >= 0x200u && pStr1 <= 0x4000u &&
-	    IsReadableRange(reinterpret_cast<const void *>(pPool), 4)) {
-		g_pedPoolAddr = pPool;
-		g_pedStride   = static_cast<int>(pStr1);
-	}
-	uint32_t oPool = 0, oStr1 = 0, oStr2 = 0;
-	if (matchB(0x00571C51u, kMovEbx, 2) && matchB(0x00571C60u, kImulEdi, 2) && matchB(0x00571C6Eu, kSubEdi, 2) &&
-	    readU32(0x00571C53u, oPool) && readU32(0x00571C62u, oStr1) && readU32(0x00571C70u, oStr2) &&
-	    oStr1 == oStr2 && oStr1 >= 0x100u && oStr1 <= 0x4000u &&
-	    IsReadableRange(reinterpret_cast<const void *>(oPool), 4)) {
-		g_objPoolAddr = oPool;
-		g_objStride   = static_cast<int>(oStr1);
-	}
+	// FLA-safe probe of CPools::ms_pPedPool / ms_pObjectPool (never silently falls back to hardcoded stride).
+	const GtaPoolLayout pedLay = ProbePedPoolLayout();
+	g_pedPoolVerified = pedLay.verified;
+	g_pedPoolAddr     = pedLay.poolPtrAddr;
+	g_pedStride       = pedLay.stride;
+	const GtaPoolLayout objLay = ProbeObjectPoolLayout();
+	g_objPoolVerified = objLay.verified;
+	g_objPoolAddr     = objLay.poolPtrAddr;
+	g_objStride       = objLay.stride;
 	// FLA-safe probe of CRenderer::ms_nNoOfVisibleEntities / ms_aVisibleEntityPtrs inside AddEntityToRenderList.
 	static constexpr uint8_t kMovEax[1]    = { 0xA1 };
 	static constexpr uint8_t kStoreVis[3]  = { 0x89, 0x34, 0x85 };
@@ -307,7 +292,7 @@ inline const uint8_t *GetLocalPlayerPed()
 inline bool CheckPoolSlotLiveness(uintptr_t poolAddr, int stride, const void *ptr, int8_t &outRef)
 {
 	outRef = -1;
-	if (!ptr || stride <= 0) return false;
+	if (!ptr || !poolAddr || stride <= 0) return false;
 	const GtaPool *pool = *reinterpret_cast<GtaPool *const *>(poolAddr);
 	if (!pool || !pool->objects || !pool->flags || pool->size <= 0 || pool->size > 131072) return false;
 	const uintptr_t base = reinterpret_cast<uintptr_t>(pool->objects);
@@ -451,7 +436,8 @@ bool ExtractPedHierarchy(const uint8_t *ped, const rw::RpHAnimHierarchy *&outHie
 void SampleRemotePedsSeh(uint64_t frameId)
 {
 	__try {
-		const GtaPool *pedPool = *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr);
+		const GtaPool *pedPool = (g_pedPoolVerified && g_pedPoolAddr && g_pedStride > 0)
+			? *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr) : nullptr;
 		if (!pedPool || !pedPool->objects || !pedPool->flags || pedPool->size <= 0 || pedPool->size > 65536) return;
 		const uint8_t *localPed = GetLocalPlayerPed();
 		auto fnGetLtm = reinterpret_cast<RwFrameGetLtmFn>(gta::kRwFrameGetLtm);
@@ -595,7 +581,8 @@ void __cdecl hkProcessPedsAfterPreRender()
 	uint8_t *clearedCj[kMaxCjFix]{};
 	uint32_t nCj = 0u;
 	__try {
-		const GtaPool *pedPool = *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr);
+		const GtaPool *pedPool = (g_pedPoolVerified && g_pedPoolAddr && g_pedStride > 0)
+			? *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr) : nullptr;
 		if (pedPool && pedPool->objects && pedPool->flags && pedPool->size > 0 && pedPool->size <= 65536) {
 			for (int i = 0; i < pedPool->size && nCj < kMaxCjFix; ++i) {
 				if (pedPool->flags[i] < 0) continue;

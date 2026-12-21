@@ -9,7 +9,7 @@
 #include "../core/patch.h"
 #include "../core/rw_types.h"
 #include "../core/samp_detect.h"
-#include "../retained/local_live_pose.h"
+#include "../core/local_live_pose_iface.h"
 #include "../sim/subtick_engine.h"
 
 #include <algorithm>

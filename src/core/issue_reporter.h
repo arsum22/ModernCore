@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
-#include <d3d11.h>
 #include <stdint.h>
 
 namespace mc {
@@ -19,8 +18,8 @@ struct HitchFrameSample {
 	uint32_t dFnt     = 0;
 };
 
-// Records DXGI adapter info once at D3D11Presenter::Init for /debug reports.
-void IssueReportRecordGpuInfo(ID3D11Device *dev);
+// Records DXGI adapter info once at D3D11Presenter::Init for /debug reports (POD-only; DXGI stays in src/gfx/).
+void IssueReportRecordGpuInfo(const char *adapterNameUtf8, uint32_t vendorId, uint32_t deviceId, uint32_t vramMB);
 
 // Records per-frame timing into a lock-free ring and triggers a silent auto-hitch report on real spikes.
 void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused);

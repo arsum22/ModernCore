@@ -9,7 +9,6 @@
 #include "../core/patch.h"
 #include "../core/rw_types.h"
 #include "../core/sentinel.h"
-#include "../retained/leaf_capture.h"
 
 #include <algorithm>
 #include <atomic>
@@ -71,10 +70,11 @@ IsEntityOccludedFn  g_origIsOccluded     = nullptr;
 EmptyShadowEntry    g_cache[kSets][kWays]{};
 bool                g_shadowInstalled    = false;
 bool                g_occlusionInstalled = false;
-bool                g_dnVertColInstalled = false;
-bool                g_dnVertColRetained  = true;
-bool                g_dnVertColExtMod    = false;
-uint8_t             g_dnHookJmp[5]{};
+bool                       g_dnVertColInstalled = false;
+bool                       g_dnVertColRetained  = true;
+bool                       g_dnVertColExtMod    = false;
+BuildingDnRetainedActiveFn g_dnRetainedActiveFn = nullptr;
+uint8_t                    g_dnHookJmp[5]{};
 
 inline int32_t Rel32(const void *from, const void *to)
 {
@@ -203,7 +203,7 @@ void UpdateAtomicVertCols(rw::RpAtomic *atomic, rw::CDNGeomExtension *ext, float
 	bool needLock = true;
 	if (!geom->repEntry && !atomic->repEntry && !g_dnVertColExtMod &&
 	    g_dnVertColRetained && g_cfg.retainedStatic && SentinelLevel() >= DegradeLevel::kL3CoupledRetained &&
-	    mc::retained::IsBuildingDnRetainedActive() && IsVanillaBuildingDnPipe(atomic->pipeline) &&
+	    (!g_dnRetainedActiveFn || g_dnRetainedActiveFn()) && IsVanillaBuildingDnPipe(atomic->pipeline) &&
 	    (geom->flags & 0x03000000u) == 0u && (geom->flags & rw::kRpGeomPrelit) != 0u && nVerts <= 65535 &&
 	    geom->mesh && geom->mesh->numMeshes > 0 && (geom->mesh->flags & rw::kRpMeshHeaderLinelist) == 0u) {
 		bool hasMatFx = false;
@@ -370,9 +370,10 @@ void RefreshBuildingDnExternalMod()
 	}
 }
 
-bool InstallBuildingDnVertColOpt(bool retainedGpuActive)
+bool InstallBuildingDnVertColOpt(bool retainedGpuActive, BuildingDnRetainedActiveFn retainedActiveFn)
 {
 	g_dnVertColRetained = retainedGpuActive;
+	g_dnRetainedActiveFn = retainedActiveFn;
 	if (g_dnVertColInstalled) return true;
 	if (!IsGta10US()) return false;
 

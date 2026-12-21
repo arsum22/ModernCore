@@ -599,11 +599,7 @@ bool DecoupledLoop::InstallSampFpsLimitHook()
 	if (g_sampFpsHooked) return true;
 	const int hasChat = (si.pChatPtr && si.fnChatAddInfo) ? 1 : 0;
 	if (si.fnCmdFpsLimit != 0) {
-		uint8_t jmp[5] = { 0xE9 };
-		const int32_t rel = static_cast<int32_t>(
-			reinterpret_cast<intptr_t>(&hkSampCmdFpsLimit) - static_cast<intptr_t>(si.fnCmdFpsLimit + 5u));
-		memcpy(jmp + 1, &rel, 4);
-		if (!PatchBytes(si.fnCmdFpsLimit, nullptr, jmp, 5))
+		if (!PatchTrampoline(si.fnCmdFpsLimit, 5, nullptr, reinterpret_cast<void *>(&hkSampCmdFpsLimit), nullptr))
 			return false;
 		g_sampFpsHooked = true;
 		LogInfo("SampFpsLimit: hooked /fpslimit at 0x%08X (chat=%d)",
