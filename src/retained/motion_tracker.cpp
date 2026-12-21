@@ -829,7 +829,8 @@ uint32_t MotionTracker::TrackEntity(const void *entity, uint64_t frameId)
 uint32_t MotionTracker::AddTranslationMotion(uint64_t frameId, const float currPos[3], const float negDelta[3])
 {
 	BeginFrameIfNeeded(frameId);
-	if (m_particleDeltas >= 768u || m_deltas.size() >= gfx::RetainedGpuRenderer::kMaxMotionEntities)
+	// Reserve the top 512 motion slots for peds/vehicles so heavy particle bursts never starve entities in crowds (#175).
+	if (m_particleDeltas >= 768u || m_deltas.size() + 512u >= gfx::RetainedGpuRenderer::kMaxMotionEntities)
 		return 0u;
 	const uint32_t mid = static_cast<uint32_t>(m_deltas.size());
 	gfx::GpuMotionDelta gd{};

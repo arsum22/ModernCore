@@ -769,9 +769,31 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		                             cg->invBind.data(), nBones, localSpace, noMats, curFid))
 			for (size_t di = drawStart; di < m_draws.size(); ++di) m_draws[di].flags |= 0x00100000u;
 	}
-	m_jobs.push_back({ cg->invBind.data(), reinterpret_cast<uintptr_t>(atomic), srcMatOff, nBones,
-	                   boneOffset, static_cast<uint32_t>(drawStart), drawCnt, *atmLtm, localSpace, isLocalPlayer });
-	m_totalBones += nBones;
+	// Deduplicate bone palettes for modular/multi-atomic custom skins (e.g. Amazing RP 7-atomic peds #175):
+	// consecutive atomics of the same clump sharing (hier, boneCount, localSpace, atomicLtm, invBind) reuse
+	// the exact same bone slot instead of uploading 7x duplicate palettes and overflowing kMaxBoneFloat4s.
+	bool reusedBones = false;
+	if (!m_jobs.empty()) {
+		BoneJob &prevJob = m_jobs.back();
+		if (prevJob.hier == hier && prevJob.boneCount == nBones && prevJob.localSpace == localSpace &&
+		    prevJob.drawStart + prevJob.drawCount == static_cast<uint32_t>(drawStart) &&
+		    memcmp(&prevJob.atomicLtm, atmLtm, sizeof(rw::RwMatrix)) == 0 &&
+		    (prevJob.invBind == cg->invBind.data() ||
+		     memcmp(prevJob.invBind, cg->invBind.data(), nBones * sizeof(rw::RwMatrix)) == 0)) {
+			for (size_t di = drawStart; di < m_draws.size(); ++di) {
+				m_draws[di].boneOffset     = prevJob.dstBoneOffset;
+				m_draws[di].prevBoneOffset = prevJob.dstBoneOffset;
+			}
+			prevJob.drawCount += drawCnt;
+			m_snapMats.resize(srcMatOff);
+			reusedBones = true;
+		}
+	}
+	if (!reusedBones) {
+		m_jobs.push_back({ cg->invBind.data(), reinterpret_cast<uintptr_t>(atomic), srcMatOff, nBones,
+		                   boneOffset, static_cast<uint32_t>(drawStart), drawCnt, *atmLtm, localSpace, isLocalPlayer, hier });
+		m_totalBones += nBones;
+	}
 	if (IsSubTickInterpActive()) {
 		float pedDispPad = 0.0f;
 		const uint32_t pedMotionId = MotionTracker::Instance().TrackAtomic(atomic, dev->CurrentFrameId(), pedDispPad, false, atmLtm);

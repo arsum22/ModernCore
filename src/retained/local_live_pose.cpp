@@ -484,8 +484,17 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 		memcpy(g_reg.capBones, nodes, boneCount * sizeof(RigidPose)); g_reg.hasCapBones = true;
 		if (sampledRoot) { g_reg.lastRoot = rootPose; g_reg.hasLastRoot = true; }
 		if (wantArtic) {
+			LARGE_INTEGER nowA{}; QueryPerformanceCounter(&nowA);
+			const int64_t dtA = (g_snap.publishQpc > 0) ? (nowA.QuadPart - g_snap.publishQpc) : 0LL;
+			const float aT = (g_snap.periodQpc > 0 && dtA > 0)
+				? (std::clamp)(MapSmoothAlphaPose(static_cast<float>(static_cast<double>(dtA) / static_cast<double>(g_snap.periodQpc))), 0.0f, 1.0f)
+				: 1.0f;
 			const uint32_t s = g_seq.load(std::memory_order_relaxed);
 			g_seq.store(s + 1u, std::memory_order_release);
+			if (g_snap.hasPrev && aT > 0.01f && aT < 0.99f) {
+				for (uint32_t bi = 0u; bi < boneCount; ++bi)
+					InterpRigidPose(g_snap.prevNode[bi], g_snap.currNode[bi], aT, g_snap.prevNode[bi], g_snap.pedMaxD2);
+			}
 			memcpy(g_snap.currNode, nodes, boneCount * sizeof(RigidPose));
 			memcpy(g_snap.invBind, g_reg.invBind, boneCount * sizeof(rw::RwMatrix));
 			g_seq.store(s + 2u, std::memory_order_release);

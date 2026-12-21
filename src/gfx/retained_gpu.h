@@ -188,7 +188,7 @@ public:
 	static constexpr uint32_t kSkinVbMaxVerts      = 650u * 1024u;      // 26 MB VRAM (handles high-poly custom skins)
 	static constexpr uint32_t kSkinIbMaxIndices    = 2u * 1024u * 1024u; // 8 MB
 	static constexpr uint32_t kRingCount           = 6u;                // Strictly > swapchain buffers (0 Intel/AMD/NV in-flight UpdateSubresource races)
-	static constexpr uint32_t kMaxBoneFloat4s      = 65536u;            // curr+prev bone palettes x6 ring = 6 MB VRAM
+	static constexpr uint32_t kMaxBoneFloat4s      = 131072u;           // curr+prev bone palettes x6 ring = 12 MB VRAM (handles 60+ modular peds)
 	static constexpr uint32_t kIm3DVbMaxVerts      = 131072u;           // 3.5 MB streaming NO_OVERWRITE ring
 	static constexpr uint32_t kIm3DIbMaxIndices    = 262144u;           // 1.0 MB streaming NO_OVERWRITE ring
 	static constexpr uint32_t kMaxDrawsPerBatch    = 32768u;
@@ -200,7 +200,7 @@ public:
 	static constexpr uint32_t kMaxMergedRefs       = 4u * 1024u * 1024u;// 32 MB GPU-local uint2(absVert, drawIdx)
 	static constexpr uint32_t kPersistSlots        = 65536u;
 	static constexpr uint32_t kHiZMips             = 7u;
-	static constexpr uint32_t kMaxMotionEntities   = 2048u;
+	static constexpr uint32_t kMaxMotionEntities   = 4096u;
 	static constexpr uint32_t kFrameCbSlots        = 128u;
 	uint32_t FrameMaxDraws() const { return (m_useDefaultSrvRing || m_isLowEndIgpu) ? kFrameMaxDrawsVirt : kFrameMaxDraws; }
 

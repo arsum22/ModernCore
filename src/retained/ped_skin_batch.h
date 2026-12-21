@@ -70,6 +70,7 @@ private:
 		rw::RwMatrix        atomicLtm;
 		bool                localSpace;
 		bool                isLocalPlayer;
+		const rw::RpHAnimHierarchy *hier = nullptr; // skeleton hierarchy pointer for modular-clump dedup (#175)
 	};
 
 	struct BonePose {
