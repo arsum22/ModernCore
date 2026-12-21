@@ -417,6 +417,13 @@ void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID
 	if (executed) WaitWithMsgPump(executed);
 }
 
+void D3D11Presenter::DrainStaticUploadsSync()
+{
+	if (!m_thread || !m_hasStaticUploads.load(std::memory_order_acquire))
+		return;
+	RunSyncOnRenderThread([](void *, ID3D11Device *, ID3D11DeviceContext *) {}, nullptr, /*preserveReplay=*/true);
+}
+
 void D3D11Presenter::RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay)
 {
 	if (!fn || !m_thread || m_inSyncWait)
@@ -937,9 +944,10 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	evalQpc = m_presentSchedule.ClampEvalQpc(evalQpc, m_qpcFreq);
 	const bool hudActive = UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud();
 	static uint32_t s_hiddenGpuQ = 0u;
-	const bool periodicGpuQ = !hudActive && ((++s_hiddenGpuQ & (s_hiddenGpuQ < 256u ? 7u : 31u)) == 0u);
+	const bool sampleGpuQ = GpuBoundNoReplayState::ShouldSampleSimGpuTimer(
+		hudActive, m_gpuBoundState.active, m_lastGpuMs, effCfgSimHz, s_hiddenGpuQ);
 	const bool doGpuQ = !m_exec.WantsGpuProfNextSim() &&
-	                    (hudActive || periodicGpuQ) &&
+	                    sampleGpuQ &&
 	                    m_tsDisjoint[m_tsWriteIdx] && m_tsStart[m_tsWriteIdx] && m_tsEnd[m_tsWriteIdx];
 	if (doGpuQ) { PollGpuTimer(); m_ctx->Begin(m_tsDisjoint[m_tsWriteIdx]); m_ctx->End(m_tsStart[m_tsWriteIdx]); }
 
