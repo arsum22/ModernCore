@@ -427,7 +427,7 @@ float            g_hitchEmaDtMs   = 0.0f;
 ULONGLONG        g_hitchInitMs    = 0;
 ULONGLONG        g_hitchResetMs   = 0;
 ULONGLONG        g_hitchLastMs    = 0;
-uint32_t         g_hitchSentCount = 0;
+uint32_t         g_hitchLoggedCount = 0;
 
 DWORD WINAPI ReportWorkerProc(LPVOID param)
 {
@@ -657,26 +657,21 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused)
 		return;
 	if (g_hitchResetMs != 0 && (now - g_hitchResetMs) < kHitchResetCoolMs)
 		return;
-	if (g_hitchSentCount >= kMaxAutoHitches)
+	if (g_hitchLoggedCount >= kMaxAutoHitches)
 		return;
 	if (g_hitchLastMs != 0 && (now - g_hitchLastMs) < kHitchCooldownMs)
-		return;
-	if (g_uploading.load(std::memory_order_acquire))
 		return;
 
 	if (!IsReportHitch(sample.dtMs, prevEma, GetMaxFps()))
 		return;
 
-	if (g_uploading.exchange(true, std::memory_order_acq_rel))
-		return;
-
 	g_hitchLastMs = now;
-	++g_hitchSentCount;
+	++g_hitchLoggedCount;
 
-	// Log the last 16 frames leading up to and including the hitch so the uploaded log pinpoints exact cause.
+	// Log the last 16 frames leading up to and including the hitch into ModernCore.log for diagnostics.
 	const size_t nDump = (g_hitchCount < 16u) ? g_hitchCount : 16u;
 	LogWarn("AUTO_HITCH #%u detected: dt=%.2fms (avg=%.2fms) exec=%.2fms pres=%.2fms sim=%.2fms cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
-	        g_hitchSentCount, sample.dtMs, prevEma, sample.execMs, sample.presMs, sample.simMs,
+	        g_hitchLoggedCount, sample.dtMs, prevEma, sample.execMs, sample.presMs, sample.simMs,
 	        sample.cmdBytes / 1024u, sample.dRb, sample.dFull, sample.dNoow, sample.dFnt);
 	for (size_t i = 0; i < nDump; ++i) {
 		const size_t idx = (g_hitchHead + kHitchRingSize - nDump + i) % kHitchRingSize;
@@ -687,8 +682,6 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused)
 		        s.dtMs, s.execMs, s.presMs, s.simMs, s.cmdBytes / 1024u,
 		        s.dRb, s.dFull, s.dNoow, s.dFnt);
 	}
-
-	g_uploading.store(false, std::memory_order_release);
 }
 
 void IssueReportSubmitAsync(const char *descriptionAnsi)

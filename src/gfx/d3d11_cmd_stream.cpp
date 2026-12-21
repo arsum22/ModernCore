@@ -104,6 +104,10 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		m_canCoalesceDynPrim = false; m_simBatchActive = false;
 	}
 	const bool profExec = !isReplay && !keepReplay;
+	if (m_driverCmdLists && NvMapFaultTripped()) {
+		m_driverCmdLists = false;
+		InvalidateReplayCl();
+	}
 	LARGE_INTEGER exT0{}, exOp0{}, exOp1{};
 	uint64_t qUpBuf = 0, qUpTex = 0, qRetUp = 0, qRetR = 0, qRetS = 0, qRetI = 0, qRetW = 0;
 	uint32_t cUpBuf = 0, cUpTex = 0, cRetUp = 0;
@@ -889,8 +893,11 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				tileMask = m_hasHudSpans
 					? ComputeRhwIndexedTileMask(vSrc, c.vertBytes, c.stride, c.minVertexIndex, c.numVertices, iSrc, c.idxBytes, c.idxFmt, c.primType, c.primCount, IsRhwPosAtZero(m_vdecl, m_fvf), m_curRtW, m_curRtH)
 					: 0xFFFFFFFFu;
-				if (!isReplay && !keepReplay && m_upCacheValid)
-					TryTagW2dIndexed(vSrc, c.vertBytes, c.stride, iSrc, c.idxBytes, c.idxFmt, c.primType, c.primCount, 0, c.minVertexIndex, c.numVertices, 0u, tagBase);
+				if (!isReplay && !keepReplay && m_upCacheValid) {
+					tagBase = m_world2d.MoonTag(cmdOff);
+					if (tagBase == UINT32_MAX)
+						TryTagW2dIndexed(vSrc, c.vertBytes, c.stride, iSrc, c.idxBytes, c.idxFmt, c.primType, c.primCount, 0, c.minVertexIndex, c.numVertices, 0u, tagBase);
+				}
 			}
 			if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= tileMask;
 			const uint32_t rebaseSub = (m_isVirtualGpu && c.minVertexIndex > 0u) ? c.minVertexIndex : 0u;
@@ -899,7 +906,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			                          : (rebaseSub ? static_cast<INT>(baseV) : (static_cast<INT>(baseV) - static_cast<INT>(c.minVertexIndex)));
 			UINT str = c.stride, off = w2d ? (baseV * c.stride) : 0u;
 			if (c.primType == D3DPT_TRIANGLEFAN && iSrc && c.primCount > 0) {
-				++fanExpCnt; const uint32_t tris = (std::min)(c.primCount, kMaxFanTris);
+				++fanExpCnt; const uint32_t tris = c.primCount;
 				if (!cachedUp) { UploadIndexedFanIndices(iSrc, tris, c.idxFmt, startI, rebaseSub); if (!isReplay && !keepReplay && m_upCacheValid) m_upCache.push_back({ cmdOff, baseV, startI, tileMask, tagBase }); }
 				profPassthrough(); BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
 				if (m_recordingReplayCl && m_clAbort) break;

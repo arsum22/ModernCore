@@ -839,6 +839,7 @@ bool ProxyD3D11Device9::TryGpuLoadSurfaceFromSurface(IDirect3DSurface9 *dst, con
 				ID3D11ShaderResourceView *srcSrv = srcSurf->Srv() ? srcSurf->Srv() : (srcSurf->OwnerTex() ? srcSurf->OwnerTex()->Srv() : nullptr);
 				if (dev && srcSrv) {
 					FlushRetainedIfPending();
+					if (!DrainAsyncUploads()) return false;
 					ApiLockGuard lock(&m_apiLock);
 					D3D11_TEXTURE2D_DESC dstDesc{};
 					dstSurf->D3DTex()->GetDesc(&dstDesc);
@@ -867,10 +868,12 @@ bool ProxyD3D11Device9::TryGpuLoadSurfaceFromSurface(IDirect3DSurface9 *dst, con
 						}
 					}
 					if (m_blitTmpTex && m_blitTmpRtv && m_blitTmpW == tw && m_blitTmpH == th && m_blitTmpFmt == dstDesc.Format) {
-						auto &cmd = Cmd();
+						FrameCmdBuffer *pCmd = nullptr;
+						const bool inOffBlit = CheckOffscreenStretchRect(srcSurf, dstSurf, pCmd);
+						auto &cmd = *pCmd;
 						cmd.Retain(srcSurf);
 						cmd.Retain(dstSurf);
-						MarkRtWritten(dstSurf);
+						if (!inOffBlit) MarkRtWritten(dstSurf);
 						CmdStretchRect c1{};
 						c1.srcTex       = srcSurf->D3DTex();
 						c1.srcSrv       = srcSrv;
@@ -906,7 +909,8 @@ bool ProxyD3D11Device9::TryGpuLoadSurfaceFromSurface(IDirect3DSurface9 *dst, con
 						c2.forceBlit    = 0u;
 						cmd.Emit(CmdOp::StretchRect, c2);
 						if (dstSurf->Subresource() == 0 && dstSurf->OwnerTex() && dstSurf->OwnerTex()->HasAutoGenMips() && dstSurf->OwnerTex()->FullSrv()) {
-							RecordGenerateMips(dstSurf->OwnerTex(), dstSurf->OwnerTex()->FullSrv());
+							cmd.Retain(dstSurf->OwnerTex());
+							cmd.Emit(CmdOp::GenerateMips, CmdGenerateMips{ dstSurf->OwnerTex()->FullSrv() });
 							dstSurf->OwnerTex()->MarkAllMipsUploaded();
 						}
 						return true;

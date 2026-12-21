@@ -272,7 +272,10 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3DSurface9 *rt)
 {
-	if (idx != 0) return D3D_OK;
+	if (idx != 0) {
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetRenderTargetMrt);
+		return D3DERR_INVALIDCALL;
+	}
 	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(rt);
@@ -453,7 +456,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetMaterial(D3DMATERIAL9 *mat)
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetLight(DWORD idx, CONST D3DLIGHT9 *light)
 {
-	if (!light) return D3D_OK;
+	if (!light) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		if (idx < 8u) {

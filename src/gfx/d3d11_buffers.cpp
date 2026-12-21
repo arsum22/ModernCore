@@ -30,6 +30,8 @@ D11VertexBuffer9::D11VertexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UI
 
 D11VertexBuffer9::~D11VertexBuffer9()
 {
+	delete m_privData;
+	m_privData = nullptr;
 	if (m_dev) {
 		m_dev->UnregisterLiveVb(this);
 		m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
@@ -229,6 +231,7 @@ void D11VertexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t 
 		const uint32_t aOff = cmd.AllocArena(m_cpuBuf.data() + dstOff, size);
 		if (aOff == FrameCmdBuffer::kInvalidArenaOff) return false;
 		cmd.Retain(this);
+		if (m_dev && !m_dev->IsOffscreenIsoActive()) m_mainCmdWriteFrame = fid;
 		cmd.Emit(CmdOp::UploadBuffer, CmdUploadBuffer{ m_buf, dstOff, aOff, size, 1u, discard ? 1u : 0u });
 		return true;
 	};
@@ -329,6 +332,8 @@ D11IndexBuffer9::D11IndexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UINT
 
 D11IndexBuffer9::~D11IndexBuffer9()
 {
+	delete m_privData;
+	m_privData = nullptr;
 	if (m_dev) {
 		m_dev->UnregisterLiveIb(this);
 		m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
@@ -463,6 +468,7 @@ void D11IndexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t n
 		const uint32_t aOff = cmd.AllocArena(m_cpuBuf.data() + dstOff, size);
 		if (aOff == FrameCmdBuffer::kInvalidArenaOff) return false;
 		cmd.Retain(this);
+		if (m_dev && !m_dev->IsOffscreenIsoActive()) m_mainCmdWriteFrame = fid;
 		cmd.Emit(CmdOp::UploadBuffer, CmdUploadBuffer{ m_buf, dstOff, aOff, size, 1u, discard ? 1u : 0u });
 		return true;
 	};
@@ -942,12 +948,9 @@ HRESULT STDMETHODCALLTYPE D11Query9::GetDevice(IDirect3DDevice9 **pp)
 
 HRESULT STDMETHODCALLTYPE D11Query9::GetData(void *pData, DWORD dwSize, DWORD)
 {
-	if (pData && dwSize > 0) {
-		if (m_type == D3DQUERYTYPE_EVENT && dwSize >= sizeof(BOOL))
-			*reinterpret_cast<BOOL *>(pData) = TRUE;
-		else
-			memset(pData, 0, dwSize);
-	}
+	if (m_type != D3DQUERYTYPE_EVENT) return D3DERR_INVALIDCALL;
+	if (pData && dwSize >= sizeof(BOOL))
+		*reinterpret_cast<BOOL *>(pData) = TRUE;
 	return S_OK;
 }
 

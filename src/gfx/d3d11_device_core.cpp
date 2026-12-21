@@ -185,13 +185,24 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 	D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
 	dsvd.Format        = m_mainHasStencil ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_D32_FLOAT;
 	dsvd.ViewDimension = isMsaa ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
-	dev->CreateDepthStencilView(dTex, &dsvd, &dDsv);
+	const HRESULT hrDsv = dev->CreateDepthStencilView(dTex, &dsvd, &dDsv);
+	if (FAILED(hrDsv) || !dDsv) {
+		LogWarn("CreateMainTargets: CreateDepthStencilView failed hr=0x%08X (%ux%u msaa=%u)",
+		        static_cast<unsigned>(hrDsv), w, h, msaaCount);
+		cRtv->Release(); cSrv->Release(); cTex->Release(); dTex->Release();
+		return false;
+	}
 	if (needDsSrv) {
 		D3D11_SHADER_RESOURCE_VIEW_DESC dsrvd{};
 		dsrvd.Format        = m_mainHasStencil ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R32_FLOAT;
 		dsrvd.ViewDimension = isMsaa ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
 		if (!isMsaa) dsrvd.Texture2D.MipLevels = 1;
-		dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv);
+		const HRESULT hrDsSrv = dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv);
+		if (FAILED(hrDsSrv)) {
+			LogWarn("CreateMainTargets: depth SRV creation failed hr=0x%08X (disabling HBAO/depth SRV)",
+			        static_cast<unsigned>(hrDsSrv));
+			dSrv = nullptr;
+		}
 	}
 	if (isMsaa)
 		LogInfo("MainTargets: %ux%u hardware MSAA %ux active (type=%u qual=%lu)", w, h, msaaCount, static_cast<unsigned>(m_pp.MultiSampleType), static_cast<unsigned long>(m_pp.MultiSampleQuality));
@@ -518,8 +529,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDeviceCaps(D3DCAPS9 *pCaps)
 	pCaps->MaxTextureBlendStages      = 8;
 	pCaps->MaxSimultaneousTextures    = 8;
 	pCaps->MaxActiveLights            = 8;
-	pCaps->MaxUserClipPlanes          = 6;
-	pCaps->MaxVertexBlendMatrices     = 4;
+	pCaps->MaxUserClipPlanes          = 0;
+	pCaps->MaxVertexBlendMatrices     = 0;
 	pCaps->MaxPrimitiveCount          = 1048575;
 	pCaps->MaxVertexIndex             = 1048575;
 	pCaps->MaxStreams                 = 4;
@@ -527,7 +538,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDeviceCaps(D3DCAPS9 *pCaps)
 	pCaps->VertexShaderVersion        = D3DVS_VERSION(3, 0);
 	pCaps->MaxVertexShaderConst       = 256;
 	pCaps->PixelShaderVersion         = D3DPS_VERSION(3, 0);
-	pCaps->NumSimultaneousRTs         = 4;
+	pCaps->NumSimultaneousRTs         = 1;
 	pCaps->MaxAnisotropy              = 16;
 	return D3D_OK;
 }
@@ -1028,6 +1039,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
                                                          D3DTEXTUREFILTERTYPE filter)
 {
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	if (!DrainAsyncUploads()) return D3DERR_OUTOFVIDEOMEMORY;
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(src);
 	auto *d = static_cast<D11Surface9 *>(dst);
@@ -1073,7 +1085,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 	if (d->HasReadShadow() && !srcR && !dstR && !needBlit && s != m_mainColor &&
 	    sDesc.SampleDesc.Count == 1 && dDesc.SampleDesc.Count == 1 && (sDesc.BindFlags & D3D11_BIND_RENDER_TARGET))
 		cmd.MarkShadowCopy();
-	if (d->Subresource() == 0 && d->OwnerTex() && d->OwnerTex()->HasAutoGenMips() && d->OwnerTex()->FullSrv()) { RecordGenerateMips(d->OwnerTex(), d->OwnerTex()->FullSrv()); d->OwnerTex()->MarkAllMipsUploaded(); }
+	if (d->Subresource() == 0 && d->OwnerTex() && d->OwnerTex()->HasAutoGenMips() && d->OwnerTex()->FullSrv()) {
+		cmd.Retain(d->OwnerTex());
+		cmd.Emit(CmdOp::GenerateMips, CmdGenerateMips{ d->OwnerTex()->FullSrv() });
+		d->OwnerTex()->MarkAllMipsUploaded();
+	}
 	return D3D_OK;
 }
 
@@ -1082,10 +1098,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::ColorFill(IDirect3DSurface9 *surf, 
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(surf);
-	if (!s || !s->Rtv()) return D3D_OK;
-	auto &cmd = Cmd();
+	if (!s) return D3DERR_INVALIDCALL;
+	ID3D11RenderTargetView *rtv = s->EnsureRtv();
+	if (!rtv) return D3DERR_INVALIDCALL;
+	FrameCmdBuffer *pCmd = nullptr;
+	const bool inOffCf = CheckOffscreenStretchRect(nullptr, s, pCmd);
+	auto &cmd = *pCmd;
 	cmd.Retain(s);
-	MarkRtWritten(s);
+	if (!inOffCf) MarkRtWritten(s);
 	const LONG w = static_cast<LONG>(s->Desc().Width);
 	const LONG h = static_cast<LONG>(s->Desc().Height);
 	RECT r = rc ? RECT{ (std::max)(0L, rc->left), (std::max)(0L, rc->top),
@@ -1093,8 +1113,13 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::ColorFill(IDirect3DSurface9 *surf, 
 	            : RECT{ 0, 0, w, h };
 	if (r.right <= r.left || r.bottom <= r.top) return D3D_OK;
 	const bool full = (r.left == 0 && r.top == 0 && r.right == w && r.bottom == h);
-	CmdClear c{ s->Rtv(), nullptr, D3DCLEAR_TARGET, col, 1.0f, 0, full ? 0u : 1u, r };
+	CmdClear c{ rtv, nullptr, D3DCLEAR_TARGET, col, 1.0f, 0, full ? 0u : 1u, r };
 	cmd.Emit(CmdOp::Clear, c);
+	if (s->Subresource() == 0 && s->OwnerTex() && s->OwnerTex()->HasAutoGenMips() && s->OwnerTex()->FullSrv()) {
+		cmd.Retain(s->OwnerTex());
+		cmd.Emit(CmdOp::GenerateMips, CmdGenerateMips{ s->OwnerTex()->FullSrv() });
+		s->OwnerTex()->MarkAllMipsUploaded();
+	}
 	return D3D_OK;
 }
 

@@ -121,7 +121,12 @@ public:
 	HRESULT STDMETHODCALLTYPE BeginStateBlock() override;
 	HRESULT STDMETHODCALLTYPE EndStateBlock(IDirect3DStateBlock9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *p) override
+	{
+		if (!p) return D3DERR_INVALIDCALL;
+		memset(p, 0, sizeof(*p));
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD stage, IDirect3DBaseTexture9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetTexture(DWORD stage, IDirect3DBaseTexture9 *tex) override;
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD *val) override;
@@ -134,7 +139,12 @@ public:
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetPaletteEntries);
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *p) override
+	{
+		if (!p) return D3DERR_INVALIDCALL;
+		memset(p, 0, 256u * sizeof(PALETTEENTRY));
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
@@ -145,7 +155,11 @@ public:
 		return D3D_OK;
 	}
 	BOOL    STDMETHODCALLTYPE GetSoftwareVertexProcessing() override { return FALSE; }
-	HRESULT STDMETHODCALLTYPE SetNPatchMode(float) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetNPatchMode(float nSegments) override
+	{
+		if (nSegments > 0.0f) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetNPatchMode);
+		return D3D_OK;
+	}
 	float   STDMETHODCALLTYPE GetNPatchMode() override { return 0.0f; }
 	HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE pt, UINT startV, UINT primCnt) override;
 	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE pt, INT baseV, UINT minV, UINT numV, UINT startI, UINT primCnt) override;
@@ -166,13 +180,32 @@ public:
 	HRESULT STDMETHODCALLTYPE GetVertexShader(IDirect3DVertexShader9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
-	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT, CONST int *, UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT, int *, UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT start, CONST int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		if (count > 0u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
+		for (UINT i = 0u; i < count && (start + i) < 16u; ++i)
+			memcpy(&m_vsConstI[(start + i) * 4u], &data[i * 4u], 16u);
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT start, int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		for (UINT i = 0u; i < count; ++i) {
+			if (start + i < 16u) memcpy(&data[i * 4u], &m_vsConstI[(start + i) * 4u], 16u);
+			else memset(&data[i * 4u], 0, 16u);
+		}
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantB(UINT start, BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *vb, UINT off, UINT stride) override;
 	HRESULT STDMETHODCALLTYPE GetStreamSource(UINT stream, IDirect3DVertexBuffer9 **pp, UINT *off, UINT *stride) override;
-	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT, UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT, UINT divider) override
+	{
+		if (divider != 1u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT, UINT *s) override { if (s) *s = 1; return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9 *ib) override;
 	HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9 **pp) override;
@@ -181,12 +214,35 @@ public:
 	HRESULT STDMETHODCALLTYPE GetPixelShader(IDirect3DPixelShader9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
-	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT, CONST int *, UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT, int *, UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT start, CONST int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		if (count > 0u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
+		for (UINT i = 0u; i < count && (start + i) < 16u; ++i)
+			memcpy(&m_psConstI[(start + i) * 4u], &data[i * 4u], 16u);
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT start, int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		for (UINT i = 0u; i < count; ++i) {
+			if (start + i < 16u) memcpy(&data[i * 4u], &m_psConstI[(start + i) * 4u], 16u);
+			else memset(&data[i * 4u], 0, 16u);
+		}
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantB(UINT start, BOOL *data, UINT count) override;
-	HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT, CONST float *, CONST D3DRECTPATCH_INFO *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE DrawTriPatch(UINT, CONST float *, CONST D3DTRIPATCH_INFO *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT, CONST float *, CONST D3DRECTPATCH_INFO *) override
+	{
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kDrawPatch);
+		return D3D_OK;
+	}
+	HRESULT STDMETHODCALLTYPE DrawTriPatch(UINT, CONST float *, CONST D3DTRIPATCH_INFO *) override
+	{
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kDrawPatch);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE DeletePatch(UINT) override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9 **pp) override;
 
@@ -221,6 +277,8 @@ public:
 	                           uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 	                           const uint8_t *src, int srcPitch, uint32_t rowBytes);
 	void RecordGenerateMips(D11Texture9 *owner, ID3D11ShaderResourceView *srv);
+	void RecordGenerateMips(D11CubeTexture9 *owner, ID3D11ShaderResourceView *srv);
+	bool IsOffscreenIsoActive() const { return m_savedMainCmd != nullptr; }
 	bool ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reason = "unknown", bool frontBuffer = false,
 	                          D11Surface9 *cpuDestination = nullptr, bool readShadow = false);
 	bool ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, const uint64_t *pMainCmdWriteFrame,
@@ -622,6 +680,8 @@ private:
 	D11IndexBuffer9          *m_heldIb       = nullptr;
 	D11VertexDecl9           *m_vdecl        = nullptr;
 	DWORD                     m_fvf          = 0;
+	int                       m_vsConstI[16 * 4] = {};
+	int                       m_psConstI[16 * 4] = {};
 	D11VertexShader9         *m_vs           = nullptr;
 	D11PixelShader9          *m_ps           = nullptr;
 	uint32_t                  m_custShaderBindSeq = 0;

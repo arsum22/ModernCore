@@ -526,12 +526,15 @@ bool D3D11Executor::TryPromoteSimDrawPrimGeneral(const FrameCmdBuffer &, uint32_
 	const uint32_t drawMask = ComputeRhwTileMask(
 		primSrc, srcVerts, stride, c.primType, IsRhwPosAtZero(m_vdecl, m_fvf), m_curRtW, m_curRtH);
 	if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= drawMask;
+	uint32_t tagBase = m_world2d.MoonTag(cmdOff);
+	if (tagBase == UINT32_MAX && m_upCacheValid)
+		TryTagW2dNonIndexed(primSrc, static_cast<uint32_t>(srcBytes), stride, c.primType, c.primCount, 0u, tagBase);
 	if (m_upCacheValid) {
-		m_dynPrimCache.push_back({ cmdOff, upBaseV, srcVerts, stride, drawMask, m_world2d.MoonTag(cmdOff),
-		                           static_cast<uint16_t>(c.primType), static_cast<uint16_t>(c.primCount) });
+		m_dynPrimCache.push_back({ cmdOff, upBaseV, srcVerts, stride, drawMask, tagBase,
+		                           static_cast<uint16_t>(c.primType), 0u, c.primCount });
 	}
 	++passDrawCnt;
-	BindPipelineForDraw(false, cmdOff);
+	BindPipelineForDraw(false, cmdOff, c.primType, c.primCount);
 	if (dumping) DumpDrawState("DrawPrimProm", c.primType, c.primCount, static_cast<int32_t>(upBaseV), 0u, false);
 	if (m_prepSkipDraw && m_curRtv == m_execMainRtv) return true;
 	const UINT str = stride, off = 0u;

@@ -204,6 +204,8 @@ D11Surface9::D11Surface9(ProxyD3D11Device9 *dev, IUnknown *ownerContainer, ID3D1
 
 D11Surface9::~D11Surface9()
 {
+	delete m_privData;
+	m_privData = nullptr;
 	if (m_dc) {
 		DeleteDC(m_dc);
 		m_dc = nullptr;
@@ -896,6 +898,8 @@ D11Texture9::D11Texture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, ID3D11Sha
 
 D11Texture9::~D11Texture9()
 {
+	delete m_privData;
+	m_privData = nullptr;
 	for (D11Surface9 *s : m_surfs)
 		delete s;
 	m_surfs.clear();
@@ -1062,9 +1066,10 @@ bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ct
 // -----------------------------------------------------------------------------
 
 D11CubeTexture9::D11CubeTexture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
-                                 UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, bool needsCpuConv)
+                                 UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, bool needsCpuConv,
+                                 bool autoGenMips)
 	: m_dev(dev), m_tex(tex), m_srv(srv), m_edge(edge), m_levels(levels),
-	  m_usage(usage), m_fmt(fmt), m_pool(pool),
+	  m_usage(usage), m_fmt(fmt), m_pool(pool), m_autoGenMips(autoGenMips),
 	  m_uniqueId(g_nextTexUniqueId.fetch_add(1ull, std::memory_order_relaxed))
 {
 	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveCube(this); }
@@ -1096,6 +1101,8 @@ D11CubeTexture9::D11CubeTexture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, I
 
 D11CubeTexture9::~D11CubeTexture9()
 {
+	delete m_privData;
+	m_privData = nullptr;
 	for (D11Surface9 *s : m_surfs) delete s;
 	m_surfs.clear();
 	if (m_dev) {
@@ -1142,8 +1149,8 @@ bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev)
 	td.Format     = fi.texFmt;
 	td.SampleDesc = { 1u, 0u };
 	td.Usage      = D3D11_USAGE_DEFAULT;
-	td.BindFlags  = D3D11_BIND_SHADER_RESOURCE | (isRT ? D3D11_BIND_RENDER_TARGET : 0u);
-	td.MiscFlags  = D3D11_RESOURCE_MISC_TEXTURECUBE;
+	td.BindFlags  = D3D11_BIND_SHADER_RESOURCE | ((isRT || m_autoGenMips) ? D3D11_BIND_RENDER_TARGET : 0u);
+	td.MiscFlags  = D3D11_RESOURCE_MISC_TEXTURECUBE | (m_autoGenMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0u);
 	ID3D11Texture2D *newTex = nullptr;
 	if (FAILED(dev->CreateTexture2D(&td, nullptr, &newTex)) || !newTex) return false;
 	D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
@@ -1173,6 +1180,12 @@ HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetDevice(IDirect3DDevice9 **pp)
 	*pp = m_dev;
 	if (m_dev) m_dev->AddRef();
 	return D3D_OK;
+}
+
+void D11CubeTexture9::GenerateMipSubLevels()
+{
+	if (m_dev && m_srv && m_autoGenMips)
+		m_dev->RecordGenerateMips(this, m_srv);
 }
 
 HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetLevelDesc(UINT Level, D3DSURFACE_DESC *pDesc)
