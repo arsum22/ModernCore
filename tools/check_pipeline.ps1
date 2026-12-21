@@ -498,6 +498,9 @@ switch ($Mode.ToLowerInvariant()) {
     "fast" {
         Gate-Loc; Gate-Build; Gate-Tests
     }
+    "tests" {
+        Gate-Tests
+    }
     "bench" {
         Gate-Bench $false
     }
