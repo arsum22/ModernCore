@@ -421,12 +421,37 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		bool isCamAnchored = false; float skySimCam[3]{}, skyOff[3]{};
 		if (!isRhw && onMainRt && useLiveView && !isPassMotion) {
 			const bool zOffSky = (!m_rs[D3DRS_ZENABLE] && !m_rs[D3DRS_ZWRITEENABLE]);
+			const bool weatherBlend = (!zOffSky && !m_rs[D3DRS_ZWRITEENABLE] && m_rs[D3DRS_ALPHABLENDENABLE] != 0u);
 			const bool nonZeroW = (fabsf(m_world._41) + fabsf(m_world._42) + fabsf(m_world._43)) > 1e-3f;
 			if (zOffSky || nonZeroW) {
 				if (!m_cachedSimCamValid) { mc::input::ExtractViewCamPos(m_view, m_cachedSimCamPos); m_cachedSimCamValid = true; }
 				skySimCam[0] = m_cachedSimCamPos[0]; skySimCam[1] = m_cachedSimCamPos[1]; skySimCam[2] = m_cachedSimCamPos[2];
 				const float dx = m_world._41 - skySimCam[0], dy = m_world._42 - skySimCam[1], dz = m_world._43 - skySimCam[2];
-				if (dx * dx + dy * dy + dz * dz < (zOffSky ? 25.0f : 0.04f)) {
+				const float distSq = dx * dx + dy * dy + dz * dz;
+				bool weatherAnchored = false;
+				if (weatherBlend && nonZeroW && distSq < 144.0f) {
+					// 2-frame synchronous motion check for player/camera-anchored weather overlays (e.g. Arizona snow #168).
+					if (m_hasPrevWeather && m_repFrameGen != m_prevWeatherSeq) {
+						const float cdx = skySimCam[0] - m_prevWeatherCamPos[0];
+						const float cdy = skySimCam[1] - m_prevWeatherCamPos[1];
+						const float cdz = skySimCam[2] - m_prevWeatherCamPos[2];
+						const float cMove2 = cdx * cdx + cdy * cdy + cdz * cdz;
+						if (cMove2 > 1e-4f && cMove2 < 400.0f) {
+							const float ex = (m_world._41 - m_prevWeatherWorld[0]) - cdx;
+							const float ey = (m_world._42 - m_prevWeatherWorld[1]) - cdy;
+							const float ez = (m_world._43 - m_prevWeatherWorld[2]) - cdz;
+							if (ex * ex + ey * ey + ez * ez < 0.25f)
+								weatherAnchored = true;
+						}
+					}
+					if (!isReplay) {
+						m_prevWeatherCamPos[0] = skySimCam[0]; m_prevWeatherCamPos[1] = skySimCam[1]; m_prevWeatherCamPos[2] = skySimCam[2];
+						m_prevWeatherWorld[0]  = m_world._41;  m_prevWeatherWorld[1]  = m_world._42;  m_prevWeatherWorld[2]  = m_world._43;
+						m_prevWeatherSeq       = m_repFrameGen;
+						m_hasPrevWeather       = true;
+					}
+				}
+				if (distSq < (zOffSky ? 25.0f : 0.04f) || weatherAnchored) {
 					isCamAnchored = true; m_dirtyFlags |= 0x0002u;
 					float liveCam[3]{};
 					mc::input::ExtractViewCamPos(*m_replayLiveView, liveCam);
