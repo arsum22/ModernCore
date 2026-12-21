@@ -1191,6 +1191,42 @@ bool IsExternalCaptureD3D9Detour(void *fn)
 	return false;
 }
 
+void *ResolveExternalPluginDetour(void *fn)
+{
+	if (!fn) return nullptr;
+	HMODULE selfMod = nullptr;
+	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                   reinterpret_cast<LPCSTR>(&ResolveExternalPluginDetour), &selfMod);
+	HMODULE d3d9Sys = FindLoadedSystemModule(L"d3d9.dll");
+	HMODULE d3d9Any = GetModuleHandleA("d3d9.dll");
+	HMODULE capMods[sizeof(kCaptureDllsW) / sizeof(kCaptureDllsW[0])]{};
+	size_t nCap = 0;
+	for (const wchar_t *name : kCaptureDllsW) {
+		if (HMODULE hm = GetModuleHandleW(name)) capMods[nCap++] = hm;
+	}
+	uintptr_t cur = reinterpret_cast<uintptr_t>(fn);
+	for (int hop = 0; hop < 6 && cur; ++hop) {
+		HMODULE hm = nullptr;
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		                       reinterpret_cast<LPCSTR>(cur), &hm) && hm) {
+			bool isCap = false;
+			for (size_t i = 0; i < nCap; ++i)
+				if (hm == capMods[i]) { isCap = true; break; }
+			if (isCap) return nullptr;
+			if (hm != selfMod && hm != d3d9Sys && hm != d3d9Any)
+				return reinterpret_cast<void *>(cur);
+		}
+		if (!IsReadableRange(reinterpret_cast<const void *>(cur), 6)) break;
+		const auto *p = reinterpret_cast<const uint8_t *>(cur);
+		if (p[0] == 0xEB) cur = static_cast<uintptr_t>(static_cast<intptr_t>(cur + 2) + static_cast<int8_t>(p[1]));
+		else if (p[0] == 0xE9) { int32_t rel = 0; memcpy(&rel, p + 1, 4); cur = static_cast<uintptr_t>(static_cast<intptr_t>(cur + 5) + rel); }
+		else if (p[0] == 0xFF && p[1] == 0x25) { uintptr_t ptr = 0; memcpy(&ptr, p + 2, 4); if (!IsReadableRange(reinterpret_cast<const void *>(ptr), 4)) break; memcpy(&cur, reinterpret_cast<const void *>(ptr), 4); }
+		else if (p[0] == 0x68 && p[5] == 0xC3) memcpy(&cur, p + 1, 4);
+		else break;
+	}
+	return nullptr;
+}
+
 bool InvokeD3D9ResetDetourSafe(void *detourFn, void *dev, void *pPP, HRESULT &outHr)
 {
 	uintptr_t badAddr = 0;
