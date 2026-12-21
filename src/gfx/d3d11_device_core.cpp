@@ -154,6 +154,7 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev) return false;
 
+	m_depthViewBlocked = false; // new device or new size: the driver gets one more chance
 	const bool virtGpu   = m_presenter.IsVirtualGpu();
 	const D3DFORMAT dsFmt = m_pp.AutoDepthStencilFormat;
 	const bool noStencil = (m_pp.EnableAutoDepthStencil == FALSE) || dsFmt == D3DFMT_D24X8 || dsFmt == D3DFMT_D16 || dsFmt == D3DFMT_D32 || dsFmt == D3DFMT_D16_LOCKABLE || dsFmt == D3DFMT_D32F_LOCKABLE;
@@ -185,13 +186,26 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 	D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
 	dsvd.Format        = m_mainHasStencil ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_D32_FLOAT;
 	dsvd.ViewDimension = isMsaa ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
-	dev->CreateDepthStencilView(dTex, &dsvd, &dDsv);
+	// A missing DSV leaves nothing to depth-test against, yet m_mainDepth would still be created and
+	// bound with a null view - the world then draws with no depth at all and nothing says why.
+	if (FAILED(dev->CreateDepthStencilView(dTex, &dsvd, &dDsv)) || !dDsv) {
+		LogWarn("MainTargets: depth view failed (%ux%u fmt=%u msaa=%u)", w, h,
+		        static_cast<unsigned>(dsvd.Format), msaaCount);
+		if (dDsv) { dDsv->Release(); dDsv = nullptr; }
+		cRtv->Release(); cSrv->Release(); cTex->Release(); dTex->Release();
+		return false;
+	}
 	if (needDsSrv) {
 		D3D11_SHADER_RESOURCE_VIEW_DESC dsrvd{};
 		dsrvd.Format        = m_mainHasStencil ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R32_FLOAT;
 		dsrvd.ViewDimension = isMsaa ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
 		if (!isMsaa) dsrvd.Texture2D.MipLevels = 1;
-		dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv);
+		// Only Hi-Z and AO read this one, and both already check for a null SRV, so depth stays usable.
+		if (FAILED(dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv)) || !dSrv) {
+			LogWarn("MainTargets: depth SRV failed (%ux%u), Hi-Z/AO disabled", w, h);
+			if (dSrv) { dSrv->Release(); dSrv = nullptr; }
+			m_depthViewBlocked = true; // the AO retarget below would ask for the same view every frame
+		}
 	}
 	if (isMsaa)
 		LogInfo("MainTargets: %ux%u hardware MSAA %ux active (type=%u qual=%lu)", w, h, msaaCount, static_cast<unsigned>(m_pp.MultiSampleType), static_cast<unsigned long>(m_pp.MultiSampleQuality));
@@ -801,7 +815,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	}
 
 	if (m_trimTexThrough) TrimRetiredTextures();
-	if (m_presenter.IsVirtualGpu() && m_mainDepth && m_mainColor &&
+	if (m_presenter.IsVirtualGpu() && m_mainDepth && m_mainColor && !m_depthViewBlocked &&
 	    (m_mainDepth->Srv() != nullptr) != (g_cfg.ambientOcclusion > 0u)) {
 		m_presenter.Drain();
 		const UINT w = m_mainDepth->Desc().Width, h = m_mainDepth->Desc().Height;
@@ -814,14 +828,24 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		ID3D11Texture2D *dTex = nullptr; ID3D11DepthStencilView *dDsv = nullptr; ID3D11ShaderResourceView *dSrv = nullptr;
 		if (ID3D11Device *dev = m_presenter.Device(); dev && SUCCEEDED(dev->CreateTexture2D(&dd, nullptr, &dTex)) && dTex) {
 			D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{ DXGI_FORMAT_D32_FLOAT, isMs ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D, 0u, {} };
-			dev->CreateDepthStencilView(dTex, &dsvd, &dDsv);
-			if (needSrv) {
-				D3D11_SHADER_RESOURCE_VIEW_DESC dsrvd{ DXGI_FORMAT_R32_FLOAT, isMs ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D, {} };
-				if (!isMs) dsrvd.Texture2D.MipLevels = 1u;
-				dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv);
+			if (FAILED(dev->CreateDepthStencilView(dTex, &dsvd, &dDsv)) || !dDsv) {
+				// Swapping in a surface with a null view would drop depth testing mid-session.
+				m_depthViewBlocked = true;
+				LogWarn("AO retarget: depth view failed (%ux%u), keeping the old depth surface", w, h);
+				if (dDsv) { dDsv->Release(); dDsv = nullptr; }
+				dTex->Release();
+			} else {
+				if (needSrv) {
+					D3D11_SHADER_RESOURCE_VIEW_DESC dsrvd{ DXGI_FORMAT_R32_FLOAT, isMs ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D, {} };
+					if (!isMs) dsrvd.Texture2D.MipLevels = 1u;
+					if (FAILED(dev->CreateShaderResourceView(dTex, &dsrvd, &dSrv)) || !dSrv) {
+						m_depthViewBlocked = true; // otherwise this block retries every frame
+						LogWarn("AO retarget: depth SRV failed (%ux%u), AO stays off", w, h);
+					}
+				}
+				m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h);
+				if (dDsv) dDsv->Release(); if (dSrv) dSrv->Release(); dTex->Release();
 			}
-			m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h);
-			if (dDsv) dDsv->Release(); if (dSrv) dSrv->Release(); dTex->Release();
 		}
 	}
 
