@@ -41,6 +41,11 @@ public:
 #include "../src/retained/world_text_bridge.cpp"
 #undef ProxyD3D11Device9
 
+namespace mc::retained {
+MotionTracker::MotionTracker() = default;
+MotionTracker &MotionTracker::Instance() { static MotionTracker mt; return mt; }
+}
+
 namespace mc {
 Config g_cfg{};
 uint32_t GetMaxFps() { return 0u; }

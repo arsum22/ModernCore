@@ -108,7 +108,14 @@ void RefreshOccupantsSeh(const rw::RwFrame *localVehRoot)
 		for (uint32_t s = 0; s < 8u; ++s)
 			AddOccupant(*reinterpret_cast<const uint8_t *const *>(veh + 0x464u + s * 4u), localPed);
 
-		// 2. Remote peds standing in the bed/on the roof (m_pContactEntity == veh) or riding in custom seats.
+		// 2. Remote peds standing in the bed/on the roof (m_pContactEntity == veh), riding in custom seats,
+		//    or SA-MP surfing in a moving truck bed (e.g. Bobcat #166) whose contact pointer flickers null.
+		const auto *vehMat = *reinterpret_cast<const float *const *>(veh + 0x14u); // CPlaceable::m_matrix (CMatrix)
+		const float vehVx  = *reinterpret_cast<const float *>(veh + 0x44u);
+		const float vehVy  = *reinterpret_cast<const float *>(veh + 0x48u);
+		const float vehVz  = *reinterpret_cast<const float *>(veh + 0x4Cu);
+		const bool hasVehObb = vehMat && reinterpret_cast<uintptr_t>(vehMat) >= 0x10000u &&
+		                       (vehVx * vehVx + vehVy * vehVy + vehVz * vehVz) >= 0.0025f;
 		const GtaPool *pool = *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr);
 		if (!pool || !pool->objects || !pool->flags || pool->size <= 0 || pool->size > 16384) return;
 		for (int32_t i = 0; i < pool->size && g_occCount < kMaxVehOccupants; ++i) {
@@ -118,7 +125,28 @@ void RefreshOccupantsSeh(const rw::RwFrame *localVehRoot)
 			const uint8_t *contact = *reinterpret_cast<const uint8_t *const *>(p + 0x584u);
 			const bool inSameVeh = ((*reinterpret_cast<const uint32_t *>(p + 0x46Cu) & 0x100u) != 0u) &&
 			                       (*reinterpret_cast<const uint8_t *const *>(p + 0x58Cu) == veh);
-			if (contact == veh || inSameVeh)
+			bool surfMatch = false;
+			if (!inSameVeh && contact != veh && hasVehObb) {
+				const auto *pm = *reinterpret_cast<const float *const *>(p + 0x14u);
+				if (pm && reinterpret_cast<uintptr_t>(pm) >= 0x10000u) {
+					const float dx = pm[12] - vehMat[12];
+					const float dy = pm[13] - vehMat[13];
+					const float dz = pm[14] - vehMat[14];
+					if (dx * dx + dy * dy + dz * dz <= 36.0f) {
+						const float lx = dx * vehMat[0] + dy * vehMat[1] + dz * vehMat[2];
+						const float ly = dx * vehMat[4] + dy * vehMat[5] + dz * vehMat[6];
+						const float lz = dx * vehMat[8] + dy * vehMat[9] + dz * vehMat[10];
+						if (fabsf(lx) <= 2.4f && fabsf(ly) <= 4.8f && lz >= -0.5f && lz <= 2.6f) {
+							const float dvx = *reinterpret_cast<const float *>(p + 0x44u) - vehVx;
+							const float dvy = *reinterpret_cast<const float *>(p + 0x48u) - vehVy;
+							const float dvz = *reinterpret_cast<const float *>(p + 0x4Cu) - vehVz;
+							if (dvx * dvx + dvy * dvy + dvz * dvz <= 0.16f)
+								surfMatch = true;
+						}
+					}
+				}
+			}
+			if (contact == veh || inSameVeh || surfMatch)
 				AddOccupant(p, localPed);
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {

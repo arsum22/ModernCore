@@ -761,6 +761,10 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 		m_subNomLockStreak = m_subSlowStreak = 0;
 	}
 	const int64_t prevSubPeriod = (handoffSubPeriod > 0) ? handoffSubPeriod : ((m_subCamUsed && m_subLast.valid && m_subLast.periodQpc > 0) ? m_subLast.periodQpc : 0);
+	// On subExiting (e.g. opening SA-MP chat at 250 km/h #166), align next.simPeriodQpc with the handoff sub-period
+	// so camera & HandoffLocalLivePoseOnExit travel at the exact same speed across the transition tick.
+	if (subExiting && prevSubPeriod > 0 && prevSubPeriod < usePeriod && !next.snapped)
+		next.simPeriodQpc = prevSubPeriod;
 	const bool keepSubTimeline = !subExiting && (prevSubPeriod > 0 && prevSubPeriod < usePeriod && allow && !next.snapped);
 	m_subLast = SubCamState{};
 	m_subLast.baseFrameId = frameId; m_subLast.publishQpc = originQpc;
