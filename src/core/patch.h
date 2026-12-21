@@ -20,6 +20,7 @@ struct GtaPoolLayout {
 
 GtaPoolLayout ProbePedPoolLayout();
 GtaPoolLayout ProbeObjectPoolLayout();
+GtaPoolLayout ProbeVehiclePoolLayout();
 
 bool IsReadableRange(const void *addr, size_t size);
 bool IsExecutableCodeAddr(uintptr_t addr);

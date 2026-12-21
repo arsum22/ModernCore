@@ -469,8 +469,20 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			DebugSessionRecordVertexAlphaDraw(BlendsVertexAlpha(passIn) ? 1u : 2u);
 		}
 		const bool isTranslucent = IsTranslucentDraw(passIn);
-		// Respect D3DRS_ALPHATESTENABLE so smooth vertex-alpha gradients don't hit hard discard on stale ALPHAREF (#169).
-		const bool rwAlphaTest   = isTranslucent && rs.alphaTest;
+		// Restore alphaFuncActive for vanilla foliage cutouts (reverts 4521211 regression) while supporting
+		// GPU-native PS2/SkyGFX/core.asi Dual-Pass Transparency when 0x005DA6A0/0x005DA6A5 is hooked (#169).
+		const bool rwAlphaTest   = WantsRetainedAlphaTest(isTranslucent, rs.alphaFuncActive);
+		static bool     s_dualPassMod = false;
+		static uint64_t s_dualPassChk = UINT64_MAX;
+		const uint64_t  curFidDual    = g_dev->CurrentFrameId();
+		if (s_dualPassChk == UINT64_MAX || (curFidDual != s_dualPassChk && (curFidDual & 255ull) == 0ull)) {
+			s_dualPassChk = curFidDual;
+			uint8_t b0 = 0u, b5 = 0u;
+			const bool h0 = SafeReadBytes(reinterpret_cast<const void *>(0x005DA6A0u), &b0, 1) && (b0 == 0xE9u || b0 == 0xE8u);
+			const bool h5 = SafeReadBytes(reinterpret_cast<const void *>(0x005DA6A5u), &b5, 1) && (b5 == 0xE9u || b5 == 0xE8u);
+			s_dualPassMod = h0 || h5;
+		}
+		const bool doDualPass = NeedsDualPassAlpha(passIn, s_dualPassMod, rs.alphaRef);
 
 		if (pTex) flags |= 1u;
 		if (hasPrelit) {
@@ -478,10 +490,10 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			if (usesDn) flags |= 2u;
 		}
 		if (isLit) { flags |= 4u; if (usePackedLight) flags |= 262144u; }
-		if (rwAlphaTest) flags |= 8u;
+		if (rwAlphaTest || doDualPass) flags |= 8u;
 		if (rs.fogEnable) flags |= 16u;
 		item.flags       = flags;
-		item.alphaRef    = rs.alphaRefF;
+		item.alphaRef    = doDualPass ? kDualPassAlphaThreshold : rs.alphaRefF;
 		item.sortOrder   = g_sortSeq++;
 		item.persistSlot = HashPersistSlot(atomic, m);
 		item.cullMode    = cullCode;
@@ -500,11 +512,20 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			item.pass  = mc::gfx::RetainedPass::Transparent; item.flags |= 64u;
 		} else if (passKind == DrawPassKind::Cutout) {
 			item.pass  = mc::gfx::RetainedPass::AlphaCutout; item.flags |= 64u;
+			if (doDualPass) {
+				// Pass 2: soft alpha < 128/255 rendered in Transparent pass (ZWrite=0, bit 19 AlphaTestLess).
+				mc::gfx::RetainedDrawSubmit soft = item;
+				soft.pass      = mc::gfx::RetainedPass::Transparent;
+				soft.flags     = (item.flags & ~8u) | 64u | 524288u;
+				soft.alphaRef  = kDualPassAlphaThreshold;
+				soft.sortOrder = g_sortSeq++;
+				draws.PushUninitialized() = soft;
+			}
 		} else {
 			item.pass  = mc::gfx::RetainedPass::SolidOpaque; item.flags &= ~8u;
 		}
 
-		if ((item.flags & 4u) != 0u) atomicHasLit = true;
+		if ((flags & 4u) != 0u) atomicHasLit = true;
 	}
 	rollback.armed = false;
 	if (usesDn && draws.size() > startCount) g_pendingDn.Capture(dn);

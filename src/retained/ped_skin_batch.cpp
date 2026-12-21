@@ -648,7 +648,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		sd.sunDir[1]      = sunDir[1];
 		sd.sunDir[2]      = sunDir[2];
 		const bool isTranslucent = texHasAlpha || VertAlphaBlends(cs.hasVertexAlpha, hasPrelit) || (mCol.a < 255u);
-		const bool rwAlphaTest   = isTranslucent && rs.alphaTest;
+		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
 		uint32_t flags = 0;
 		if (pTex) flags |= 1u;
 		if (cg->hasNormals && (geomFlags & rw::kRpGeomLight)) flags |= 4u;

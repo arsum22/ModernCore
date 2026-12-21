@@ -54,6 +54,9 @@ constexpr uintptr_t kRefProbePedStrideSub      = 0x00571BE0u; // 81 EB <stride>
 constexpr uintptr_t kRefProbeObjPoolLoad       = 0x00571C51u; // 8B 1D <pool>
 constexpr uintptr_t kRefProbeObjStrideImul     = 0x00571C60u; // 69 FF <stride>
 constexpr uintptr_t kRefProbeObjStrideSub      = 0x00571C6Eu; // 81 EF <stride>
+constexpr uintptr_t kRefProbeVehPoolLoad       = 0x00571C0Eu; // 8B 1D <pool>
+constexpr uintptr_t kRefProbeVehStrideImul     = 0x00571C1Cu; // 69 FF <stride>
+constexpr uintptr_t kRefProbeVehStrideSub      = 0x00571C2Bu; // 81 EF <stride>
 
 // CStreaming::Update calls the incremental loader before checking collision streaming.
 constexpr uintptr_t kRequestModel              = 0x004087E0u;

@@ -950,4 +950,37 @@ GtaPoolLayout ProbeObjectPoolLayout()
 	return s_cached;
 }
 
+GtaPoolLayout ProbeVehiclePoolLayout()
+{
+	static bool s_done = false;
+	static GtaPoolLayout s_cached{};
+	if (s_done) return s_cached;
+	s_done = true;
+	if (!IsGta10US()) return s_cached;
+	auto readU32 = [](uintptr_t addr, uint32_t &out) -> bool {
+		return IsReadableRange(reinterpret_cast<const void *>(addr), 4) &&
+		       SafeReadBytes(reinterpret_cast<const void *>(addr), &out, 4);
+	};
+	auto matchB = [](uintptr_t addr, const uint8_t *pat, size_t n) -> bool {
+		uint8_t buf[8]{};
+		return n <= sizeof(buf) && SafeReadBytes(reinterpret_cast<const void *>(addr), buf, n) &&
+		       memcmp(buf, pat, n) == 0;
+	};
+	static constexpr uint8_t kMovEbx[2]  = { 0x8B, 0x1D };
+	static constexpr uint8_t kImulEdi[2] = { 0x69, 0xFF };
+	static constexpr uint8_t kSubEdi[2]  = { 0x81, 0xEF };
+	uint32_t vPool = 0, vStr1 = 0, vStr2 = 0;
+	if (matchB(gta::kRefProbeVehPoolLoad, kMovEbx, 2) &&
+	    matchB(gta::kRefProbeVehStrideImul, kImulEdi, 2) &&
+	    matchB(gta::kRefProbeVehStrideSub, kSubEdi, 2) &&
+	    readU32(gta::kRefProbeVehPoolLoad + 2u, vPool) &&
+	    readU32(gta::kRefProbeVehStrideImul + 2u, vStr1) &&
+	    readU32(gta::kRefProbeVehStrideSub + 2u, vStr2) &&
+	    vStr1 == vStr2 && vStr1 >= 0x400u && vStr1 <= 0x4000u &&
+	    IsReadableRange(reinterpret_cast<const void *>(vPool), 4)) {
+		s_cached = { vPool, static_cast<int32_t>(vStr1), true };
+	}
+	return s_cached;
+}
+
 } // namespace mc

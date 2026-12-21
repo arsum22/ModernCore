@@ -302,13 +302,7 @@ inline const rw::RwFrame *GetLocalVehRootFrame()
 	if (idx >= 2u) return nullptr;
 	const uint8_t *ped = *reinterpret_cast<const uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u);
 	if (!ped) return nullptr;
-	const uint8_t *veh = nullptr;
-	if ((*reinterpret_cast<const uint32_t *>(ped + 0x46Cu) & 0x100u) != 0u)
-		veh = *reinterpret_cast<const uint8_t *const *>(ped + 0x58Cu);
-	if (!veh || reinterpret_cast<uintptr_t>(veh) < 0x10000u) {
-		const uint8_t *c = *reinterpret_cast<const uint8_t *const *>(ped + 0x584u);
-		if (c && reinterpret_cast<uintptr_t>(c) >= 0x10000u && (c[0x36u] & 7u) == 2u) veh = c;
-	}
+	const uint8_t *veh = static_cast<const uint8_t *>(ResolveLocalOrSurfVehicle(ped, nullptr));
 	if (!veh || reinterpret_cast<uintptr_t>(veh) < 0x10000u) return nullptr;
 	const auto *rwObj = *reinterpret_cast<const rw::RwObject *const *>(veh + 0x18u);
 	if (!rwObj || reinterpret_cast<uintptr_t>(rwObj) < 0x10000u || !rwObj->parent || reinterpret_cast<uintptr_t>(rwObj->parent) < 0x10000u) return nullptr;

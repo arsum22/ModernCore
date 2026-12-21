@@ -452,11 +452,35 @@ void SampleRemotePedsSeh(uint64_t frameId)
 	}
 }
 
+const void *ReadEntityRwObjSeh(const void *ent)
+{
+	if (!ent || reinterpret_cast<uintptr_t>(ent) < 0x10000u) return nullptr;
+	__try {
+		return *reinterpret_cast<const void *const *>(reinterpret_cast<const uint8_t *>(ent) + 0x18u);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return nullptr;
+	}
+}
+
 void __fastcall hkCObjectRender(void *self, void *edx)
 {
 	void *prev = g_curRenderObj;
 	g_curRenderObj = self;
+	// Push TrackClump passthrough motion so custom vs_3_0 overlays on attached CObjects (e.g. Arizona
+	// PedAccessorySnow #168) interpolate identically to the underlying accessory at 1000+ Hz.
+	uint32_t prevMid = 0u;
+	bool pushedMid = false;
+	if (g_dev && self) {
+		if (const void *clump = ReadEntityRwObjSeh(self)) {
+			const uint32_t mid = MotionTracker::Instance().TrackClump(clump, g_dev->CurrentFrameId());
+			if (mid != 0u) {
+				prevMid = g_dev->PushPassthroughMotionId(mid);
+				pushedMid = true;
+			}
+		}
+	}
 	g_origCObjectRnd(self, edx);
+	if (pushedMid && g_dev) g_dev->PopPassthroughMotionId(prevMid);
 	g_curRenderObj = prev;
 }
 
@@ -471,7 +495,21 @@ void __fastcall hkCPedRenderWeapon(void *self, void *edx)
 void __fastcall hkCPedRender(void *self, void *edx)
 {
 	++g_inPedRender;
+	// Push TrackClump passthrough motion so custom vs_3_0 ped overlays (Arizona PedSnow #168, core.asi outline)
+	// stay locked to the ped's rigid/LocalLivePose motion instead of detaching between 20-50 Hz ticks.
+	uint32_t prevMid = 0u;
+	bool pushedMid = false;
+	if (g_dev && self) {
+		if (const void *clump = ReadEntityRwObjSeh(self)) {
+			const uint32_t mid = MotionTracker::Instance().TrackClump(clump, g_dev->CurrentFrameId());
+			if (mid != 0u) {
+				prevMid = g_dev->PushPassthroughMotionId(mid);
+				pushedMid = true;
+			}
+		}
+	}
 	g_origPedRnd(self, edx);
+	if (pushedMid && g_dev) g_dev->PopPassthroughMotionId(prevMid);
 	--g_inPedRender;
 }
 

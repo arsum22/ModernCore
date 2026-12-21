@@ -307,7 +307,8 @@ VsOutCutout VsRetainedMergedCutout(MergedVsIn inp)
 	GpuDrawItem d = g_draws[inp.vertDraw.y];
 	VsOutCutout o;
 	o.pos = b.pos; o.color = b.color; o.uvFog = b.uvFog; o.texSlice = b.texSlice;
-	o.alphaRef = (d.flags & 8u) ? d.alphaRef : -1.0f;
+	// Bit 19 (524288u) = dual-pass alpha-less test (discard alpha >= alphaRef); encode as 2.0 + alphaRef (#169).
+	o.alphaRef = (d.flags & 524288u) ? (2.0f + d.alphaRef) : ((d.flags & 8u) ? d.alphaRef : -1.0f);
 	return o;
 }
 
@@ -315,7 +316,8 @@ float4 FinishPs(VsOut inp, float4 tex)
 {
 	float4 col = (inp.flags & 1u) ? (tex * inp.color) : inp.color;
 	float fw = fwidth(col.a);
-	if (inp.flags & 8u) { if (col.a <= inp.alphaRef) discard; if (inp.alphaRef > 0.05f && inp.alphaRef < 0.45f && fw > 1e-4f) col.a *= saturate((col.a - inp.alphaRef) / fw); }
+	if (inp.flags & 524288u) { if (col.a >= inp.alphaRef || col.a <= 0.0039f) discard; }
+	else if (inp.flags & 8u) { if (col.a <= inp.alphaRef) discard; if (inp.alphaRef > 0.05f && inp.alphaRef < 0.45f && fw > 1e-4f) col.a *= saturate((col.a - inp.alphaRef) / fw); }
 	if (inp.flags & 16u) col.rgb = lerp(fogColor.rgb, col.rgb, saturate(inp.fog));
 	col.rgb = saturate(col.rgb) * motionParams.yzw;
 	return col;
@@ -331,7 +333,7 @@ float4 FinishPsOpaque(VsOut inp, float4 tex)
 
 float4 PsRetainedArray(VsOut inp) : SV_TARGET { return FinishPs(inp, (inp.flags & 1u) ? g_texArray.Sample(g_smpLinear, float3(inp.uv0, (float)inp.texSlice)) : float4(1, 1, 1, 1)); }
 float4 PsRetainedSingle(VsOut inp) : SV_TARGET { return FinishPs(inp, (inp.flags & 1u) ? g_texSingle.Sample(g_smpLinear, inp.uv0) : float4(1, 1, 1, 1)); }
-float4 FinishPsMsaa(VsOut inp, float4 tex) { float4 col = (inp.flags & 1u) ? (tex * inp.color) : inp.color; if ((inp.flags & 8u) && col.a <= inp.alphaRef) discard; if (inp.flags & 16u) col.rgb = lerp(fogColor.rgb, col.rgb, saturate(inp.fog)); col.rgb = saturate(col.rgb) * motionParams.yzw; return col; }
+float4 FinishPsMsaa(VsOut inp, float4 tex) { float4 col = (inp.flags & 1u) ? (tex * inp.color) : inp.color; if (inp.flags & 524288u) { if (col.a >= inp.alphaRef || col.a <= 0.0039f) discard; } else if ((inp.flags & 8u) && col.a <= inp.alphaRef) discard; if (inp.flags & 16u) col.rgb = lerp(fogColor.rgb, col.rgb, saturate(inp.fog)); col.rgb = saturate(col.rgb) * motionParams.yzw; return col; }
 float4 PsRetainedArrayMsaa(VsOut inp, uint sid : SV_SampleIndex) : SV_TARGET { float2 uv = EvaluateAttributeAtSample(inp.uv0, sid); return FinishPsMsaa(inp, (inp.flags & 1u) ? g_texArray.Sample(g_smpLinear, float3(uv, (float)inp.texSlice)) : float4(1, 1, 1, 1)); }
 float4 PsRetainedSingleMsaa(VsOut inp, uint sid : SV_SampleIndex) : SV_TARGET { float2 uv = EvaluateAttributeAtSample(inp.uv0, sid); return FinishPsMsaa(inp, (inp.flags & 1u) ? g_texSingle.Sample(g_smpLinear, uv) : float4(1, 1, 1, 1)); }
 
@@ -354,7 +356,8 @@ float4 PsRetainedArrayMergedCutout(VsOutCutout inp) : SV_TARGET
 {
 	float4 col = g_texArray.Sample(g_smpLinear, float3(inp.uvFog.xy, (float)inp.texSlice)) * inp.color;
 	float fw = fwidth(col.a);
-	if (inp.alphaRef >= 0.0f) { if (col.a <= inp.alphaRef) discard; if (inp.alphaRef > 0.05f && inp.alphaRef < 0.45f && fw > 1e-4f) col.a *= saturate((col.a - inp.alphaRef) / fw); }
+	if (inp.alphaRef >= 2.0f) { float refLess = inp.alphaRef - 2.0f; if (col.a >= refLess || col.a <= 0.0039f) discard; }
+	else if (inp.alphaRef >= 0.0f) { if (col.a <= inp.alphaRef) discard; if (inp.alphaRef > 0.05f && inp.alphaRef < 0.45f && fw > 1e-4f) col.a *= saturate((col.a - inp.alphaRef) / fw); }
 	col.rgb = saturate(lerp(fogColor.rgb, col.rgb, inp.uvFog.z)) * motionParams.yzw;
 	return col;
 }
@@ -362,7 +365,8 @@ float4 PsRetainedArrayMergedCutoutMsaa(VsOutCutout inp, uint sid : SV_SampleInde
 {
 	float2 uv = EvaluateAttributeAtSample(inp.uvFog, sid).xy;
 	float4 col = g_texArray.Sample(g_smpLinear, float3(uv, (float)inp.texSlice)) * inp.color;
-	if (inp.alphaRef >= 0.0f && col.a <= inp.alphaRef) discard;
+	if (inp.alphaRef >= 2.0f) { float refLess = inp.alphaRef - 2.0f; if (col.a >= refLess || col.a <= 0.0039f) discard; }
+	else if (inp.alphaRef >= 0.0f && col.a <= inp.alphaRef) discard;
 	col.rgb = saturate(lerp(fogColor.rgb, col.rgb, inp.uvFog.z)) * motionParams.yzw;
 	return col;
 }

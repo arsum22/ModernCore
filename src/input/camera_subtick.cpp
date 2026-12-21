@@ -578,7 +578,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	next.pitchClampDir  = pitClampDir;
 	next.pivotZ         = p.pivotZ;
 	InterpolateCameraTarget(prev.mode, prev.prevTargetPos, prev.currTargetPos, uPrev, next.prevTargetPos);
-	const float uPrevLoc = (std::clamp)(uPrev, -0.25f, 0.98f);
+	const float uPrevLoc = (std::clamp)(uPrev, 0.0f, 0.98f);
 	for (int i = 0; i < 3; ++i) {
 		next.currTargetPos[i] = p.targetPos[i];
 		next.localOffCurr[i]  = p.localOff[i];
@@ -600,9 +600,10 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	next.liveMouseGainPitch = p.transMouseGainPitch;
 	next.baseRawX      = m_tickBaseRawX;
 	next.baseRawY      = m_tickBaseRawY;
-	next.mode          = p.mode;
-	next.mouseIgnored  = nextIgnored;
-	next.valid         = true;
+	next.mode            = p.mode;
+	next.mouseIgnored    = nextIgnored;
+	next.vehicleAttached = IsVehicleTarget(p.mode) || m_prevSnap.vehicleAttached;
+	next.valid           = true;
 
 	if (m_tickClickValid && !m_tickClickHasFire) {
 		m_tickClickFireYaw = p.yaw;
@@ -614,7 +615,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 		const int64_t refPer = usePrevSub ? prev.periodQpc  : m_prevSnap.simPeriodQpc;
 		if (refPub > 0 && refPer > 0) {
 			const float uClk = (!usePrevSub && m_prevSnap.snapped) ? 0.0f
-				: (1.0f - MapSmoothAlpha(static_cast<float>(static_cast<double>(m_tickClickQpc - refPub) / static_cast<double>(refPer))));
+				: (std::clamp)(1.0f - MapSmoothAlpha(static_cast<float>(static_cast<double>(m_tickClickQpc - refPub) / static_cast<double>(refPer))), 0.0f, 1.0f);
 			const int32_t cDx = m_tickClickRawX - (usePrevSub ? prev.baseRawX : m_prevSnap.baseRawX);
 			const int32_t cDy = m_tickClickRawY - (usePrevSub ? prev.baseRawY : m_prevSnap.baseRawY);
 			const float cGainY = usePrevSub ? (prev.mouseIgnored ? 0.0f : (prev.fovScale * prev.liveMouseGain))      : (m_prevSnap.fovScale * m_prevSnap.liveMouseGain);
@@ -787,7 +788,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	m_subLast.prevFovScale = prevSubFov;
 	m_subLast.liveMouseGain = next.liveMouseGain; m_subLast.liveMouseGainPitch = next.liveMouseGainPitch;
 	m_subLast.baseRawX = next.baseRawX; m_subLast.baseRawY = next.baseRawY;
-	m_subLast.mode = next.mode; m_subLast.pitchClampDir = next.pitchClampDir; m_subLast.mouseIgnored = next.mouseIgnored; m_subLast.valid = !subExiting && allow && !next.snapped;
+	m_subLast.mode = next.mode; m_subLast.pitchClampDir = next.pitchClampDir; m_subLast.mouseIgnored = next.mouseIgnored; m_subLast.vehicleAttached = next.vehicleAttached; m_subLast.valid = !subExiting && allow && !next.snapped;
 	m_subSeededFromSim = !keepSubTimeline && m_subLast.valid;
 	if (m_subSeededFromSim) {
 		uint32_t simTimeMs = 0u;

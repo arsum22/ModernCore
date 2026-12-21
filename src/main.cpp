@@ -88,6 +88,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				const bool hasExitPed = mc::retained::EvalLocalPedExitBoneDeltas(
 					simPubQpc, exitPedDeltas, mc::retained::kMaxLocalLiveBones, exitPedBoneCnt);
 				mc::retained::HandoffLocalLivePoseOnExit(simPubQpc, g_activeDev->CurrentFrameSeq());
+				mc::retained::HandoffWorldTextExitCarry(g_activeDev, simPubQpc);
 				mc::retained::PedSkinBatcher::Instance().HandoffLocalPedExitCarry(
 					g_activeDev, hasExitPed ? exitPedDeltas : nullptr, exitPedBoneCnt);
 				mc::sim::FinishSubtickExit();

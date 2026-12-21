@@ -1095,10 +1095,6 @@ private:
 	ID3D11Buffer             *m_lastRepVsFrameCb = nullptr;
 	bool                      m_lastRepVsFrameIsRhw = false, m_lastRepVsFrameUseLive = false, m_lastRepVsFrameRadar = false, m_lastRepVsFrameValid = false, m_cachedSimCamValid = false;
 	float                     m_cachedSimCamPos[3] = {};
-	float                     m_prevWeatherCamPos[3] = {};
-	float                     m_prevWeatherWorld[3] = {};
-	uint32_t                  m_prevWeatherSeq = 0u;
-	bool                      m_hasPrevWeather = false;
 
 	std::unordered_map<uint64_t, ID3D11BlendState *>        m_blendCache;
 	std::unordered_map<uint64_t, ID3D11DepthStencilState *> m_dsCache;

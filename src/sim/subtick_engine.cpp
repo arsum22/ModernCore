@@ -909,16 +909,7 @@ void SyncRwObjectRootLtm(void *rwObj)
 
 uint8_t *GetLocalOrContactVeh(uint8_t *p)
 {
-	__try {
-		if (!p || reinterpret_cast<uintptr_t>(p) < 0x10000u) return nullptr;
-		if ((*reinterpret_cast<const uint32_t *>(p + 0x46C) & 0x100u) != 0u) {
-			uint8_t *v = *reinterpret_cast<uint8_t **>(p + 0x58C);
-			if (v && reinterpret_cast<uintptr_t>(v) >= 0x10000u) return v;
-		}
-		uint8_t *c = *reinterpret_cast<uint8_t **>(p + 0x584);
-		if (c && reinterpret_cast<uintptr_t>(c) >= 0x10000u && (c[0x36] & 7u) == 2u) return c;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {}
-	return nullptr;
+	return const_cast<uint8_t *>(static_cast<const uint8_t *>(mc::retained::ResolveLocalOrSurfVehicle(p, nullptr)));
 }
 void SyncEntityRootLtm(uint8_t *e, bool dirtyOnly = false)
 {
