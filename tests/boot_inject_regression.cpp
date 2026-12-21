@@ -43,6 +43,13 @@ void HangWatchdogBeat() {}
 void SehProbeEnter() noexcept {}
 void SehProbeLeave() noexcept {}
 
+// patch.cpp names the module that owns an address; the host build has no module to look up, so the
+// stub answers the same way the real one does when GetModuleHandleEx finds nothing.
+void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
+{
+	_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
+}
+
 void LogInfo(const char *fmt, ...)
 {
 	char buf[512]{};

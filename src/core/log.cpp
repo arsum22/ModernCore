@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "log.h"
-#include "stall_progress.h"
 #include "config.h"
 #include "issue_reporter.h"
 #include "patch.h"
+#include "stall_progress.h"
 
 #include <atomic>
 #include <stdarg.h>
@@ -79,23 +79,6 @@ void WriteLine(const char *level, const char *fmt, va_list args)
 	ReleaseSRWLockExclusive(&g_logLock);
 }
 
-void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
-{
-	HMODULE hm = nullptr;
-	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-	                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-	                        reinterpret_cast<LPCSTR>(addr), &hm) || !hm) {
-		_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
-		return;
-	}
-	char mod[MAX_PATH] = {};
-	GetModuleFileNameA(hm, mod, MAX_PATH);
-	const char *base = strrchr(mod, '\\');
-	base = base ? base + 1 : mod;
-	_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (%s+0x%X)",
-	            static_cast<unsigned>(addr), base,
-	            static_cast<unsigned>(addr - reinterpret_cast<uintptr_t>(hm)));
-}
 
 bool IsReadableMem(uintptr_t addr, size_t bytes)
 {
@@ -445,6 +428,25 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 }
 
 } // namespace
+
+// Named here so other translation units can say which module owns an address (log.h).
+void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
+{
+	HMODULE hm = nullptr;
+	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+	                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                        reinterpret_cast<LPCSTR>(addr), &hm) || !hm) {
+		_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
+		return;
+	}
+	char mod[MAX_PATH] = {};
+	GetModuleFileNameA(hm, mod, MAX_PATH);
+	const char *base = strrchr(mod, '\\');
+	base = base ? base + 1 : mod;
+	_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (%s+0x%X)",
+	            static_cast<unsigned>(addr), base,
+	            static_cast<unsigned>(addr - reinterpret_cast<uintptr_t>(hm)));
+}
 
 void LogInit()
 {
