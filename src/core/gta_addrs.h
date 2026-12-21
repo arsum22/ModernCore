@@ -115,6 +115,7 @@ constexpr uintptr_t kWeaponFireInstantHit      = 0x0073FB10u;
 // World physics & entity priority budget hooks
 constexpr uintptr_t kGameProcessWorldCall      = 0x0053C095u; // E8 -> CWorld::Process
 constexpr uintptr_t kWorldProcessFn            = 0x005684A0u;
+constexpr uintptr_t kWorldProcessControlCall   = 0x0056863Bu; // 8B 06 8B CE FF 50 28 -> entity->ProcessControl() in CWorld::Process Pass 1
 constexpr uintptr_t kAutoSkipPhysicsCall       = 0x006B2108u; // E8 -> CPhysical::SkipPhysics
 constexpr uintptr_t kPhysicalSkipPhysicsFn     = 0x005433B0u;
 constexpr uintptr_t kAutoProcessControlFn      = 0x006B1880u;

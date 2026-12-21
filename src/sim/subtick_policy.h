@@ -140,12 +140,14 @@ inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 	    (targetSimHz > renderSubmitHz || lastFullIdleDurQpc >= (renderInterval * 3LL) / 2LL)) {
 		const int64_t cpuCapWin = (qpcFreq * ((targetSimHz > 100u) ? 12LL : 22LL)) / 1000LL;
 		const int64_t oneSubWin = minSafeTicks + ((emaSubDurQpc > 0) ? emaSubDurQpc : (simInterval / 4LL)) + renderHeadroom * 2LL;
+		// Keep a 2.0 ms floor on the overdue-frame subtick window so PedTick=1000 does not shrink wantWin below PedTick=500 (#206).
+		const int64_t winSimInt = (std::max)(simInterval, qpcFreq / 500LL);
 		const int64_t wantWin = (targetSimHz <= renderSubmitHz)
 			? (std::min)(renderInterval, oneSubWin)
 			: ((lastFullIdleDurQpc < renderInterval * 2LL)
-				? (std::min)(renderInterval / 2LL, (std::max)(simInterval + minSafeTicks + renderHeadroom, emaSubDurQpc + renderHeadroom))
+				? (std::min)(renderInterval / 2LL, (std::max)(winSimInt + minSafeTicks + renderHeadroom, emaSubDurQpc + renderHeadroom))
 				: ((renderInterval >= cpuCapWin) ? renderInterval
-					: (std::min)(cpuCapWin, (std::max)(renderInterval, simInterval * 3LL + minSafeTicks + renderHeadroom))));
+					: (std::min)(cpuCapWin, (std::max)(renderInterval, winSimInt * 3LL + minSafeTicks + renderHeadroom))));
 		// An overdue frame only needs a window if DecideSubtickStep can actually fit a tick.
 		// The independent minimum interval from the last timer update still applies.
 		const int64_t reserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);

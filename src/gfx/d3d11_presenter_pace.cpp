@@ -193,32 +193,42 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 			DebugSessionRecordReplaySkip(1u);
 			return false;
 		}
-	} else if (sleepIfIdle && !awaitingShader && m_presPaceDelayMs >= 0.30f && m_lastPresentQpc > 0 && m_paceTimer) {
-		// Pre-render Present-cadence sleep on Optimus/Present-bound GPUs: wakes immediately on NEW_SIM,
-		// keeps RawInput camera fresh (<0.5ms before Present), and avoids blocking inside Present().
-		LARGE_INTEGER nowP{};
-		QueryPerformanceCounter(&nowP);
-		const int64_t targetQpc = m_lastPresentQpc + static_cast<int64_t>(static_cast<double>(m_presPaceDelayMs) * static_cast<double>(m_qpcFreq) / 1000.0);
-		const int64_t remQpc = targetQpc - nowP.QuadPart;
-		if (remQpc > (m_qpcFreq * 3LL) / 10000LL) {
-			const int64_t wait100ns = (remQpc * 10000000LL) / m_qpcFreq;
-			LARGE_INTEGER due{}; due.QuadPart = -wait100ns;
-			SetWaitableTimer(m_paceTimer, &due, 0, nullptr, nullptr, FALSE);
-			HANDLE hs[2] = { m_evWake, m_paceTimer };
-			if (WaitForMultipleObjects(2, hs, FALSE, 8) == WAIT_OBJECT_0 ||
-			    m_hasPendingWork.load(std::memory_order_acquire) || m_stop.load(std::memory_order_acquire)) {
-				m_presPaceDelayMs *= 0.5f;
-				DebugSessionRecordReplaySkip(2u);
+		if (sleepIfIdle) {
+			const float fps = m_measuredRenderFps.load(std::memory_order_relaxed);
+			if (!ShouldBypassGpuPaceQuery(cap, fps) && !WaitForGpuPaceSlot(ComputeGpuPaceDepth(cap, fps), !awaitingShader)) {
+				DebugSessionRecordReplaySkip(3u);
 				return false;
 			}
 		}
-	}
-	// Adaptive GPU pipeline depth: 1-in-flight when GPU-bound (cuts queue lag 50% at 1440p/AO), 3-4 on >=1000-2000 FPS GPUs.
-	if (sleepIfIdle) {
-		const float fps = m_measuredRenderFps.load(std::memory_order_relaxed);
-		if (!ShouldBypassGpuPaceQuery(cap, fps) && !WaitForGpuPaceSlot(ComputeGpuPaceDepth(cap, fps), !awaitingShader)) {
-			DebugSessionRecordReplaySkip(3u);
-			return false;
+	} else {
+		// Adaptive GPU pipeline depth BEFORE pre-Present delay so GPU fence wait time is credited
+		// against m_presPaceDelayMs (eliminates 80 FPS double-pacing on Optimus/CEF laptops, #155).
+		if (sleepIfIdle) {
+			const float fps = m_measuredRenderFps.load(std::memory_order_relaxed);
+			if (!ShouldBypassGpuPaceQuery(cap, fps) && !WaitForGpuPaceSlot(ComputeGpuPaceDepth(cap, fps), !awaitingShader)) {
+				DebugSessionRecordReplaySkip(3u);
+				return false;
+			}
+		}
+		if (sleepIfIdle && !awaitingShader && m_presPaceDelayMs >= 0.30f && m_lastPresentQpc > 0 && m_paceTimer) {
+			// Pre-render Present-cadence sleep on Optimus/Present-bound GPUs: wakes immediately on NEW_SIM,
+			// keeps RawInput camera fresh (<0.5ms before Present), and avoids blocking inside Present().
+			LARGE_INTEGER nowP{};
+			QueryPerformanceCounter(&nowP);
+			const int64_t targetQpc = m_lastPresentQpc + static_cast<int64_t>(static_cast<double>(m_presPaceDelayMs) * static_cast<double>(m_qpcFreq) / 1000.0);
+			const int64_t remQpc = targetQpc - nowP.QuadPart;
+			if (remQpc > (m_qpcFreq * 3LL) / 10000LL) {
+				const int64_t wait100ns = (remQpc * 10000000LL) / m_qpcFreq;
+				LARGE_INTEGER due{}; due.QuadPart = -wait100ns;
+				SetWaitableTimer(m_paceTimer, &due, 0, nullptr, nullptr, FALSE);
+				HANDLE hs[2] = { m_evWake, m_paceTimer };
+				if (WaitForMultipleObjects(2, hs, FALSE, 8) == WAIT_OBJECT_0 ||
+				    m_hasPendingWork.load(std::memory_order_acquire) || m_stop.load(std::memory_order_acquire)) {
+					m_presPaceDelayMs *= 0.5f;
+					DebugSessionRecordReplaySkip(2u);
+					return false;
+				}
+			}
 		}
 	}
 	LARGE_INTEGER now{};
@@ -387,8 +397,20 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	const bool hasCefPres = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
 	const float rGpuPres = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpuPres = (rGpuPres > 0.0f) ? rGpuPres : m_lastGpuMs;
-	if (hasCefPres && fromReplay && outPresMs >= GpuPaceDepthPolicy::CefPreemptPresThresholdMs(effGpuPres)) {
-		m_paceDepthState = 1u; m_paceHoldFrames = 0u; m_wsdCooldownFrames = 128u;
+	if (hasCefPres && fromReplay) {
+		const float cefThresh    = GpuPaceDepthPolicy::CefPreemptPresThresholdMs(effGpuPres);
+		const float severeThresh = (std::max)(8.0f, effGpuPres * 2.0f);
+		if (outPresMs >= severeThresh) {
+			m_cefPreemptStreak = 0u;
+			m_paceDepthState = 1u; m_paceHoldFrames = 0u; m_wsdCooldownFrames = 128u;
+		} else if (outPresMs >= cefThresh) {
+			if (++m_cefPreemptStreak >= 3u) {
+				m_cefPreemptStreak = 0u;
+				m_paceDepthState = 1u; m_paceHoldFrames = 0u; m_wsdCooldownFrames = 128u;
+			}
+		} else {
+			m_cefPreemptStreak = 0u;
+		}
 	}
 	(void)paceRecorded;
 	return hr;
@@ -927,7 +949,7 @@ bool D3D11Presenter::RecreateSwapChainMain()
 bool D3D11Presenter::FseOwnsDisplayMode() const
 {
 	return ExclusiveFullscreenOwnsDisplayMode(g_cfg.exclusiveFullscreen && !g_cfg.borderless, m_crossAdapterDisplay,
-	                                          m_swapChainHasTearing, g_cfg.allowTearing);
+	                                          m_swapChainHasTearing, g_cfg.allowTearing, m_crossAdapterTearingBroken);
 }
 
 void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit)
@@ -946,7 +968,15 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	    vReq != 0u && focused && g_cfg.allowTearing && !m_userWindowed.load(std::memory_order_acquire) &&
 	    !m_fseOverlayActive.load(std::memory_order_acquire) && !m_fseExternalDrop.load(std::memory_order_acquire)) {
 		if (vReq >= 2u) {
-			if (RecreateSwapChainMain()) forceCheck = true;
+			if (m_crossAdapterDisplay && !m_isExclusiveFs.load(std::memory_order_acquire) &&
+			    g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_crossAdapterTearingBroken) {
+				m_crossAdapterTearingBroken = true;
+				LogWarn("D3D11Presenter: cross-adapter Borderless Flip tearing remained VSync-locked -> escalating to FSE");
+			}
+			if (RecreateSwapChainMain()) {
+				m_paceStateResetReq.store(true, std::memory_order_release);
+				forceCheck = true;
+			}
 		} else if (m_isExclusiveFs.load(std::memory_order_acquire)) {
 			// Stage 1 in FSE: exit & re-enter exclusive fullscreen + ResizeBuffers to reclaim hardware flip tearing.
 			if (PauseForMainThreadSwapOp()) {
@@ -983,6 +1013,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				}
 			}
 			ResizeSwapChain(m_swapW, m_swapH, true);
+			m_paceStateResetReq.store(true, std::memory_order_release);
 			if (!g_cfg.exclusiveFullscreen || g_cfg.borderless) {
 				m_fseSyncDue.store(false, std::memory_order_release);
 				return;
@@ -998,6 +1029,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		m_fseRetryAfterMs = 0ull;
 		m_fseDropState.Reset();
 		m_fseOverlayActive.store(false, std::memory_order_release);
+		m_crossAdapterTearingBroken = false;
 	}
 	const bool wantRaw = !forceExit && cfgFse && focused && !userWin;
 	const bool curFs0  = m_isExclusiveFs.load(std::memory_order_acquire);
@@ -1007,6 +1039,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	if (forceCheck || due || wantRaw != m_lastFseWantRaw || monPollDue) {
 		const HMONITOR hMonNow = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 		if (forceCheck || due || wantRaw != m_lastFseWantRaw || hMonNow != m_lastFseMonitor) {
+			if (hMonNow != m_lastFseMonitor)
+				m_crossAdapterTearingBroken = false;
 			m_crossAdapterDisplay = QueryWindowDisplayCrossAdapter(
 				m_hwnd, m_exec.AdapterLuid(), IsVirtualGpu(), m_exec.AdapterVramMb(),
 				m_exec.AdapterHasOutputs(), &m_crossAdapterDispLuid);
@@ -1017,7 +1051,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		if (monPollDue) m_fseLastCheckMs = nowMs;
 	}
 	const FseModeAction fseMode = EvaluateExclusiveFullscreenPolicy({
-		wantRaw, focused, userWin, m_crossAdapterDisplay, m_swapChainHasTearing, g_cfg.allowTearing
+		wantRaw, focused, userWin, m_crossAdapterDisplay, m_swapChainHasTearing, g_cfg.allowTearing,
+		m_crossAdapterTearingBroken
 	});
 	const bool want = (fseMode == FseModeAction::kEnterExclusiveFullscreen);
 	if (fseMode == FseModeAction::kKeepBorderlessFlipTearing) {
@@ -1343,9 +1378,9 @@ void D3D11Presenter::SyncHwFseGamma(IDXGIOutput *explicitOut)
 	DXGI_GAMMA_CONTROL_CAPABILITIES caps{};
 	D3DGAMMARAMP ramp{};
 	m_gammaState.CopyRamp(ramp);
-	DXGI_GAMMA_CONTROL ctrl{};
+	auto *ctrl = new (std::nothrow) DXGI_GAMMA_CONTROL{};
 	bool applied = false;
-	if (SUCCEEDED(out->GetGammaControlCapabilities(&caps)) && BuildDxgiGammaControl(ramp, caps, ctrl)) {
+	if (ctrl && SUCCEEDED(out->GetGammaControlCapabilities(&caps)) && BuildDxgiGammaControl(ramp, caps, *ctrl)) {
 		AcquireSRWLockExclusive(&m_hwGammaLock);
 		if (!m_hwGammaHasSaved || m_hwGammaOut != out) {
 			if (m_hwGammaHasSaved && m_hwGammaOut) {
@@ -1360,7 +1395,7 @@ void D3D11Presenter::SyncHwFseGamma(IDXGIOutput *explicitOut)
 				m_hwGammaHasSaved = true;
 			}
 		}
-		if (m_hwGammaHasSaved && SUCCEEDED(out->SetGammaControl(&ctrl))) {
+		if (m_hwGammaHasSaved && SUCCEEDED(out->SetGammaControl(ctrl))) {
 			applied = true;
 			static std::atomic<bool> s_atexitReg{ false };
 			if (!s_atexitReg.exchange(true, std::memory_order_acq_rel))
@@ -1369,6 +1404,7 @@ void D3D11Presenter::SyncHwFseGamma(IDXGIOutput *explicitOut)
 		}
 		ReleaseSRWLockExclusive(&m_hwGammaLock);
 	}
+	delete ctrl;
 	out->Release();
 	m_hwFseGammaActive.store(applied, std::memory_order_release);
 }

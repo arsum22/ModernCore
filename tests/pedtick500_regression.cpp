@@ -9,6 +9,7 @@
 #include <cstdio>
 
 #include "sim/subtick_policy.h"
+#include "sim/cpu_opt_gta.h"
 
 namespace {
 
@@ -257,6 +258,30 @@ void TestPedTick100AndCbugInvariantsPreserved()
 	      "ComputePacerWaitPlan(fineWake=false, 3500us) must sleep 2100us (got=%lld)", coarseSleep.sleep100ns);
 }
 
+void TestAmazingCrowdLightweightSubtickAndRwxCache()
+{
+	// #206 Amazing crowd scenario: origIdle=18ms (SimHz=70, PedTick=1000), lightweight local-ped-only subtick=0.8ms.
+	// IsSubtickTooHeavyForCpuBound must NOT suppress it, delivering smooth >=90 Hz local ped physics with no slow-mo.
+	const SimRunResult r = SimulateSubtickLoop(70u, 1000u, 18000LL, 800LL, 300LL, true);
+	Check(r.avgPedHz >= 90.0,
+	      "#206 Amazing crowd lightweight subtick (0.8ms on 18ms origIdle) must sustain >= 90 Hz ped ticks (got %.1f)",
+	      r.avgPedHz);
+
+	// #206 VirtualProtect RWX page cache unit checks: single-page hit, eviction on protect change, cross-page safety.
+	mc::sim::RwxPageCache cache{};
+	uintptr_t page = 0u;
+	Check(mc::sim::RwxPageCache::IsSinglePage(0x005E92F4u, 5u, page) && page == 0x005E9000u,
+	      "RwxPageCache must classify 0x5E92F4+5 as single page 0x5E9000");
+	Check(!cache.Contains(page), "Empty cache must miss");
+	cache.Insert(page);
+	Check(cache.Contains(page), "Inserted RWX page must hit");
+	uintptr_t crossPage = 0u;
+	Check(!mc::sim::RwxPageCache::IsSinglePage(0x005E9FFEu, 5u, crossPage),
+	      "Cross-page range must NOT be treated as single page");
+	cache.EvictRange(0x005E9FFEu, 5u);
+	Check(!cache.Contains(page), "EvictRange overlapping cached page must evict it");
+}
+
 } // namespace
 
 int main()
@@ -266,6 +291,7 @@ int main()
 	TestPedTick500CpuBoundNoCollapse();
 	TestNoEmptyCpuBoundWindow();
 	TestPedTick100AndCbugInvariantsPreserved();
+	TestAmazingCrowdLightweightSubtickAndRwxCache();
 	if (g_fails != 0) {
 		fprintf(stderr, "pedtick500_regression: FAILED (%d errors)\n", g_fails);
 		return 1;

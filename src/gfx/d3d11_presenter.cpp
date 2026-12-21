@@ -549,7 +549,8 @@ void D3D11Presenter::Drain()
 
 bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
                                         ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-                                        uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times)
+                                        uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times,
+                                        bool allowInterleave)
 {
 	if (!dev || !dctx || !tex || !dst || w == 0 || h == 0 || IsDeviceRemoved())
 		return false;
@@ -581,7 +582,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	const bool inReadbackBurst = (m_lastReadbackDoneQpc > 0) &&
 	                             ((rbT0.QuadPart - m_lastReadbackDoneQpc) < (m_qpcFreq * 5LL) / 1000LL) &&
 	                             ((rbT0.QuadPart - m_lastPresentQpc) < (m_qpcFreq * 16LL) / 1000LL);
-	const bool canInterleave = !inReadbackBurst && (m_lastGpuMs <= 8.0f) &&
+	const bool canInterleave = allowInterleave && !inReadbackBurst && (m_lastGpuMs <= 8.0f) &&
 	                           (m_replaySlot >= 0) && m_cachedFocused && g_cfg.decoupledTick &&
 	                           g_cfg.cameraInterp && (GetMaxFps() == 0u || GetMaxFps() > g_cfg.simHz) &&
 	                           SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
@@ -1001,6 +1002,11 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 
 	if (m_presentSchedule.SetCap(cap)) m_downsampleCounter = 0;
 
+	if (m_paceStateResetReq.exchange(false, std::memory_order_acq_rel)) {
+		m_gpuBoundState.Reset();
+		m_localEmaPresMs   = 0.0f;
+		m_cefPreemptStreak = 0u;
+	}
 	// Enable sub-tick interpolation only when True-3D Replay has headroom (skip when GPU-bound below SimHz to avoid alpha=1.35 snapbacks).
 	const float curFps = m_measuredRenderFps.load(std::memory_order_relaxed);
 	const bool wantInterp = g_cfg.cameraInterp && !subtickDownsample && !lockStepDownsample &&

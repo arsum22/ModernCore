@@ -772,7 +772,8 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	// so camera & HandoffLocalLivePoseOnExit travel at the exact same speed across the transition tick.
 	if (subExiting && prevSubPeriod > 0 && prevSubPeriod < usePeriod && !next.snapped)
 		next.simPeriodQpc = prevSubPeriod;
-	const bool keepSubTimeline = !subExiting && (prevSubPeriod > 0 && prevSubPeriod < usePeriod && allow && !next.snapped);
+	const bool keepSubTimeline = !subExiting && allow && !next.snapped &&
+	                             (mc::IsSubtickEngineActiveFlag() || (prevSubPeriod > 0 && prevSubPeriod < usePeriod));
 	m_subLast = SubCamState{};
 	m_subLast.baseFrameId = frameId; m_subLast.publishQpc = originQpc;
 	m_subLast.periodQpc = keepSubTimeline ? prevSubPeriod : usePeriod;

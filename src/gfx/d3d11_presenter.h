@@ -115,7 +115,8 @@ public:
 	                                                const uint8_t *src, int srcPitch);
 	bool            ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
 	                                   ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-	                                   uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times = nullptr);
+	                                   uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times = nullptr,
+	                                   bool allowInterleave = true);
 	bool            CheckHeartbeatStalled() const;
 	void            ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv,
 	                                        SyncTaskFn afterFn = nullptr, void *afterUser = nullptr);
@@ -367,6 +368,8 @@ private:
 	VsyncLockRecoveryState    m_vsyncRecover{};
 	std::atomic<uint8_t>      m_vsyncRecoverReq{0u};
 	std::atomic<bool>         m_vsyncResetReq{false};
+	std::atomic<bool>         m_paceStateResetReq{false};
+	uint32_t                  m_cefPreemptStreak = 0u;
 	float                     m_localEmaSimLeadMs = 1.0f;
 	uint32_t                  m_emaFlushCounter   = 0;
 	std::atomic<float>        m_measuredRenderFps{0.0f};
@@ -398,7 +401,8 @@ private:
 	uint64_t                  m_rtFsePollMs      = 0ull;
 	HMONITOR                  m_lastFseMonitor   = nullptr;
 	LUID                      m_crossAdapterDispLuid{};
-	bool                      m_crossAdapterDisplay   = false;
+	bool                      m_crossAdapterDisplay       = false;
+	bool                      m_crossAdapterTearingBroken = false;
 	bool                      m_lastFseWantRaw        = false;
 	bool                      m_lastCfgFse            = false;
 	bool                      m_fseCrossAdapterLogged = false;

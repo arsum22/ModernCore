@@ -243,12 +243,12 @@ inline uint8_t *GetLocalPlayerPed()
 void ResetDuckLatch() { g_duckDwellUntilQpc = 0; g_duckPendingDuck = g_duckPendingSprint = g_duckPendingJump = false; }
 void ResetTimerCarry() { g_timerFracMs = g_timerNonClipFracMs = g_timerPauseFracMs = 0.0; g_hasLastPauseMs = false; }
 
-void ResetClocks()
+void ResetClocks(bool keepLatchedKeys = false)
 {
 	g_nextSimQpc = g_nextRenderQpc = g_lastTickQpc = g_emaSubDurQpc = g_lastAudioServiceQpc = 0;
 	g_simTicksSinceRender = 0; g_heavySubProbe = 0u;
 	ResetTimerCarry(); ResetDuckLatch();
-	g_duckCdLastQpc = 0; g_fxAccumDt = 0.0f; g_lastSyncedSnap.valid = false; SubtickScrollReset(); SubtickGpEventReset();
+	g_duckCdLastQpc = 0; g_fxAccumDt = 0.0f; g_lastSyncedSnap.valid = false; SubtickScrollReset(keepLatchedKeys); SubtickGpEventReset();
 }
 
 uintptr_t ReadRel32Target(uintptr_t site, uint8_t expectedOp)
@@ -1087,10 +1087,12 @@ void __cdecl HookedIdle(void *param)
 		const bool wasActive = g_subtickActive.load(std::memory_order_acquire);
 		if (wasActive) g_subtickExiting.store(true, std::memory_order_release);
 		g_subtickDownsample.store(false, std::memory_order_release); g_subtickClampDuck.store(false, std::memory_order_release);
-		g_lastActiveMode = 0; ResetClocks();
+		g_lastActiveMode = 0; ResetClocks(/*keepLatchedKeys=*/wasActive);
 		const int64_t tIdle0 = QpcNow();
 		RunWorldIdle(origIdle, param, batch);
-		g_lastFullIdleDurQpc = QpcNow() - tIdle0;
+		const int64_t rawIdleDur = QpcNow() - tIdle0;
+		const int64_t paceQpc    = DecoupledLoop::Instance().LastPaceSleepQpc();
+		g_lastFullIdleDurQpc = (rawIdleDur > paceQpc) ? (rawIdleDur - paceQpc) : 0LL;
 		SubtickScrollObserveSlot(false);
 		if (g_subtickExiting.exchange(false, std::memory_order_acq_rel) || !wasActive) {
 			g_subtickActive.store(false, std::memory_order_release);
@@ -1317,6 +1319,12 @@ void ShutdownSubtickEngine()
 	if (g_ntTimerBoosted && g_ntSetTimerRes) { ULONG cur = 0; g_ntSetTimerRes(5000, FALSE, &cur); g_ntTimerBoosted = false; }
 	if (g_timerBoosted) { timeEndPeriod(1); g_timerBoosted = false; }
 	g_subtickPaceSleepQpc = 0; g_installed = false;
+}
+bool IsSubtickEngineInstalled() { return g_installed; }
+bool ShouldInstallSubtickEngine()
+{
+	const uint32_t cap = GetMaxFps();
+	return g_cfg.pedTickHz > 0u || (g_cfg.simHz > 0u && cap > 0u && g_cfg.simHz > cap);
 }
 bool IsSubtickEngineActive() { return g_subtickActive.load(std::memory_order_acquire); }
 bool IsSubtickDownsampleActive() { return g_subtickDownsample.load(std::memory_order_acquire); }

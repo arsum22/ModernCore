@@ -179,6 +179,8 @@ std::atomic<uint64_t> g_visMsaaAt{ 0 }, g_visStencilEn{ 0 }, g_visBlitGamma{ 0 }
 std::atomic<uint32_t> g_visMsaaCount{ 1u }, g_visRtW{ 0u }, g_visRtH{ 0u };
 std::atomic<uint64_t> g_visMsaa2dOn{ 0 }, g_visMsaa2dOff{ 0 };
 std::atomic<uint32_t> g_visDnExtMod{ 0u };
+std::atomic<uint32_t> g_fKeyWndProc[12]{};
+std::atomic<uint32_t> g_fKeySubtick[12]{};
 struct WeaponScrollAgg {
 	uint32_t           deferCnt = 0, injectCnt = 0, slotOrig = 0, slotSub = 0, padDisCnt = 0;
 	uint32_t           wUpCnt = 0, wDnCnt = 0, cLCnt = 0, cRCnt = 0;
@@ -296,6 +298,15 @@ void DebugSessionExtraReset(bool manual, bool sampleStacks)
 	g_visRtH.store(0u, std::memory_order_relaxed);
 	g_visMsaa2dOn.store(0, std::memory_order_relaxed);
 	g_visMsaa2dOff.store(0, std::memory_order_relaxed);
+	for (auto &a : g_fKeyWndProc) a.store(0u, std::memory_order_relaxed);
+	for (auto &a : g_fKeySubtick) a.store(0u, std::memory_order_relaxed);
+}
+
+void DebugSessionRecordInputFKey(uint32_t fIdx, bool fromSubtick)
+{
+	if (fIdx >= 12u) return;
+	if (fromSubtick) g_fKeySubtick[fIdx].fetch_add(1u, std::memory_order_relaxed);
+	else             g_fKeyWndProc[fIdx].fetch_add(1u, std::memory_order_relaxed);
 }
 
 void DebugSessionSetHwnd(void *hwnd)
@@ -1235,6 +1246,37 @@ void DebugSessionExtraAppendReport(std::string &out)
 			            "    [%02u] t=%llums %ux%u win=%d fse=%d hr=0x%08X reason=%s\n",
 			            i + 1u, static_cast<unsigned long long>(r.tickMs), r.reqW, r.reqH,
 			            r.windowed ? 1 : 0, r.fse ? 1 : 0, r.hr, r.reason);
+			out += line;
+		}
+		if (hwnd && IsWindow(hwnd)) {
+			const LONG_PTR topProc = IsWindowUnicode(hwnd) ? GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
+			                                               : GetWindowLongPtrA(hwnd, GWLP_WNDPROC);
+			char procMod[96] = "unknown";
+			HMODULE hTop = nullptr;
+			if (topProc && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+			                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			                                  reinterpret_cast<LPCSTR>(topProc), &hTop) && hTop) {
+				char fullPath[MAX_PATH]{};
+				if (GetModuleFileNameA(hTop, fullPath, MAX_PATH) > 0u) {
+					const char *base = strrchr(fullPath, '\\');
+					const uintptr_t off = static_cast<uintptr_t>(topProc) - reinterpret_cast<uintptr_t>(hTop);
+					_snprintf_s(procMod, sizeof(procMod), _TRUNCATE, "%s+0x%X",
+					            base ? (base + 1) : fullPath, static_cast<unsigned>(off));
+				}
+			}
+			std::string fStr;
+			for (uint32_t k = 0u; k < 12u; ++k) {
+				const uint32_t wndCnt = g_fKeyWndProc[k].load(std::memory_order_relaxed);
+				const uint32_t subCnt = g_fKeySubtick[k].load(std::memory_order_relaxed);
+				if (wndCnt || subCnt) {
+					char fb[32]{};
+					_snprintf_s(fb, sizeof(fb), _TRUNCATE, " F%u=%u/%u", k + 1u, wndCnt, subCnt);
+					fStr += fb;
+				}
+			}
+			_snprintf_s(line, sizeof(line), _TRUNCATE, "  InputFKeys: topWndProc=%s (0x%08X)%s\n",
+			            procMod, static_cast<unsigned>(static_cast<uintptr_t>(topProc)),
+			            fStr.empty() ? " (none)" : fStr.c_str());
 			out += line;
 		}
 	}

@@ -7,6 +7,7 @@
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
 #include "../core/config.h"
+#include "../core/debug_session.h"
 #include "../core/log.h"
 #include "../core/patch.h"
 #include "../core/samp_detect.h"
@@ -630,6 +631,8 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		}
 	}
 
+	if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (lParam & (1 << 30)) == 0 && wParam >= VK_F1 && wParam <= VK_F12 && IsDebugSessionActive())
+		DebugSessionRecordInputFKey(static_cast<uint32_t>(wParam - VK_F1), false);
 	if (msg == WM_SYSCOMMAND && (wParam & 0xFFF0u) == SC_KEYMENU) return 0; // Block Alt/F10 modal menu loop.
 	if (msg == WM_MENUCHAR) return MAKELRESULT(0, MNC_CLOSE); if (msg == WM_SYSCHAR || msg == WM_SYSDEADCHAR) return 0;
 

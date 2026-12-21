@@ -7,6 +7,8 @@
 #include "core/local_live_pose_iface.h"
 #include "core/log.h"
 #include "core/patch.h"
+#include "core/samp_detect.h"
+#include "core/sentinel.h"
 #include "core/util_inline.h"
 
 #include <windows.h>
@@ -93,6 +95,7 @@ bool         g_hasLocalPos       = false;
 bool         g_ctrlOverBudget    = false;
 bool         g_colOverBudget     = false;
 bool         g_shiftOverBudget   = false;
+bool         g_inMultiplayer     = false;
 uint32_t     g_qpcPollCounter    = 0;
 int64_t      g_clampedGraceUntilQpc = 0; // [SimThread] fixed 300ms wall-time deadline (tickrate-independent)
 
@@ -185,6 +188,12 @@ inline bool IsNearZeroMotion(const uint8_t *phys)
 inline bool IsPriority0Entity(const void *ent)
 {
 	if (!ent || ent == g_localPed || ent == g_localVeh) return true;
+	const bool inSub = IsInSimOnlyTick();
+	if (inSub) {
+		// During renderless subticks, preserve full contact physics within 4.5 m while letting
+		// distant crowd entities skip 7x O(N^2) collision/shift passes (#206).
+		return DistSqToLocal(ent) <= (4.5f * 4.5f);
+	}
 	const auto *e = reinterpret_cast<const uint8_t *>(ent);
 	const uint8_t type = e[kOffEntityInfo] & kEntityTypeMask;
 	if (type == kEntityTypePed) {
@@ -205,6 +214,29 @@ inline bool IsPriority0Entity(const void *ent)
 	return DistSqToLocal(ent) <= kLocalPriorityDistSq;
 }
 
+bool __fastcall ShouldSkipWorldProcessControl(const void *ent)
+{
+	if (!g_inWorldProcess || !g_inMultiplayer || !ent || ent == g_localPed || !IsInSimOnlyTick())
+		return false;
+	const auto *e = reinterpret_cast<const uint8_t *>(ent);
+	return (e[kOffEntityInfo] & kEntityTypeMask) == kEntityTypePed;
+}
+
+__declspec(naked) void HkWorldProcessControlDispatch()
+{
+	__asm {
+		mov  ecx, esi
+		call ShouldSkipWorldProcessControl
+		test al, al
+		jnz  skip_ctrl
+		mov  eax, [esi]
+		mov  ecx, esi
+		jmp  dword ptr [eax + 0x28]
+	skip_ctrl:
+		ret
+	}
+}
+
 void __cdecl HkWorldProcess()
 {
 	g_inWorldProcess  = true;
@@ -214,6 +246,8 @@ void __cdecl HkWorldProcess()
 	g_colOverBudget   = false;
 	g_shiftOverBudget = false;
 	g_qpcPollCounter  = 0;
+	const auto &env   = mc::SentinelEnv();
+	g_inMultiplayer   = env.hasAmazing || env.hasArizona || mc::ScanSampModule().detected;
 
 	const bool inSub = IsInSimOnlyTick();
 	const uint32_t subHz = inSub ? GetSubtickTargetHz() : 0u;
@@ -395,9 +429,20 @@ void InstallWorldPriorityBudget()
 	if (okCol)   g_origPhysProcCol   = reinterpret_cast<ThisCallVoid>(origCol);
 	if (okShift) g_origPhysProcShift = reinterpret_cast<ThisCallVoid>(origShift);
 
+	bool okPedCtrl = false;
+	if (okWorld) {
+		static constexpr uint8_t kWorldCtrlExpect[7] = { 0x8B, 0x06, 0x8B, 0xCE, 0xFF, 0x50, 0x28 };
+		uint8_t ctrlPatch[7] = { 0xE8, 0, 0, 0, 0, 0x90, 0x90 };
+		const int32_t rel = static_cast<int32_t>(
+			reinterpret_cast<intptr_t>(&HkWorldProcessControlDispatch) -
+			static_cast<intptr_t>(gta::kWorldProcessControlCall + 5u));
+		memcpy(ctrlPatch + 1, &rel, 4);
+		okPedCtrl = mc::PatchBytes(gta::kWorldProcessControlCall, kWorldCtrlExpect, ctrlPatch, 7u);
+	}
+
 	g_installed = okWorld || okSkip;
-	mc::LogInfo("WorldPriorityBudget: world=%d skip=%d auto=%d col=%d shift=%d (budgets=%.1f/%.1f/%.1fms)",
-	            okWorld ? 1 : 0, okSkip ? 1 : 0, okAuto ? 1 : 0, okCol ? 1 : 0, okShift ? 1 : 0,
+	mc::LogInfo("WorldPriorityBudget: world=%d skip=%d auto=%d col=%d shift=%d pedCtrl=%d (budgets=%.1f/%.1f/%.1fms)",
+	            okWorld ? 1 : 0, okSkip ? 1 : 0, okAuto ? 1 : 0, okCol ? 1 : 0, okShift ? 1 : 0, okPedCtrl ? 1 : 0,
 	            static_cast<double>(kCtrlBudgetUs) / 1000.0,
 	            static_cast<double>(kColBudgetUs) / 1000.0,
 	            static_cast<double>(kShiftBudgetUs) / 1000.0);

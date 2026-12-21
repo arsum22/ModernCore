@@ -319,5 +319,6 @@ void DebugSessionRecordVisualDraw(bool fogEn, uint32_t fogTm, uint32_t fogVm, fl
 void DebugSessionRecordMsaaFrame(uint32_t msaaCount, bool msaa2dActive, uint32_t rtW, uint32_t rtH);
 void DebugSessionSetDnExtMod(bool extMod);
 void DebugSessionRecordBlitGamma();
+void DebugSessionRecordInputFKey(uint32_t fIdx, bool fromSubtick);
 
 } // namespace mc
