@@ -780,36 +780,37 @@ static const char kFfpPsHlsl[] = "";
 
 } // namespace
 
-bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
-                 std::vector<uint8_t> &outDxbc, bool silent)
+bool CompileHlslWithOptions(const char *src, size_t len, const char *entry, const char *profile,
+                            std::vector<uint8_t> &outDxbc, bool silent,
+                            UINT compileFlags, bool useGenericCache)
 {
 	if (!src || !entry || !profile)
 		return false;
 #if defined(MC_HAS_PRECOMPILED_SHADERS)
-	{
+	if (useGenericCache) {
 		const uint8_t *prePtr = nullptr;
 		size_t preSz = 0;
-		if (entry && profile && LookupPrecompiledDxbc(entry, profile, prePtr, preSz)) {
+		if (LookupPrecompiledDxbc(entry, profile, prePtr, preSz)) {
 			outDxbc.assign(prePtr, prePtr + preSz);
 			return true;
 		}
 	}
 #endif
-	if (ShaderCacheLookup(src, len, entry, profile, outDxbc))
+	if (useGenericCache && ShaderCacheLookup(src, len, entry, profile, outDxbc))
 		return true;
 	LARGE_INTEGER t0{}, t1{}, fq{};
 	QueryPerformanceCounter(&t0);
 	ID3DBlob *code = nullptr;
 	ID3DBlob *err  = nullptr;
 	const HRESULT hr = D3DCompile(src, len, "ModernCore", nullptr, nullptr, entry, profile,
-	                              D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
+	                              compileFlags, 0, &code, &err);
 	QueryPerformanceCounter(&t1);
 	QueryPerformanceFrequency(&fq);
 	if (fq.QuadPart > 0) {
 		const float ms = static_cast<float>(static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 /
 		                                    static_cast<double>(fq.QuadPart));
 		if (ms >= 3.0f)
-			LogInfo("CompileHlsl slow: %s/%s took %.1fms", entry ? entry : "?", profile ? profile : "?", ms);
+			LogInfo("CompileHlsl slow: %s/%s took %.1fms", entry, profile, ms);
 	}
 	if (FAILED(hr) || !code) {
 		if (!silent) {
@@ -827,8 +828,16 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
 	outDxbc.assign(p, p + code->GetBufferSize());
 	code->Release();
 	if (err) err->Release();
-	ShaderCacheStore(src, len, entry, profile, outDxbc);
+	if (useGenericCache)
+		ShaderCacheStore(src, len, entry, profile, outDxbc);
 	return true;
+}
+
+bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
+                 std::vector<uint8_t> &outDxbc, bool silent)
+{
+	return CompileHlslWithOptions(src, len, entry, profile, outDxbc, silent,
+	                              D3DCOMPILE_OPTIMIZATION_LEVEL3, true);
 }
 
 bool FfpShaders::Init(ID3D11Device *dev)

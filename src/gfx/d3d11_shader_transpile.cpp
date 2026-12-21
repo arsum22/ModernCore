@@ -4,6 +4,7 @@
 #include "../core/config.h"
 #include "../core/log.h"
 
+#include <d3dcompiler.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -556,6 +557,8 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 	bool     usesVFace          = false;
 	bool     psUsesTexkill = false, psWroteDepth = false;
 	bool     hasRepLoop         = false;
+	int      repDepth           = 0;
+	bool     repNeedsUnroll     = false;
 	bool     vsWroteCol1        = false;
 	bool     vsWroteFog         = false;
 	uint32_t vsTexMask          = 0u;
@@ -708,11 +711,13 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 				            repCounter, repCounter, iIdx, repCounter);
 			}
 			++repCounter;
+			++repDepth;
 			body += lb;
 			i += nParam;
 			continue;
 		}
 		if (op == D3DSIO_ENDREP || op == D3DSIO_ENDIF) {
+			if (op == D3DSIO_ENDREP && repDepth > 0) --repDepth;
 			body += "\t}\n";
 			i += nParam;
 			continue;
@@ -868,10 +873,11 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		else if (op == D3DSIO_SINCOS) expr = "float4(cos((" + src[0] + ").x), sin((" + src[0] + ").x), 0.0f, 1.0f)" + wm;
 		else if (op == D3DSIO_CMP && nSrc >= 3) expr = "((" + src[0] + " >= 0.0f) ? (" + src[1] + ") : (" + src[2] + "))" + wm;
 		else if (op == D3DSIO_DP2ADD && nSrc >= 3) expr = "(dot((" + src[0] + ").xy, (" + src[1] + ").xy) + (" + src[2] + ").x)";
-		else if (op == D3DSIO_DSX && isPs) expr = "ddx(" + src[0] + ")" + wm;
-		else if (op == D3DSIO_DSY && isPs) expr = "ddy(" + src[0] + ")" + wm;
+		else if (op == D3DSIO_DSX && isPs) { if (repDepth > 0) repNeedsUnroll = true; expr = "ddx(" + src[0] + ")" + wm; }
+		else if (op == D3DSIO_DSY && isPs) { if (repDepth > 0) repNeedsUnroll = true; expr = "ddy(" + src[0] + ")" + wm; }
 		else if (op == D3DSIO_MOVA) expr = "round(" + src[0] + ")" + wm;
 		else if (op == D3DSIO_TEX && isPs) {
+			if (repDepth > 0) repNeedsUnroll = true;
 			const uint32_t sIdx = (nSrc >= 2) ? (srcToks[1] & D3DSP_REGNUM_MASK) : (dstTok & 7u);
 			if (sIdx >= kPixelSamplerCount) return false;
 			out.samplerMask |= (1u << sIdx);
@@ -1114,14 +1120,21 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			"\telse if (psMeta.y == 2u) _pass = (_a < _r); else if (psMeta.y == 3u) _pass = (_a == _r); else if (psMeta.y == 4u) _pass = (_a <= _r);\n"
 			"\telse if (psMeta.y == 6u) _pass = (_a != _r); if (!_pass) discard;\n" + fogEpi + depthEpi + "\treturn _mcOut;\n}\n";
 
+		// Transpiled D3D9 shaders use LEVEL1 (15-50ms vs 730-1200ms LEVEL3 hangs on SimThread)
+		// and skip generic dxbc_cache_v1.bin since transpiled_v*.bin already caches them (saves up to 24 MB VA).
+		constexpr UINT kTranspileOpt = D3DCOMPILE_OPTIMIZATION_LEVEL1;
 		auto compileVariant = [&](const std::string &src, std::vector<uint8_t> &dxbc) -> bool {
 			if (!hasRepLoop)
-				return CompileHlsl(src.data(), src.size(), "main", "ps_5_0", dxbc);
+				return CompileHlslWithOptions(src.data(), src.size(), "main", "ps_5_0", dxbc, false, kTranspileOpt, false);
+			if (repNeedsUnroll) {
+				std::string sUnroll = "#define MC_REP_ATTR [unroll]\n" + src;
+				return CompileHlslWithOptions(sUnroll.data(), sUnroll.size(), "main", "ps_5_0", dxbc, false, kTranspileOpt, false);
+			}
 			std::string sLoop = "#define MC_REP_ATTR [loop]\n" + src;
-			if (CompileHlsl(sLoop.data(), sLoop.size(), "main", "ps_5_0", dxbc, true))
+			if (CompileHlslWithOptions(sLoop.data(), sLoop.size(), "main", "ps_5_0", dxbc, true, kTranspileOpt, false))
 				return true;
 			std::string sUnroll = "#define MC_REP_ATTR [unroll]\n" + src;
-			return CompileHlsl(sUnroll.data(), sUnroll.size(), "main", "ps_5_0", dxbc, false);
+			return CompileHlslWithOptions(sUnroll.data(), sUnroll.size(), "main", "ps_5_0", dxbc, false, kTranspileOpt, false);
 		};
 
 		struct AlphaCompile {
@@ -1159,14 +1172,15 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		return CreateTranspiledShader(dev, out);
 	}
 
+	constexpr UINT kTranspileOpt = D3DCOMPILE_OPTIMIZATION_LEVEL1;
 	if (hasRepLoop) {
 		std::string sLoop = "#define MC_REP_ATTR [loop]\n" + hlsl;
-		if (!CompileHlsl(sLoop.data(), sLoop.size(), "main", "vs_5_0", out.dxbc, true)) {
+		if (!CompileHlslWithOptions(sLoop.data(), sLoop.size(), "main", "vs_5_0", out.dxbc, true, kTranspileOpt, false)) {
 			std::string sUnroll = "#define MC_REP_ATTR [unroll]\n" + hlsl;
-			if (!CompileHlsl(sUnroll.data(), sUnroll.size(), "main", "vs_5_0", out.dxbc, false))
+			if (!CompileHlslWithOptions(sUnroll.data(), sUnroll.size(), "main", "vs_5_0", out.dxbc, false, kTranspileOpt, false))
 				return false;
 		}
-	} else if (!CompileHlsl(hlsl.data(), hlsl.size(), "main", "vs_5_0", out.dxbc)) {
+	} else if (!CompileHlslWithOptions(hlsl.data(), hlsl.size(), "main", "vs_5_0", out.dxbc, false, kTranspileOpt, false)) {
 		return false;
 	}
 

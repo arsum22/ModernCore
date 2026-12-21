@@ -98,6 +98,12 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
 	return true;
 }
 
+bool CompileHlslWithOptions(const char *src, size_t len, const char *entry, const char *profile,
+                            std::vector<uint8_t> &outDxbc, bool silent, UINT, bool)
+{
+	return CompileHlsl(src, len, entry, profile, outDxbc, silent);
+}
+
 } // namespace gfx
 } // namespace mc
 
