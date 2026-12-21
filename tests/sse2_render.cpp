@@ -2,6 +2,10 @@
 #include "gfx/retained_frustum.h"
 #include "retained/im3d_vertex_pack.h"
 
+#ifdef NDEBUG
+#error This test requires assertions
+#endif
+
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -65,6 +69,8 @@ int main()
 			              RandomCoordinate(seed), std::fabs(RandomCoordinate(seed))};
 			if (i == 0u) s[0] = std::numeric_limits<float>::quiet_NaN();
 			if (i == 1u) s[3] = inf;
+			if (i == 2u) s[3] = -inf;
+			if (i == 3u) s[3] = std::numeric_limits<float>::quiet_NaN();
 			assert(frustum.Contains(s) == ContainsScalar(planes, s));
 		}
 	}
@@ -88,6 +94,22 @@ int main()
 			PackScalar(src + 1u, expected + 1u, count, ltm, -0.0f, 0xFEDCBA98u);
 			retained::PackIm3DVertices(src + 1u, got + 1u, count, ltm, -0.0f, 0xFEDCBA98u);
 			assert(memcmp(got, expected, sizeof(got)) == 0);
+		}
+	}
+
+	// Non-finite source coords must never bleed NaN from lane 3 into d.bgra.
+	{
+		rw::RwIm3DVertex nonFin[3]{};
+		nonFin[0] = {inf, 1.0f, -1.0f, 0, 0, 0, 0xA1B2C3D4u, 0.25f, 0.75f};
+		nonFin[1] = {0.0f, -inf, 2.0f, 0, 0, 0, 0x12345678u, -1.0f, 3.0f};
+		nonFin[2] = {std::numeric_limits<float>::quiet_NaN(), 0.0f, inf, 0, 0, 0, 0xDEADCAFEu, 0.5f, 0.5f};
+		gfx::WorldIm3DVertex out[3]{}, ref[3]{};
+		PackScalar(nonFin, ref, 3u, &matrix, 0.001f, 42u);
+		retained::PackIm3DVertices(nonFin, out, 3u, &matrix, 0.001f, 42u);
+		for (uint32_t i = 0; i < 3u; ++i) {
+			assert(out[i].bgra == ref[i].bgra);
+			assert(out[i].u == ref[i].u && out[i].v == ref[i].v);
+			assert(out[i].zBias == ref[i].zBias && out[i].motionId == ref[i].motionId);
 		}
 	}
 }

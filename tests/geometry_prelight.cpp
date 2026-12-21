@@ -181,6 +181,14 @@ static void CheckPackedNormals()
 		}
 	}
 	assert(packed[0].packedNormal == 0xDEADBEEFu);
+	const float qnan = std::numeric_limits<float>::quiet_NaN();
+	normals[1] = {qnan, -0.5f, 1.0f};
+	normals[2] = {0.5f, qnan, -1.0f};
+	normals[3] = {-1.0f, 0.25f, qnan};
+	retained::PackVertRange(1, 4, &ctx);
+	assert((packed[1].packedNormal & 0x3FFu) == 0u);
+	assert(((packed[2].packedNormal >> 10u) & 0x3FFu) == 0u);
+	assert(((packed[3].packedNormal >> 20u) & 0x3FFu) == 0u);
 	ctx.normals = nullptr;
 	retained::PackVertRange(count - 1, count, &ctx);
 	assert(packed[count - 1].packedNormal == 0u);

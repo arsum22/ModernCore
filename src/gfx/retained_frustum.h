@@ -37,7 +37,7 @@ private:
 		__m128 x, y, z, d;
 	};
 
-	static bool Outside(const Planes &p, __m128 x, __m128 y, __m128 z, __m128 limit)
+	static __forceinline bool Outside(const Planes &p, __m128 x, __m128 y, __m128 z, const __m128 &limit)
 	{
 		const __m128 xy = _mm_add_ps(_mm_mul_ps(p.x, x), _mm_mul_ps(p.y, y));
 		const __m128 distance = _mm_add_ps(_mm_add_ps(xy, _mm_mul_ps(p.z, z)), p.d);
