@@ -3,6 +3,7 @@
 #include "../core/debug_activity.h"
 #include "capture_policy.h"
 #include "im3d_shadow_motion.h"
+#include "im3d_vertex_pack.h"
 #include "leaf_capture.h"
 #include "motion_tracker.h"
 #include "particle_motion.h"
@@ -502,32 +503,7 @@ void *__cdecl hkRwIm3DTransform(rw::RwIm3DVertex *verts, uint32_t numVerts, rw::
 	} pctx{ verts, g_verts.data() + base, ltm, zBias, activeMid };
 	JobSystem::Instance().ParallelFor(numVerts, 8192u, [](uint32_t begin, uint32_t end, void *p) {
 		const auto &c = *static_cast<const Im3DPackCtx *>(p);
-		if (c.ltm) {
-			const rw::RwMatrix &m = *c.ltm;
-			for (uint32_t i = begin; i < end; ++i) {
-				const auto &s = c.src[i];
-				auto &d = c.dst[i];
-				d.posW[0]  = s.x * m.right.x + s.y * m.up.x + s.z * m.at.x + m.pos.x;
-				d.posW[1]  = s.x * m.right.y + s.y * m.up.y + s.z * m.at.y + m.pos.y;
-				d.posW[2]  = s.x * m.right.z + s.y * m.up.z + s.z * m.at.z + m.pos.z;
-				d.bgra     = s.color;
-				d.u        = s.u;
-				d.v        = s.v;
-				d.zBias    = c.zBias;
-				d.motionId = c.activeMid;
-			}
-		} else {
-			for (uint32_t i = begin; i < end; ++i) {
-				const auto &s = c.src[i];
-				auto &d = c.dst[i];
-				d.posW[0]  = s.x; d.posW[1] = s.y; d.posW[2] = s.z;
-				d.bgra     = s.color;
-				d.u        = s.u;
-				d.v        = s.v;
-				d.zBias    = c.zBias;
-				d.motionId = c.activeMid;
-			}
-		}
+		PackIm3DVertices(c.src + begin, c.dst + begin, end - begin, c.ltm, c.zBias, c.activeMid);
 	}, &pctx);
 
 	g_capturing   = true;

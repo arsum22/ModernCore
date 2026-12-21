@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
+#include "retained_frustum.h"
 #include "../input/camera_1000hz.h"
 #include "d3d11_shaders.h"
 #include "../core/config.h"
@@ -65,16 +66,6 @@ void MergeBoundSpheresStatic(float dst[4], const float src[4])
 	dst[1] += dy * t;
 	dst[2] += dz * t;
 	dst[3]  = newR;
-}
-
-bool SmallSphereInFrustumStatic(const float s[4], const float planes[6][4])
-{
-	const float r = s[3] + 0.5f;
-	for (int i = 0; i < 6; ++i) {
-		if (planes[i][0] * s[0] + planes[i][1] * s[1] + planes[i][2] * s[2] + planes[i][3] < -r)
-			return false;
-	}
-	return true;
 }
 
 bool IsPersp3DStatic(const D3DMATRIX &p)
@@ -549,6 +540,7 @@ bool RetainedGpuRenderer::BuildCutoutStaticChunks(CompiledRigidBatch &b, const R
 	wideProj._22 *= ws;
 	float widePlanes[6][4]{};
 	ExtractFrustumPlanesStatic(MulMat4Static(env.view, wideProj), widePlanes);
+	const RetainedFrustum frustum(widePlanes);
 
 	float hiZDCam = 0.0f;
 	const bool useCpuHiZ = g_cfg.hiZCulling && IsCpuHiZUsableFor(env, hiZDCam);
@@ -568,7 +560,7 @@ bool RetainedGpuRenderer::BuildCutoutStaticChunks(CompiledRigidBatch &b, const R
 		const TransDrawRef &dr = refs[k];
 		const uint32_t i = dr.sortOrder;
 		GpuDrawItem &d = m_passDraws[1][i];
-		const bool frustOut = (dr.indexCount == 0u || !SmallSphereInFrustumStatic(dr.boundSphere, widePlanes));
+		const bool frustOut = (dr.indexCount == 0u || !frustum.Contains(dr.boundSphere));
 		const bool hiZCut   = !frustOut && useCpuHiZ && d.motionId == 0u && TestCpuHiZSphereCut(dr.boundSphere, hiZDCam);
 		if (frustOut || hiZCut) {
 			if (hiZCut) ++cpuHiZCutCulled;
@@ -653,6 +645,7 @@ bool RetainedGpuRenderer::BuildTransStaticChunks(CompiledRigidBatch &b, const Re
 	wideProj._22 *= ws;
 	float widePlanes[6][4]{};
 	ExtractFrustumPlanesStatic(MulMat4Static(env.view, wideProj), widePlanes);
+	const RetainedFrustum frustum(widePlanes);
 
 	const auto &refs = b.transRefs;
 	struct SortKey { float distSq; uint32_t idx; };
@@ -684,7 +677,7 @@ bool RetainedGpuRenderer::BuildTransStaticChunks(CompiledRigidBatch &b, const Re
 		const uint32_t i = b.transOrder[k];
 		const TransDrawRef &tr = refs[i];
 		GpuDrawItem &d = m_passDraws[2][i];
-		if (tr.indexCount == 0u || !SmallSphereInFrustumStatic(tr.boundSphere, widePlanes)) {
+		if (tr.indexCount == 0u || !frustum.Contains(tr.boundSphere)) {
 			d.indexCount = 0u;
 			d.groupBase  = 0u;
 			continue;
@@ -829,9 +822,10 @@ void RetainedGpuRenderer::DrawStaticSuperBuckets(const FrameCB &baseCb, const st
 	uint16_t runSb    = 0xFFFFu;
 	uint32_t runStart = 0u;
 	uint32_t runCount = 0u;
+	const RetainedFrustum frustum(baseCb.frustumPlanes);
 	for (const SbChunk &ch : chunks) {
 		if (ch.vertexCount == 0u) continue;
-		if (!SmallSphereInFrustumStatic(ch.boundSphere, baseCb.frustumPlanes))
+		if (!frustum.Contains(ch.boundSphere))
 			continue;
 		if (runCount > 0u && ch.sbIdx == runSb && (runStart + runCount) == ch.startVertex) {
 			runCount += ch.vertexCount;
