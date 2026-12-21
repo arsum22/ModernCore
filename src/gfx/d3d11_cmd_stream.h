@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "arena_trim_policy.h"
 #include "d3d11_buf_snapshot.h"
 #include "d3d11_resources.h"
 #include "d3d11_shaders.h"
@@ -182,6 +183,9 @@ public:
 	{
 		return const_cast<uint8_t *>(ArenaPtr(off));
 	}
+
+	// 32-bit VA pressure: hand back the storage of a slot that holds no commands. Returns bytes freed.
+	size_t ReleaseIdleMemory(bool slotFree);
 
 private:
 	struct RetainedRef {

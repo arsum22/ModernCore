@@ -62,6 +62,9 @@ public:
 	UINT          SwapWidth() const { return m_swapW; }
 	UINT          SwapHeight() const { return m_swapH; }
 	void          RequestReadbackTrim() { m_trimReadback.store(true, std::memory_order_release); }
+
+	// VA pressure: release the arenas of slots that hold no commands. Returns bytes handed back.
+	size_t        TrimIdleArenaMemory();
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 

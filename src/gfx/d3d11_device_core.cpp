@@ -787,9 +787,11 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			AcquireSRWLockShared(&m_texPoolLock);
 			const uint64_t pooled = m_texPoolBytes;
 			ReleaseSRWLockShared(&m_texPoolLock);
+			// The pools above are not the largest block under pressure: five 128 MB command arenas are.
+			const size_t freedArena = m_presenter.TrimIdleArenaMemory() + m_offscreenCmd.ReleaseIdleMemory(true);
 			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools "
-			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB)",
-			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10);
+			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB arenaFreed=%zuKB)",
+			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10, freedArena >> 10);
 			m_recentUploads.Trim();
 			RawByteBufTrim();
 			m_presenter.RequestReadbackTrim();

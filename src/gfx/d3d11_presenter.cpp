@@ -364,6 +364,16 @@ FrameCmdBuffer &D3D11Presenter::AcquireWriteSlot(int &outSlot)
 	return m_cmdBufs[slot];
 }
 
+size_t D3D11Presenter::TrimIdleArenaMemory()
+{
+	// Only slots the presenter already handed back qualify: a queued slot still owns the memory the
+	// render thread walks through its command stream.
+	size_t released = 0u;
+	for (int i = 0; i < kNumSlots; ++i)
+		released += m_cmdBufs[i].ReleaseIdleMemory(m_slotFree[i].load(std::memory_order_acquire));
+	return released;
+}
+
 void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID3D11RenderTargetView *mainRtv,
                                 bool isMinimized, DeferredReleaseQueue *releaseQueue, uint64_t frameId,
                                 bool allowReplay, bool preserveReplay)

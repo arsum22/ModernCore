@@ -179,6 +179,37 @@ void FrameCmdBuffer::FreeTail()
 	m_tail = nullptr;
 }
 
+size_t FrameCmdBuffer::ReleaseIdleMemory(bool slotFree)
+{
+	const size_t tailReserved = m_tail ? m_tail->reserved : 0u;
+	const auto plan = mc::gfx::PlanSlotTrim(slotFree, m_arenaBytes, m_cmdBytes, m_arenaCap, m_cmdCap, tailReserved);
+	if (!plan.Any()) return 0u;
+
+	size_t released = 0u;
+	if (plan.freeTail) {
+		// The extra blocks exist only because the frame did not fit in one contiguous arena.
+		FreeTail();
+		m_tailStart = SIZE_MAX;
+		released += tailReserved;
+	}
+	if (plan.shrinkArena) {
+		if (auto *p = static_cast<uint8_t *>(realloc(m_arena, plan.arenaFloor))) {
+			m_arena = p;
+			released += m_arenaCap - plan.arenaFloor;
+			m_arenaCap = plan.arenaFloor;
+			m_arenaSmallStreak = 0u;
+		}
+	}
+	if (plan.shrinkCmd) {
+		if (auto *p = static_cast<uint8_t *>(realloc(m_cmdData, plan.cmdFloor))) {
+			m_cmdData = p;
+			released += m_cmdCap - plan.cmdFloor;
+			m_cmdCap = plan.cmdFloor;
+		}
+	}
+	return released;
+}
+
 uint8_t *FrameCmdBuffer::TailPtr(size_t off, size_t bytes) const
 {
 	size_t end = m_arenaBytes;
@@ -231,10 +262,10 @@ uint8_t *FrameCmdBuffer::AppendTail(size_t start, size_t bytes)
 FrameCmdBuffer::FrameCmdBuffer()
 {
 	// Emit and AllocArena use capacity to decide when to retry a failed allocation.
-	m_cmdCap   = 512u * 1024u;
+	m_cmdCap   = mc::gfx::kCmdDataFloorCap;
 	m_cmdData  = static_cast<uint8_t *>(malloc(m_cmdCap));
 	if (!m_cmdData) m_cmdCap = 0;
-	m_arenaCap = 4u * 1024u * 1024u;
+	m_arenaCap = mc::gfx::kCmdArenaFloorCap;
 	m_arena    = static_cast<uint8_t *>(malloc(m_arenaCap));
 	if (!m_arena) m_arenaCap = 0;
 	m_retained.reserve(1024);
@@ -287,7 +318,7 @@ void FrameCmdBuffer::Reset(uint32_t newSeq)
 	if (m_arenaCap > 16u * 1024u * 1024u && prevArena <= 8u * 1024u * 1024u) {
 		if (++m_arenaSmallStreak >= 120u) {
 			m_arenaSmallStreak = 0;
-			if (auto *p = static_cast<uint8_t *>(realloc(m_arena, 4u * 1024u * 1024u))) { m_arena = p; m_arenaCap = 4u * 1024u * 1024u; }
+			if (auto *p = static_cast<uint8_t *>(realloc(m_arena, mc::gfx::kCmdArenaFloorCap))) { m_arena = p; m_arenaCap = mc::gfx::kCmdArenaFloorCap; }
 		}
 	} else { m_arenaSmallStreak = 0; }
 }
@@ -303,7 +334,7 @@ void FrameCmdBuffer::ReleaseRetained()
 
 void FrameCmdBuffer::GrowCmd(size_t need)
 {
-	size_t cap = m_cmdCap ? m_cmdCap : (512u * 1024u);
+	size_t cap = m_cmdCap ? m_cmdCap : mc::gfx::kCmdDataFloorCap;
 	while (cap < need) {
 		if (cap > SIZE_MAX / 2u) { cap = need; break; }
 		cap *= 2u;
@@ -318,7 +349,7 @@ void FrameCmdBuffer::GrowArena(size_t need)
 {
 	// Hard ceiling 128 MB in 32-bit address space so a rogue spike can never exhaust process VA.
 	if (need > kMaxArenaCap) return;
-	size_t cap = m_arenaCap ? m_arenaCap : (4u * 1024u * 1024u);
+	size_t cap = m_arenaCap ? m_arenaCap : mc::gfx::kCmdArenaFloorCap;
 	while (cap < need && cap < kMaxArenaCap) cap *= 2u;
 	if (cap > kMaxArenaCap) cap = kMaxArenaCap;
 	auto *p = static_cast<uint8_t *>(realloc(m_arena, cap));
