@@ -3,6 +3,7 @@
 #include "config.h"
 #include "gta_addrs.h"
 #include "log.h"
+#include "site_chain_policy.h"
 
 #include <atomic>
 #include <ctype.h>
@@ -14,6 +15,27 @@ namespace mc {
 namespace {
 
 constexpr DWORD kMsVcSetThreadName = 0x406D1388u;
+
+// Naming the module that owns a site is the difference between "Car=0" and "crashes.asi took it first"
+// in a debug report. Install-time only, so the file name lookup costs nothing per frame.
+void SiteOwnerLabel(uintptr_t addr, char (&out)[96])
+{
+	out[0] = '\0';
+	HMODULE hm = nullptr;
+	if (addr && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                               reinterpret_cast<LPCSTR>(addr), &hm) && hm) {
+		char path[MAX_PATH]{};
+		const DWORD len = GetModuleFileNameA(hm, path, MAX_PATH);
+		if (len && len < MAX_PATH) {
+			const char *base = path;
+			for (const char *c = path; *c; ++c)
+				if (*c == '\\' || *c == '/') base = c + 1;
+			snprintf(out, sizeof(out), "%s+0x%X", base, static_cast<unsigned>(addr - reinterpret_cast<uintptr_t>(hm)));
+			return;
+		}
+	}
+	snprintf(out, sizeof(out), "unknown module");
+}
 
 using RaiseExceptionFn = void(WINAPI *)(DWORD, DWORD, DWORD, const ULONG_PTR *);
 RaiseExceptionFn g_origRaiseException = nullptr;
@@ -412,12 +434,22 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 	if (target[0] == 0xE9) {
 		int32_t oldRel = 0;
 		memcpy(&oldRel, target + 1, 4);
-		if (origTrampoline)
-			*origTrampoline = reinterpret_cast<void *>(addr + 5u + static_cast<intptr_t>(oldRel));
-		uint8_t jmp[5] = { 0xE9 };
-		const int32_t rel = Rel32(addr, reinterpret_cast<uintptr_t>(hook));
-		memcpy(jmp + 1, &rel, 4);
-		return PatchBytes(addr, nullptr, jmp, 5);
+		const uintptr_t chainedTgt = static_cast<uintptr_t>(static_cast<intptr_t>(addr) + 5 + static_cast<intptr_t>(oldRel));
+		if (mc::CanChainOntoInlineJump(addr, chainedTgt, IsExecutableCodeAddr(chainedTgt))) {
+			char owner[96];
+			SiteOwnerLabel(addr, owner);
+			LogInfo("PatchTrampoline: 0x%08X chaining below %s", static_cast<unsigned>(addr), owner);
+			if (origTrampoline)
+				*origTrampoline = reinterpret_cast<void *>(chainedTgt);
+			uint8_t jmp[5] = { 0xE9 };
+			const int32_t rel = Rel32(addr, reinterpret_cast<uintptr_t>(hook));
+			memcpy(jmp + 1, &rel, 4);
+			return PatchBytes(addr, nullptr, jmp, 5);
+		}
+		char owner[96];
+		SiteOwnerLabel(addr, owner);
+		LogWarn("PatchTrampoline: 0x%08X starts with E9 but its target 0x%08X is not executable code (%s) - not chaining",
+		        static_cast<unsigned>(addr), static_cast<unsigned>(chainedTgt), owner);
 	}
 	if (target[0] == 0xEB && target[1] == 0xF9 && IsReadableRange(target - 5, 5) && target[-5] == 0xE9) {
 		int32_t oldRel = 0;
@@ -456,8 +488,16 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 		}
 	}
 
-	if (expect && memcmp(target, expect, copyLen) != 0)
+	if (expect && memcmp(target, expect, copyLen) != 0) {
+		// Another module owns these bytes in a form we do not recognise, so this hook stays off. Say
+		// which module: a bare "Car=0" in the install line is not enough to act on a bug report.
+		char owner[96];
+		SiteOwnerLabel(addr, owner);
+		LogWarn("PatchTrampoline: 0x%08X refused - prologue is %02X %02X %02X %02X %02X, expected %02X %02X %02X %02X %02X (%s)",
+		        static_cast<unsigned>(addr), target[0], target[1], target[2], target[3], target[4],
+		        expect[0], expect[1], expect[2], expect[3], expect[4], owner);
 		return false;
+	}
 
 	constexpr size_t kTrampBytes = 32;
 	auto *tramp = reinterpret_cast<uint8_t *>(
