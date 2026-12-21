@@ -14,6 +14,8 @@ namespace {
 
 constexpr uintptr_t kPad0Addr            = 0x00B73458u;
 constexpr uintptr_t kNewMouseStateAddr   = 0x00B73418u;
+constexpr uintptr_t kOldKeyStateFKeys    = 0x00B72F20u; // CPad::OldKeyState.FKeys[12]
+constexpr uintptr_t kNewKeyStateFKeys    = 0x00B73190u; // CPad::NewKeyState.FKeys[12]
 constexpr uintptr_t kPlayerInFocusAddr   = 0x00B7CD74u;
 constexpr uintptr_t kPlayersArrayPedAddr = 0x00B7CD98u;
 
@@ -25,6 +27,11 @@ bool    g_restoreNewL           = false;
 bool    g_restoreNewR           = false;
 int16_t g_prevNewL              = 0;
 int16_t g_prevNewR              = 0;
+bool    g_deferFKey[12]         = {};
+bool    g_restoreFKey[12]       = {};
+int16_t g_prevNewFKey[12]       = {};
+bool    g_hasDeferFKey          = false;
+bool    g_hasRestoreFKey        = false;
 bool    g_cycleBlockedSubtick   = false;
 int8_t  g_lastObservedSlot      = -1;
 float   g_gpAccumTs             = 0.0f;
@@ -222,6 +229,9 @@ inline int8_t ReadActiveSlot(const uint8_t *ped)
 void SubtickScrollReset()
 {
 	g_deferL = g_deferR = g_deferWheelUp = g_deferWheelDn = false;
+	memset(g_deferFKey, 0, sizeof(g_deferFKey));
+	memset(g_restoreFKey, 0, sizeof(g_restoreFKey));
+	g_hasDeferFKey = g_hasRestoreFKey = false;
 	g_cycleBlockedSubtick = false;
 }
 
@@ -258,7 +268,7 @@ void SubtickScrollEndSubtick(bool changedDisable)
 
 void SubtickScrollBeforeUpdatePads()
 {
-	if (!g_restoreNewL && !g_restoreNewR) return;
+	if (!g_restoreNewL && !g_restoreNewR && !g_hasRestoreFKey) return;
 	__try {
 		auto *pad0 = reinterpret_cast<uint8_t *>(kPad0Addr);
 		if (g_restoreNewL) {
@@ -269,8 +279,20 @@ void SubtickScrollBeforeUpdatePads()
 			*reinterpret_cast<int16_t *>(pad0 + 0x0Au) = g_prevNewR;
 			g_restoreNewR = false;
 		}
+		if (g_hasRestoreFKey) {
+			auto *newF = reinterpret_cast<int16_t *>(kNewKeyStateFKeys);
+			for (int k = 0; k < 12; ++k) {
+				if (g_restoreFKey[k]) {
+					newF[k] = g_prevNewFKey[k];
+					g_restoreFKey[k] = false;
+				}
+			}
+			g_hasRestoreFKey = false;
+		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		g_restoreNewL = g_restoreNewR = false;
+		memset(g_restoreFKey, 0, sizeof(g_restoreFKey));
+		g_hasRestoreFKey = false;
 	}
 }
 
@@ -293,7 +315,17 @@ void SubtickScrollAfterUpdatePads(bool inSimOnlyTick, uint32_t renderSubmitHz)
 		uint8_t &wUp = ms[0x03u];
 		uint8_t &wDn = ms[0x04u];
 
+		auto *newF = reinterpret_cast<int16_t *>(kNewKeyStateFKeys);
+		auto *oldF = reinterpret_cast<int16_t *>(kOldKeyStateFKeys);
 		if (inSimOnlyTick) {
+			// Latch rising F1-F12 key edges during renderless subticks so CLEO/SAMPFUNCS/MoonLoader hooks
+			// on 0x53E981 never miss function-key presses (#153).
+			for (int k = 0; k < 12; ++k) {
+				if (newF[k] != 0 && oldF[k] == 0) {
+					g_deferFKey[k] = true;
+					g_hasDeferFKey = true;
+				}
+			}
 			if (!g_cycleBlockedSubtick || renderSubmitHz < 60u || ctrlDis != 0u) return;
 			const bool trigL  = (nL != 0 && oL == 0);
 			const bool trigR  = (nR != 0 && oR == 0);
@@ -308,6 +340,21 @@ void SubtickScrollAfterUpdatePads(bool inSimOnlyTick, uint32_t renderSubmitHz)
 				mc::DebugSessionRecordWeaponScroll(0u, slot, slot, true, false, trigWU, trigWD, trigL, trigR);
 			}
 			return;
+		}
+
+		if (g_hasDeferFKey) {
+			g_hasDeferFKey = false;
+			for (int k = 0; k < 12; ++k) {
+				if (!g_deferFKey[k]) continue;
+				g_deferFKey[k] = false;
+				if (!(newF[k] != 0 && oldF[k] == 0)) {
+					g_prevNewFKey[k] = newF[k];
+					g_restoreFKey[k] = true;
+					g_hasRestoreFKey = true;
+					newF[k] = 255;
+					oldF[k] = 0;
+				}
+			}
 		}
 
 		if (!g_deferL && !g_deferR && !g_deferWheelUp && !g_deferWheelDn) return;
