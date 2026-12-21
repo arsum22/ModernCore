@@ -163,7 +163,9 @@ struct GpuPaceDepthPolicy {
 			return (freq * 35LL) / 1000LL;
 
 		// A new Sim can interrupt Replay on the same outstanding fence. Both waits precede one Present.
-		const int64_t limitMs = (std::max)(8LL, static_cast<int64_t>(effGpu * 4.0f + 4.0f));
+		// int64_t is long long on MSVC and long on the LP64 hosts, so the literal needs the same type:
+		// without the cast this header cannot be included from a host test at all.
+		const int64_t limitMs = (std::max)(static_cast<int64_t>(8), static_cast<int64_t>(effGpu * 4.0f + 4.0f));
 		return (std::max)(0LL, (freq * limitMs) / 1000LL - waited);
 	}
 
