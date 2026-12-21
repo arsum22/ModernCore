@@ -36,7 +36,6 @@
 #include "core/debug_session.h"
 #include "core/debug_session_cam_deep.h"
 #include "core/log.h"
-#include "core/render_debug.h"
 #include "gfx/d3d11_cmd_stream.h"
 #include "gfx/d3d11_shaders.h"
 #include "gfx/shader_cache.h"
@@ -65,8 +64,6 @@ void LogError(const char *fmt, ...)
 }
 DiagCounters &Diag() { static DiagCounters d{}; return d; }
 
-bool IsRenderDebugRecording() { return false; }
-bool UiIsDebugHud() { return false; }
 bool ShouldLogAnomaly(std::atomic<uint32_t> &, uint32_t) { return false; }
 bool DebugDumpBeginRenderExec(uint32_t, bool) { return false; }
 void DebugDumpLine(const char *, ...) {}

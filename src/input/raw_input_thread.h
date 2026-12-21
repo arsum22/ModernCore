@@ -20,8 +20,6 @@ public:
 
 	// [SimThread] Drains 1-tick button latches for CPad::UpdateMouse.
 	void     DrainSimMouse(int32_t &dx, int32_t &dy, uint32_t &latchedButtons);
-	// [SimThread] Resets legacy render accumulator (kept for compatibility).
-	void     ResetRenderAccum();
 
 	// [Any thread] Lock-free tear-free read of monotonic cumulative raw mouse counts (never resets).
 	void     ReadTotalRaw(int32_t &outX, int32_t &outY) const;
@@ -30,8 +28,6 @@ public:
 	// [SimThread] Consumes the first pending LMB rising edge with its raw coordinates and timestamp.
 	bool     ConsumeClickWatermark(int32_t &outClickX, int32_t &outClickY, int64_t *outClickQpc = nullptr);
 
-	// [RenderThread] Non-destructively reads accumulated sub-tick mouse delta since last Sim camera snapshot.
-	void     ReadRenderDelta(int32_t &dx, int32_t &dy) const;
 	// [RenderThread] Queries live OS + D3D9 hardware cursor visibility (UI Cursor Gate).
 	bool     IsOsCursorVisible() const;
 	bool     IsAnyCursorVisible() const;
@@ -57,8 +53,6 @@ private:
 	// Lock-free atomic accumulators written by dinput8's RawInput thread, read/drained by [SimThread]/[RenderThread].
 	volatile long   m_simDx        = 0;
 	volatile long   m_simDy        = 0;
-	volatile long   m_renderDx     = 0;
-	volatile long   m_renderDy     = 0;
 	volatile long   m_latchMask    = 0;
 	volatile long   m_packetCount  = 0;
 	std::atomic<uint32_t> m_rawSeq{ 0u };

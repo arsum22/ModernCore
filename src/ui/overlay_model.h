@@ -79,7 +79,6 @@ struct DrawerLayout {
 struct DrawerRenderState {
 	bool      menuOpen            = false;
 	bool      hudVisible          = true;
-	bool      debugHud            = false;
 	float     mouseX              = 0.0f;
 	float     mouseY              = 0.0f;
 	int32_t   hoverRow            = -1;

@@ -63,7 +63,6 @@ enum class CmdOp : uint8_t {
 	RetainedTrimPools,
 	RetainedUploadMotion,
 	SetPassthroughMotion,
-	SetPassthroughBounds,
 	WorldTextBatch,
 	SetRadarTransform, World2DAnchors,
 };
@@ -508,15 +507,6 @@ struct CmdSetPassthroughMotion {
 	uint32_t motionId;
 };
 
-static constexpr uint32_t kPassBoundValid   = 1u;
-static constexpr uint32_t kPassBoundStatic  = 2u;
-static constexpr uint32_t kPassBoundDynamic = 4u;
-
-struct CmdSetPassthroughBounds {
-	float    sphere[4];
-	uint32_t valid; // bitmask: kPassBoundValid | kPassBoundStatic | kPassBoundDynamic
-};
-
 struct CmdSetRadarTransform {
 	float    cx, cy, rx, ry;
 	uint32_t mode; // 0 = off, 1 = rotate 2D HUD radar map/blips around (cx, cy) by live delta yaw
@@ -625,7 +615,6 @@ private:
 	bool ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdBuffer &buf,
 	                       bool isReplay, bool skipOffscreen, bool dumping,
 	                       const D3DMATRIX *liveViewOverride, uint32_t cmdOff);
-	bool IsPassthroughDrawCulled(bool isReplay);
 	void UploadUpVerts(const uint8_t *data, uint32_t bytes, uint32_t stride, uint32_t &outBaseVert);
 	void UploadUpIndices(const uint8_t *data, uint32_t bytes, DXGI_FORMAT fmt, uint32_t &outStartIdx, uint32_t rebaseSub = 0u);
 	ID3D11BlendState        *GetBlendState();
@@ -959,7 +948,6 @@ private:
 	uint32_t                  m_psConstB          = 0;
 	const D3DMATRIX          *m_replayLiveView        = nullptr;
 	ID3D11RenderTargetView   *m_execMainRtv           = nullptr;
-	void FillRadarCb(float &outMode, float outCenter[4], float outTrig[4]) const;
 	uint32_t                  m_curPassthroughMotionId = 0;
 	float                     m_subTickBackAlpha       = 0.0f;
 	float                     m_replayProjScale        = 1.0f;
@@ -967,15 +955,9 @@ private:
 	float                     m_radarCx = 0.0f, m_radarCy = 0.0f, m_radarRx = 1.0f, m_radarRy = 1.0f;
 	uint32_t                  m_radarMode = 0u;
 	bool                      m_radarScissorActive = false, m_w2dSuppress = false;
-	float                     m_passBoundSphere[4]     = {};
-	uint32_t                  m_passBoundFlags         = 0;
 	uint32_t                  m_curFrameSeq            = 0;
-	float                     m_simFrustum[6][4]       = {};
-	bool                      m_simFrustumDirty        = true;
 	bool                      m_simHiZSafe             = false;
 	float                     m_simHiZDCam             = 0.0f;
-	float                     m_liveFrustum[6][4]      = {};
-	bool                      m_liveFrustumDirty       = true;
 	bool                      m_liveHiZSafe            = false;
 	float                     m_liveHiZDCam            = 0.0f;
 

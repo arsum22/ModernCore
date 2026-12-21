@@ -814,11 +814,11 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent, bool
 	if (!silent) {
 		char msg[224]{};
 #ifdef MC_OFFLINE
-		_snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.english
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, (g_cfg.language != 0u)
 			? "-> ModernCore: recording for %us to ModernCore.log (offline)"
 			: "-> ModernCore: запись на %u сек в ModernCore.log (офлайн)", seconds);
 #else
-		_snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.english
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, (g_cfg.language != 0u)
 			? "{FF6EC7}<ModernCore %.8s> {FFFFFF}Debug started for {A8FFB0}%us {CCCCCC}(frame trace -> auto-upload)"
 			: "{FF6EC7}<ModernCore %.8s> {FFFFFF}Дебаг на {A8FFB0}%u сек {CCCCCC}(данные кадров -> авто-отправка на сервер)", MC_BUILD_COMMIT, seconds);
 #endif

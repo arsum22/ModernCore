@@ -2,7 +2,6 @@
 #include "retained_gpu.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
-#include "../core/render_debug.h"
 #include "../core/telemetry.h"
 
 #include <algorithm>
@@ -847,7 +846,6 @@ bool RetainedGpuRenderer::ExecuteSuperBucketBatch(const FrameCB &baseCb, const R
 {
 	const bool inWideGuard    = isReplay && IsReplayViewInWideGuardEnv(b.sbCullView, b.sbCullProj, b.sbCullCamPos, b.sbWideScale, b.sbHiZBaked, env);
 	const bool canReuseSb     = b.sbSimValid && inWideGuard;
-	const bool hiZBuiltBefore = m_hiZBuiltThisFrame;
 	uint8_t hiZPath = 0u; // 0=Direct, 1=WideGuardReuseSB, 2=ReplayFlickCull, 3=TwoPhaseHiZ, 4=SinglePhaseHiZ
 	RigidBindState st{};
 	bool sbPipeBound = false;
@@ -984,23 +982,6 @@ bool RetainedGpuRenderer::ExecuteSuperBucketBatch(const FrameCB &baseCb, const R
 	m_ctx->VSSetShaderResources(7, 1, nullSrvs);
 
 	mc::DebugSessionRecordSbExec(hiZPath, isReplay, false, false, 0u);
-	if (mc::IsRenderDebugRecording()) { LARGE_INTEGER qNow{}; QueryPerformanceCounter(&qNow);
-		mc::RndDbgBatchExec ev{};
-		ev.qpc = qNow.QuadPart; ev.frameSeq = m_curFrameSeq; ev.cmdOff = b.cmdOff;
-		ev.drawCount[0] = b.drawCount[0]; ev.drawCount[1] = b.drawCount[1]; ev.drawCount[2] = b.drawCount[2];
-		ev.sbCount[0] = static_cast<uint32_t>(b.superBuckets[0].size()); ev.sbCount[1] = static_cast<uint32_t>(b.superBuckets[1].size());
-		ev.sbTotalIdx[0] = b.sbTotalIdx[0]; ev.sbTotalIdx[1] = b.sbTotalIdx[1];
-		ev.lastDrawCalls = m_lastDrawCalls; ev.texPoolEpoch = m_texPool.Epoch();
-		ev.isReplay = isReplay ? 1u : 0u; ev.hiZPath = hiZPath;
-		ev.directP0 = b.useDirectPass[0] ? 1u : 0u; ev.directP1 = useStaticCut ? 0u : 1u;
-		ev.sameView = canReuseSb ? 1u : 0u; ev.hiZValid = m_hiZValid ? 1u : 0u; ev.hiZBuiltBefore = hiZBuiltBefore ? 1u : 0u;
-		ev.ringIdx = static_cast<uint8_t>(m_ringIdx); ev.dnBalance = env.dnBalance; ev.subTickBack = m_subTickBackAlpha;
-		ev.fogStart = env.fogStart; ev.fogEnd = env.fogEnd;
-		ev.proj11 = env.proj._11; ev.proj33 = env.proj._33; ev.proj43 = env.proj._43;
-		memcpy(ev.camPos, env.camPos, 12);
-		ev.camFwd[0] = env.view._13; ev.camFwd[1] = env.view._23; ev.camFwd[2] = env.view._33;
-		mc::RenderDebugRecordBatchExec(ev);
-	}
 	return transHandled;
 }
 

@@ -810,7 +810,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 		if (!copied)
 			m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, gammaActive, false);
 	}
-	if (auto ovFn = m_overlayFn.load(std::memory_order_acquire); ovFn && (UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud())) {
+	if (auto ovFn = m_overlayFn.load(std::memory_order_acquire); ovFn && (UiIsHudVisible() || UiIsMenuOpen())) {
 		ovFn(m_dev, m_ctx, m_bbRtv, m_swapW, m_swapH);
 		m_exec.MarkBindCacheDirty();
 	}
@@ -1018,7 +1018,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		evalQpc = (nextPresentQpc > t0.QuadPart + simLeadQpc) ? nextPresentQpc : (t0.QuadPart + simLeadQpc);
 	}
 	evalQpc = m_presentSchedule.ClampEvalQpc(evalQpc, m_qpcFreq);
-	const bool hudActive = UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud();
+	const bool hudActive = UiIsHudVisible() || UiIsMenuOpen();
 	static uint32_t s_hiddenGpuQ = 0u;
 	const bool sampleGpuQ = GpuBoundNoReplayState::ShouldSampleSimGpuTimer(
 		hudActive, m_gpuBoundState.active, m_lastGpuMs, effCfgSimHz, s_hiddenGpuQ);

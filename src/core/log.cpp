@@ -45,7 +45,6 @@ const char *EventName(LifecycleEvent ev)
 	case LifecycleEvent::TdrDetected:  return "TdrDetected";
 	case LifecycleEvent::TdrRecovered: return "TdrRecovered";
 	case LifecycleEvent::Degrade:      return "Degrade";
-	case LifecycleEvent::HookFault:    return "HookFault";
 	case LifecycleEvent::VaTrim:       return "VaTrim";
 	case LifecycleEvent::F8Readback:   return "F8Readback";
 	case LifecycleEvent::Shutdown:     return "Shutdown";

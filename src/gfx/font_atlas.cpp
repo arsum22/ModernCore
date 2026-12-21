@@ -388,7 +388,7 @@ private:
 			return true;
 		ReleaseDib();
 		m_memDc = CreateCompatibleDC(nullptr);
-		if (!m_memDc) return false;
+		if (!m_memDc) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return false; }
 		BITMAPINFO bmi{};
 		bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
 		bmi.bmiHeader.biWidth       = w;
@@ -399,6 +399,7 @@ private:
 		void *bits = nullptr;
 		m_dib = CreateDIBSection(m_memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
 		if (!m_dib || !bits) {
+			Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed);
 			ReleaseDib();
 			return false;
 		}
@@ -446,7 +447,7 @@ private:
 		if (needW > 384 || needH > 256 || !EnsureDib(needW, needH)) return nullptr;
 
 		HGDIOBJ prevF = SelectObject(m_memDc, hfont);
-		if (!prevF || prevF == HGDI_ERROR) return nullptr;
+		if (!prevF || prevF == HGDI_ERROR) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return nullptr; }
 		if (!m_oldFont) m_oldFont = prevF;
 
 		// Rasterize missing Unicode glyphs (e.g. '№', '★', '•') via a cached GDI fallback font so they
@@ -496,7 +497,7 @@ private:
 		const BOOL drew = ExtTextOutW(m_memDc, padX, padY, 0, nullptr, &ch, 1, nullptr);
 		const BOOL flushed = drew && GdiFlush();
 		if (usedFallbackFont) SelectObject(m_memDc, hfont);
-		if (!flushed) return nullptr;
+		if (!flushed) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return nullptr; }
 
 		int minX = m_dibW, minY = m_dibH, maxX = -1, maxY = -1;
 		for (int y = 0; y < m_dibH; ++y) {

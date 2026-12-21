@@ -95,13 +95,6 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 		}
 		return true;
 	}
-	case CmdOp::SetPassthroughBounds: {
-		const auto &c = *static_cast<const CmdSetPassthroughBounds *>(pay);
-		m_passBoundFlags = c.valid;
-		if ((m_passBoundFlags & kPassBoundValid) != 0u)
-			memcpy(m_passBoundSphere, c.sphere, sizeof(m_passBoundSphere));
-		return true;
-	}
 	case CmdOp::RetainedBatch: {
 		if (skipOffscreen) return true;
 		const auto &c = *static_cast<const CmdRetainedBatch *>(pay);
@@ -342,33 +335,6 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 	}
 }
 
-void D3D11Executor::FillRadarCb(float &outMode, float outCenter[4], float outTrig[4]) const
-{
-	if (m_radarMode != 0u && m_replayLiveView && fabsf(m_replayRadarDYaw) > 1e-4f) {
-		outMode      = 1.0f;
-		outCenter[0] = m_radarCx;
-		outCenter[1] = m_radarCy;
-		outCenter[2] = m_radarRx;
-		outCenter[3] = m_radarRy;
-		outTrig[0]   = cosf(m_replayRadarDYaw);
-		outTrig[1]   = sinf(m_replayRadarDYaw);
-		outTrig[2]   = 1.0f / m_radarRx;
-		outTrig[3]   = 1.0f / m_radarRy;
-	} else {
-		outMode = 0.0f;
-		outCenter[0] = outCenter[1] = outCenter[2] = outCenter[3] = 0.0f;
-		outTrig[0]   = 1.0f; outTrig[1] = 0.0f; outTrig[2] = 1.0f; outTrig[3] = 1.0f;
-	}
-}
-
-// Never Replay-cull passthrough draws using DFF morphTarget[0].boundingSphere / RwFrameGetLtm: custom CRMP/mod
-// buildings & weapons routinely have offset/uncalibrated DFF spheres that disagree with .col / D3DTS_WORLD and
-// trigger Sim-on/Replay-off strobing (GTA CRenderer already frustum-culls every entity on Sim via .col bounds).
-bool D3D11Executor::IsPassthroughDrawCulled(bool)
-{
-	return false;
-}
-
 void D3D11Executor::InitGpuProfiler()
 {
 	if (!m_dev || m_isVirtualGpu) return;
@@ -461,7 +427,7 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 		rs.pollAge = 0;
 	}
 
-	if (!(UiIsDebugHud() || IsDebugSessionActive()) || (++m_gpuProfTick % 60u) != 0u) return;
+	if (!IsDebugSessionActive() || (++m_gpuProfTick % 60u) != 0u) return;
 	auto &ws = m_gpuProf[m_gpuProfWrite];
 	if (ws.issued || !ws.disjoint || !ws.ts[0]) return;
 	ws.captureId = g_debugCaptureId.load(std::memory_order_acquire);
@@ -474,7 +440,7 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 
 bool D3D11Executor::WantsGpuProfNextSim() const
 {
-	return (UiIsDebugHud() || IsDebugSessionActive()) && (((m_gpuProfTick + 1u) % 60u) == 0u);
+	return IsDebugSessionActive() && (((m_gpuProfTick + 1u) % 60u) == 0u);
 }
 
 void D3D11Executor::SwitchGpuProfBucket(GpuProfBucket next)

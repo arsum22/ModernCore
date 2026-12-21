@@ -27,9 +27,6 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused);
 // Suppresses false hitch triggers right after a D3D9/DXGI device reset.
 void IssueReportNotifyDeviceReset();
 
-// Starts an async report (arms 1-frame dump, uploads text logs via WinHTTP; never captures screenshots).
-void IssueReportSubmitAsync(const char *descriptionAnsi);
-
 // Uploads a completed debug session file (customDumpPath) + text logs to the report server.
 void IssueReportSubmitWithDumpAsync(const char *descriptionAnsi, const char *customDumpPath, bool silent = false);
 

@@ -61,12 +61,10 @@ uint8_t                g_orig6194A0[1]     = {};
 std::atomic<int32_t>   g_hudTgX0{ 0 }, g_hudTgY0{ 0 }, g_hudTgX1{ 0 }, g_hudTgY1{ 0 }, g_hudTgSw{ 0 }, g_hudTgSh{ 0 };
 std::atomic<bool>      g_hudTgHovered{ false };
 std::atomic<ULONGLONG> g_lastTgOpenMs{ 0 };
-std::atomic<bool>      g_debugHud{ false };
 
 void PublishState()
 {
 	g_st.hudVisible = UiIsHudVisible();
-	g_st.debugHud   = g_debugHud.load(std::memory_order_relaxed);
 	strcpy_s(g_st.hudToggleKeyName, g_cfg.hudToggleKeyName);
 	strcpy_s(g_st.chatCommandName, g_cfg.chatCommandName);
 	PublishDrawerRenderState(g_st);
@@ -321,7 +319,7 @@ bool BuildCurrentLayout(uint32_t sw, uint32_t sh, DrawerLayout &lo)
 
 bool HitTestHudTg(HWND hwnd, int32_t cx, int32_t cy)
 {
-	if (!UiIsHudVisible() && !g_debugHud.load(std::memory_order_relaxed)) return false;
+	if (!UiIsHudVisible()) return false;
 	const int32_t x0 = g_hudTgX0.load(std::memory_order_relaxed);
 	const int32_t y0 = g_hudTgY0.load(std::memory_order_relaxed);
 	const int32_t x1 = g_hudTgX1.load(std::memory_order_relaxed);
@@ -777,11 +775,11 @@ bool FilterQueuedInputMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (UiIsMenuOpen())
 			return HandleMenuMouseMsg(hwnd, msg, wp, lp);
 		if (msg == WM_MOUSEMOVE) {
-			const bool hit = (UiIsHudVisible() || g_debugHud.load(std::memory_order_relaxed)) &&
+			const bool hit = UiIsHudVisible() &&
 			                 HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
 			g_hudTgHovered.store(hit && IsCursorVisibleNow(), std::memory_order_relaxed);
 		} else if (msg == WM_LBUTTONDOWN) {
-			if ((UiIsHudVisible() || g_debugHud.load(std::memory_order_relaxed)) &&
+			if (UiIsHudVisible() &&
 			    HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)) && IsCursorVisibleNow()) {
 				TryOpenTgUrl();
 				return true;
@@ -988,16 +986,6 @@ void SetHudTgLinkRect(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t sw
 bool IsHudTgLinkHovered()
 {
 	return g_hudTgHovered.load(std::memory_order_relaxed);
-}
-
-bool UiIsDebugHud()
-{
-	return g_debugHud.load(std::memory_order_relaxed);
-}
-
-void UiSetDebugHud(bool on)
-{
-	g_debugHud.store(on, std::memory_order_relaxed);
 }
 
 } // namespace mc::ui

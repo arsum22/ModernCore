@@ -783,10 +783,4 @@ bool TryResolveForeignVehChildMid(const void *rwObjPtr, uint32_t &outMid)
 	return true;
 }
 
-uint32_t ResolveForeignVehChildMid(const void *rwObjPtr)
-{
-	uint32_t mid = 0u;
-	return TryResolveForeignVehChildMid(rwObjPtr, mid) ? mid : 0u;
-}
-
 } // namespace mc::retained

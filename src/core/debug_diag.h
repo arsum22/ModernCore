@@ -33,7 +33,6 @@ struct DiagCounters {
 	std::atomic<uint32_t> dynNoOverwrite{ 0 };
 	std::atomic<uint32_t> arenaPeakKB{ 0 };
 	std::atomic<uint32_t> retainedDraws{ 0 };
-	std::atomic<uint32_t> passthroughDraws{ 0 };
 	// Per-SimTick QPC accumulators (written/reset strictly on SimThread for SIM_SPIKE breakdown).
 	uint64_t              simTexCrQpc = 0;
 	uint64_t              simTexUpQpc = 0;
@@ -51,10 +50,6 @@ struct DiagCounters {
 };
 
 DiagCounters &Diag();
-
-// Extended Debug HUD toggle (shows live counters under F10 HUD).
-bool UiIsDebugHud();
-void UiSetDebugHud(bool on);
 
 // On-demand 1-frame full trace dumper (/mc dump) -> ModernCore.log.
 // Zero cost when idle (single relaxed atomic check).

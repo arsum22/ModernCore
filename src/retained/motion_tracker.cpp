@@ -843,35 +843,6 @@ uint32_t MotionTracker::AddTranslationMotion(uint64_t frameId, const float currP
 	return mid;
 }
 
-uint32_t MotionTracker::FindNearestMovingMotionId(float wx, float wy, float wz, float maxDistSq) const
-{
-	if (!m_hasMoving || m_deltas.size() <= 1u)
-		return 0u;
-	uint32_t bestId = 0u;
-	float bestD2 = maxDistSq;
-	const int gx = static_cast<int>(floorf(wx * kInvCell));
-	const int gy = static_cast<int>(floorf(wy * kInvCell));
-	const int gz = static_cast<int>(floorf(wz * kInvCell));
-	const int rad = (maxDistSq <= 16.0f) ? 1 : (static_cast<int>(ceilf(sqrtf(maxDistSq) * kInvCell)) < 3 ? static_cast<int>(ceilf(sqrtf(maxDistSq) * kInvCell)) : 3);
-	for (int dz = -rad; dz <= rad; ++dz) {
-		const uint32_t hz = static_cast<uint32_t>(gz + dz) * 83492791u;
-		for (int dy = -rad; dy <= rad; ++dy) {
-			const uint32_t hyz = (static_cast<uint32_t>(gy + dy) * 19349663u) ^ hz;
-			for (int dx = -rad; dx <= rad; ++dx) {
-				const uint32_t b = ((static_cast<uint32_t>(gx + dx) * 73856093u) ^ hyz) & kGridMask;
-				if (m_gridGen[b] != m_gridCurGen) continue;
-				for (uint16_t i = m_gridHead[b]; i != 0u; i = m_gridNext[i]) {
-					const auto &gd = m_deltas[i];
-					const float ox = gd.pivot[0] - wx, oy = gd.pivot[1] - wy, oz = gd.pivot[2] - wz;
-					const float d2 = ox * ox + oy * oy + oz * oz;
-					if (d2 < bestD2) { bestD2 = d2; bestId = i; }
-				}
-			}
-		}
-	}
-	return bestId;
-}
-
 uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float wx, float wy, float wz,
                                                             float corDx, float corDy, float corDz, float maxDistSq) const
 {

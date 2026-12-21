@@ -20,7 +20,6 @@
 #include "../core/gta_addrs.h"
 #include "../core/log.h"
 #include "../core/patch.h"
-#include "../core/render_debug.h"
 #include "../core/rw_types.h"
 #include "../core/sentinel.h"
 #include "../sim/cpu_opt_gta.h"
@@ -87,49 +86,8 @@ RwLightSnap g_pendingLights{};
 DayNightBatch g_pendingDn; // [SimThread]
 InstancePrelightCache g_instancePrelight; // [SimThread]
 uint32_t    g_sortSeq = 0;
-uint64_t    g_dbgLastSimFrame = 0;
-uint32_t    g_dbgBatchIdx = 0;
 bool        g_installed = false;
 int         g_sehFaults = 0;
-
-void CopyRwTexNameSafe(const rw::RpMaterial *mat, char out[24])
-{
-	out[0] = '\0';
-	if (!mat || !mat->texture) return;
-	for (int i = 0; i < 23; ++i) {
-		const char ch = mat->texture->name[i];
-		if (ch == '\0') break;
-		out[i] = (ch >= 32 && ch < 127) ? ch : '?';
-		out[i + 1] = '\0';
-	}
-}
-
-void RecordDebugReject(rw::RpAtomic *atomic, const rw::RpGeometry *geom, uint8_t reason,
-                       bool isDnPipe, bool isBuildingPipe, bool isCarPipe,
-                       uint32_t extraCode, const rw::RpMaterial *mat,
-                       const mc::gfx::ProxyD3D11Device9::RetainedRenderStates *rs,
-                       const rw::RwMatrix *ltm)
-{
-	if (!mc::IsRenderDebugRecording() || !g_dev) return;
-	mc::RndDbgRejectedItem r{};
-	r.simFrameId = g_dev->CurrentFrameId();
-	r.atomicLow  = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(atomic));
-	r.numMeshes  = (geom && geom->mesh) ? geom->mesh->numMeshes : 0u;
-	r.extraCode  = extraCode;
-	r.reason     = reason;
-	r.pipe       = isCarPipe ? 3u : (isDnPipe ? 2u : (isBuildingPipe ? 1u : 0u));
-	if (rs) {
-		r.zWrite     = rs->zWrite ? 1u : 0u;
-		r.alphaBlend = rs->alphaBlend ? 1u : 0u;
-		r.cullMode   = static_cast<uint8_t>(rs->cullMode & 0xFFu);
-		r.alphaRef   = static_cast<uint8_t>(rs->alphaRef & 0xFFu);
-	}
-	if (ltm) {
-		r.worldPos[0] = ltm->pos.x; r.worldPos[1] = ltm->pos.y; r.worldPos[2] = ltm->pos.z;
-	}
-	CopyRwTexNameSafe(mat, r.texName);
-	mc::RenderDebugRecordRejected(r);
-}
 
 void SampleRwLightsNoSeh(RwLightSnap &out)
 {
@@ -364,11 +322,6 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	    (rs.zFunc != D3DCMP_LESSEQUAL && rs.zFunc != D3DCMP_LESS && rs.zFunc != 0u) ||
 	    (rs.alphaBlend && (rs.srcBlend != D3DBLEND_SRCALPHA || rs.dstBlend != D3DBLEND_INVSRCALPHA ||
 	                       (rs.blendOp != D3DBLENDOP_ADD && rs.blendOp != 0u)))) {
-		if (mc::IsRenderDebugRecording()) {
-			const uint32_t code = (rs.stage1ColorOp & 0xFFu) | ((rs.srcBlend & 0xFu) << 8u) | ((rs.dstBlend & 0xFu) << 12u) |
-			                      (rs.alphaFuncUnsupported ? 0x10000u : 0u) | (rs.zEnable ? 0u : 0x20000u);
-			RecordDebugReject(atomic, geom, 4u, isDnPipe, isBuildingPipe, isCarPipe, code, rwMeshes[0].material, &rs, ltm);
-		}
 		if (IsDebugSessionActive()) DebugDeepRecordLeafReject(2u);
 		FlushLeafCaptureRigidAndSkinned();
 		return false;
@@ -442,8 +395,6 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 				              (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000u) ? static_cast<void *>(mat->pipeline) : nullptr, pm, numMeshes);
 			}
 			if (IsDebugSessionActive()) DebugDeepRecordLeafReject(5u);
-			if (mc::IsRenderDebugRecording())
-				RecordDebugReject(atomic, geom, 1u, isDnPipe, isBuildingPipe, isCarPipe, pm, mat, nullptr, nullptr);
 			return false;
 		}
 		const auto &cs = cg->submeshes[m];
@@ -460,8 +411,6 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			if (IsSimDumpActive())
 				DebugDumpLine("  LEAF_REJ tex pipe=%d bld=%d swapped=%d pTex=%p meshes=%u",
 				              isDnPipe ? 1 : 0, isBuildingPipe ? 1 : 0, swapped ? 1 : 0, static_cast<void *>(pTex), numMeshes);
-			if (mc::IsRenderDebugRecording())
-				RecordDebugReject(atomic, geom, 5u, isDnPipe, isBuildingPipe, isCarPipe, swapped ? 1u : 2u, mat, &rs, ltm);
 			return false;
 		}
 
@@ -556,25 +505,6 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 		}
 
 		if ((item.flags & 4u) != 0u) atomicHasLit = true;
-		if (mc::IsRenderDebugRecording()) {
-			const uint64_t fid = g_dev->CurrentFrameId();
-			if (fid != g_dbgLastSimFrame) { g_dbgLastSimFrame = fid; g_dbgBatchIdx = 0u; }
-			mc::RndDbgCapturedItem dc{};
-			dc.simFrameId = fid; dc.batchIdx = g_dbgBatchIdx; dc.sortOrder = item.sortOrder;
-			dc.flags = item.flags; dc.matColor = item.matColor; dc.baseVertex = item.baseVertex;
-			dc.indexStart = item.indexStart; dc.indexCount = item.indexCount; dc.motionId = item.motionId;
-			dc.persistSlot = item.persistSlot; dc.atomicLow = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(atomic));
-			dc.texKey = item.texKey; dc.texRev = item.texRev; dc.alphaRef = item.alphaRef;
-			memcpy(dc.sphere, item.boundSphere, 16);
-			dc.worldPos[0] = ltm->pos.x; dc.worldPos[1] = ltm->pos.y; dc.worldPos[2] = ltm->pos.z;
-			dc.pass = static_cast<uint8_t>(item.pass);
-			dc.pipe = isCarPipe ? 3u : (isDnPipe ? 2u : (isBuildingPipe ? 1u : 0u));
-			dc.cullMode = item.cullMode; dc.texMips = item.texValidMips;
-			dc.rsBits = (rs.zWrite ? 1u : 0u) | (rs.alphaBlend ? 2u : 0u) | (texHasAlpha ? 4u : 0u) |
-			            (cs.hasVertexAlpha ? 8u : 0u) | (cg->hasDayNight ? 16u : 0u) | (cg->hasNormals ? 32u : 0u);
-			CopyRwTexNameSafe(mat, dc.texName);
-			mc::RenderDebugRecordCaptured(dc);
-		}
 	}
 	rollback.armed = false;
 	if (usesDn && draws.size() > startCount) g_pendingDn.Capture(dn);
@@ -1039,12 +969,6 @@ void FlushLeafCaptureRigidAndSkinned()
 				memcpy(env.ambientColor, g_pendingLights.amb, 12);
 				memcpy(env.sunColor,     g_pendingLights.sun, 12);
 				memcpy(env.sunDir,       g_pendingLights.dir, 12);
-			}
-			if (mc::IsRenderDebugRecording()) {
-				const uint64_t fid = g_dev->CurrentFrameId();
-				if (fid != g_dbgLastSimFrame) { g_dbgLastSimFrame = fid; g_dbgBatchIdx = 0u; }
-				mc::RenderDebugNotifyBatchFlush(fid, g_dbgBatchIdx, cnt, env.dnBalance, env.fogStart, env.fogEnd);
-				++g_dbgBatchIdx;
 			}
 			if (hasSkin) {
 				g_pendingAlphaDraws.clear();

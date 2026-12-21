@@ -79,9 +79,6 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; GPU-accelerated D3DX texture copies (market signs / dynamic text) without CPU stalls\r\n"
 			"D3dxGpuCopy=%u\r\n"
 			"\r\n"
-			"; Coalesce 4000-8000 Hz mouse polling storms so they do not choke the game loop\r\n"
-			"MouseMoveThrottle=%u\r\n"
-			"\r\n"
 			"; GPU Retained Mega-Draw for buildings, map geometry and static props\r\n"
 			"RetainedStatic=%u\r\n"
 			"\r\n"
@@ -165,7 +162,6 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
 			"Language=%u\r\n"
-			"English=%u\r\n"
 			"ConfigVersion=22\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
@@ -174,7 +170,6 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
 			g_cfg.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
-			g_cfg.mouseMoveThrottle ? 1u : 0u,
 			g_cfg.retainedStatic ? 1u : 0u,
 			g_cfg.retainedDynamic ? 1u : 0u,
 			g_cfg.retainedIm3D ? 1u : 0u,
@@ -200,8 +195,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.startupDiagnostics ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
-			static_cast<unsigned>(g_cfg.language),
-			g_cfg.english ? 1u : 0u);
+			static_cast<unsigned>(g_cfg.language));
 	} else {
 		n = _snprintf_s(
 			buf, sizeof(buf), _TRUNCATE,
@@ -229,9 +223,6 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Копирование текстур D3DX (текст на лавках и объектах) силами видеокарты без фризов\r\n"
 			"D3dxGpuCopy=%u\r\n"
-			"\r\n"
-			"; Сглаживание шторма мышек на 4000-8000 Гц, чтобы они не вешали поток игры\r\n"
-			"MouseMoveThrottle=%u\r\n"
 			"\r\n"
 			"; GPU-рендер карты, зданий и статичных объектов (лавок ЦР, пропов) через единые буферы\r\n"
 			"RetainedStatic=%u\r\n"
@@ -316,7 +307,6 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
 			"Language=%u\r\n"
-			"English=%u\r\n"
 			"ConfigVersion=22\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
@@ -325,7 +315,6 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
 			g_cfg.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
-			g_cfg.mouseMoveThrottle ? 1u : 0u,
 			g_cfg.retainedStatic ? 1u : 0u,
 			g_cfg.retainedDynamic ? 1u : 0u,
 			g_cfg.retainedIm3D ? 1u : 0u,
@@ -351,8 +340,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.startupDiagnostics ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
-			static_cast<unsigned>(g_cfg.language),
-			g_cfg.english ? 1u : 0u);
+			static_cast<unsigned>(g_cfg.language));
 	}
 	if (n > 0 && g_cfg.autoDumpFrame > 0u && static_cast<size_t>(n) + 32u < sizeof(buf)) {
 		const int extra = _snprintf_s(buf + n, sizeof(buf) - static_cast<size_t>(n), _TRUNCATE,
@@ -497,7 +485,6 @@ void LoadConfig()
 	g_cfg.exclusiveFullscreen = getBool("ExclusiveFullscreen", 0);
 	g_cfg.fontAtlas         = getBool("FontAtlas", 1);
 	g_cfg.d3dxGpuCopy       = getBool("D3dxGpuCopy", 1);
-	g_cfg.mouseMoveThrottle = getBool("MouseMoveThrottle", 1);
 	g_cfg.retainedStatic    = getBool("RetainedStatic", 1);
 	g_cfg.retainedDynamic   = getBool("RetainedDynamic", 1);
 	g_cfg.retainedIm3D      = getBool("RetainedIm3D", 1);
@@ -553,15 +540,12 @@ void LoadConfig()
 	GetPrivateProfileStringA("ModernCore", "AutoHitchReport", "1", legacy, sizeof(legacy), g_iniPath);
 	GetPrivateProfileStringA("ModernCore", "Telemetry", legacy, reporting, sizeof(reporting), g_iniPath);
 	g_cfg.telemetry = strcmp(reporting, "1") == 0;
-	g_cfg.autoHitchReport   = g_cfg.telemetry;
-	g_cfg.english           = getBool("English", 0);
 	{
 		const int langVal = GetPrivateProfileIntA("ModernCore", "Language", -1, g_iniPath);
 		if (langVal >= 0 && langVal <= 2) {
 			g_cfg.language = static_cast<uint8_t>(langVal);
-			g_cfg.english  = (g_cfg.language == 1u);
 		} else {
-			g_cfg.language = g_cfg.english ? 1u : 0u;
+			g_cfg.language = getBool("English", 0) ? 1u : 0u;
 		}
 	}
 
@@ -581,12 +565,6 @@ void LoadConfig()
 		g_cfg.retainedStatic  = true;
 		g_cfg.retainedDynamic = true;
 		g_cfg.retainedIm3D    = true;
-		migrated = true;
-	}
-	if (cfgVer < 8u) {
-		// Upgrade default 100 Hz users on >100 Hz monitors to native monitor refresh rate.
-		if (g_cfg.simHz == 100u && defaultSimHz > 100u)
-			g_cfg.simHz = defaultSimHz;
 		migrated = true;
 	}
 	if (cfgVer < 9u) {
@@ -646,7 +624,6 @@ void ResetConfigDefaults()
 {
 	Config defaults{};
 	defaults.simHz = DetectDefaultSimHz();
-	defaults.autoHitchReport = g_cfg.telemetry;
 	ApplyConfigDefaults(g_cfg, defaults);
 	g_maxFpsAtomic.store(g_cfg.maxFps, std::memory_order_relaxed);
 	SaveConfig();

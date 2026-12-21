@@ -1189,8 +1189,6 @@ void D3D11Executor::RestorePodState(const PodExecState &in, bool skipConstF)
 	if (!skipConstF) { memcpy(m_vsConstF, in.vsConstF, sizeof(m_vsConstF)); memcpy(m_psConstF, in.psConstF, sizeof(m_psConstF)); }
 	m_vsConstB = in.vsConstB; m_psConstB = in.psConstB;
 	m_fvf      = in.fvf;
-	m_simFrustumDirty     = true;
-	m_liveFrustumDirty    = true;
 	m_vsFrame3dDirty  = true; m_cachedSimCamValid = false;
 	m_vsFrameRhwDirty = true;
 	m_vsTexContentDirty = true;

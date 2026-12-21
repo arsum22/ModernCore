@@ -63,7 +63,6 @@ public:
 
 	uint32_t                  BucketCount() const { return static_cast<uint32_t>(m_buckets.size()); }
 	ID3D11ShaderResourceView *BucketSrv(uint32_t bucketId) const;
-	uint32_t                  TotalSlicesUsed() const;
 	uint32_t                  Epoch() const { return m_epoch; }
 
 private:

@@ -15,7 +15,6 @@ namespace mc {
 namespace {
 
 DiagCounters g_diag;
-std::atomic<bool>     g_debugHud{ false };
 std::atomic<bool>     g_dumpRequested{ false };
 std::atomic<bool>     g_simDumpActive{ false };
 std::atomic<bool>     g_renderDumpActive{ false };
@@ -95,16 +94,6 @@ void WriteDumpRaw(const char *line)
 DiagCounters &Diag()
 {
 	return g_diag;
-}
-
-bool UiIsDebugHud()
-{
-	return g_debugHud.load(std::memory_order_acquire);
-}
-
-void UiSetDebugHud(bool on)
-{
-	g_debugHud.store(on, std::memory_order_release);
 }
 
 void RequestFrameDump()

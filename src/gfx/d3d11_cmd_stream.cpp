@@ -6,7 +6,6 @@
 #include "../core/debug_session.h"
 #include "../core/debug_session_cam_deep.h"
 #include "../core/log.h"
-#include "../core/render_debug.h"
 #include <algorithm>
 #include <math.h>
 #include <stdlib.h>
@@ -64,9 +63,9 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	m_curRepMapCnt = 0u; m_curRepExtraDraws = 0u;
 	m_replayLiveView = liveViewOverride; m_replayProjScale = projScale; m_replayRadarDYaw = radarDYaw;
 	m_subTickBackAlpha = (subTickAlpha < 0.0f) ? 1.0f : ((subTickAlpha > 1.0f) ? 0.0f : (1.0f - subTickAlpha));
-	m_curPassthroughMotionId = 0; m_passBoundFlags = 0; m_radarMode = 0; m_radarScissorActive = false; m_w2dSuppress = false;
+	m_curPassthroughMotionId = 0; m_radarMode = 0; m_radarScissorActive = false; m_w2dSuppress = false;
 	if (!keepReplay) { m_curFrameSeq = buf.FrameSeq(); m_lastResolvedMainSrv = nullptr; }
-	m_simFrustumDirty = m_liveFrustumDirty = m_vsFrame3dDirty = m_vsFrameRhwDirty = true;
+	m_vsFrame3dDirty = m_vsFrameRhwDirty = true;
 	if (!isReplay || !m_hasSimPod || m_needBindReset) { InvalidateBindCache(); m_needBindReset = false; }
 	if (m_retainedReady && !keepReplay)
 		m_retained.BeginFrame(buf.FrameSeq(), isReplay, subTickAlpha, liveViewOverride != nullptr);
@@ -232,7 +231,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	const bool wantRecordCl = isReplay && m_driverCmdLists && m_defCtx && !m_replayCl &&
 	                          (m_replayClSeqCount >= 1u || hudCnt == 0u) && (m_replayClFailedSeq != buf.FrameSeq()) &&
 	                          (effectiveMainRtv != nullptr) && !dumping &&
-	                          !mc::IsRenderDebugRecording() && !anyRepHudCapture &&
+	                          !anyRepHudCapture &&
 	                          (!liveViewOverride || !m_retainedReady || m_retained.IsReplayViewInWideGuard(*liveViewOverride, projScale));
 	ID3D11DeviceContext  *savedImmCtx  = nullptr;
 	ID3D11DeviceContext1 *savedImmCtx1 = nullptr;
@@ -241,7 +240,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		BeginReplayClRecordCtx(buf, mtInfo, liveViewOverride, radarDYaw, savedImmCtx, savedImmCtx1);
 	} else {
 		if (isReplay && !m_replayCl && IsDebugSessionActive()) {
-			const uint8_t r = (!m_driverCmdLists || !m_defCtx) ? 0u : ((m_replayClSeqCount < 1u) ? 1u : ((m_replayClFailedSeq == buf.FrameSeq()) ? 2u : ((!effectiveMainRtv) ? 3u : ((dumping || mc::IsRenderDebugRecording()) ? 4u : (anyRepHudCapture ? 5u : 6u)))));
+			const uint8_t r = (!m_driverCmdLists || !m_defCtx) ? 0u : ((m_replayClSeqCount < 1u) ? 1u : ((m_replayClFailedSeq == buf.FrameSeq()) ? 2u : ((!effectiveMainRtv) ? 3u : (dumping ? 4u : (anyRepHudCapture ? 5u : 6u)))));
 			DebugDeepRecordClSkip(r);
 		}
 		if (useInShaderCf) PreUploadCfMulCb(m_ctx, mtInfo.cfFold, buf.FrameSeq(), true);
@@ -630,8 +629,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		case CmdOp::SetTransform: {
 			const auto &c = *static_cast<const CmdSetTransform *>(pay);
 			++m_nonRhwStateEpoch;
-			if (c.state == D3DTS_VIEW)            { m_view  = c.mat; m_dirtyFlags |= 0x0001u; m_vsFrame3dDirty = true; m_simFrustumDirty = true; m_cachedSimCamValid = false; }
-			else if (c.state == D3DTS_PROJECTION) { m_proj  = c.mat; m_dirtyFlags |= 0x0009u; m_vsFrame3dDirty = true; m_simFrustumDirty = true; m_liveFrustumDirty = true; }
+			if (c.state == D3DTS_VIEW)            { m_view  = c.mat; m_dirtyFlags |= 0x0001u; m_vsFrame3dDirty = true; m_cachedSimCamValid = false; }
+			else if (c.state == D3DTS_PROJECTION) { m_proj  = c.mat; m_dirtyFlags |= 0x0009u; m_vsFrame3dDirty = true; }
 			else if (c.state == D3DTS_WORLD)      { m_world = c.mat; m_dirtyFlags |= 0x0002u; }
 			else if (c.state >= D3DTS_TEXTURE0 && c.state <= D3DTS_TEXTURE3) {
 				const uint32_t ti = c.state - D3DTS_TEXTURE0;
@@ -752,15 +751,6 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			if (skipDraw) break;
 			if (m_curRtv == activeMainRtv) mainCopiedToSrc = false;
 			const bool repExecIdx = (m_curRtv == activeMainRtv) || mtInfo.reusesOffscreenRt;
-			if (IsPassthroughDrawCulled(isReplay)) {
-				if (m_recordingReplayCl) m_clCulledAnyPass = true;
-				if (!isReplay && !keepReplay) {
-					DynIdxSpan cullSpan{};
-					if (m_dynBufStats.empty() || !TryPromoteDynIndexedDraw(buf, cmdOff, c, repExecIdx, cullSpan))
-						MarkIndexedBuffersNotPromoted(buf, c, repExecIdx);
-				}
-				break;
-			}
 			if (c.primType == D3DPT_TRIANGLEFAN && c.fanArenaOff != FrameCmdBuffer::kInvalidArenaOff && c.fanIdxBytes > 0) {
 				if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask = 0xFFFFFFFFu;
 				++passDrawCnt;
@@ -932,7 +922,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			break;
 		case CmdOp::RetainedUploadVerts: case CmdOp::RetainedUploadIndices:
 		case CmdOp::RetainedUploadSkinnedVerts: case CmdOp::RetainedUploadSkinnedIndices:
-		case CmdOp::RetainedUploadMotion: case CmdOp::SetPassthroughBounds:
+		case CmdOp::RetainedUploadMotion:
 		case CmdOp::RetainedEvictTex: case CmdOp::RetainedTrimPools:
 			if (profExec) { QueryPerformanceCounter(&exOp0); ++cRetUp; }
 			ExecuteRetainedOp(hdr->op, pay, buf, isReplay, skipOffscreen, dumping, liveViewOverride, cmdOff);
@@ -1001,8 +991,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	if (m_hudCapturing) EndHudCaptureAndComposite(m_hudCaptureIdx, activeMainRtv, mtInfo.hudSpans[m_hudCaptureIdx].isTailOfFrame);
 	if (!keepReplay) EndGpuProfFrame();
 	if (!isReplay) {
-		if (passDrawCnt) Diag().passthroughDraws.fetch_add(passDrawCnt, std::memory_order_relaxed);
-		if (fanExpCnt)   Diag().fanExpand.fetch_add(fanExpCnt, std::memory_order_relaxed);
+		if (fanExpCnt) Diag().fanExpand.fetch_add(fanExpCnt, std::memory_order_relaxed);
 	} else {
 		++m_replayClSeqCount;
 		if (!anyRepHudCapture && ((m_repDiagCounter++ & 127u) == 0u)) {

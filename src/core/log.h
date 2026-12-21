@@ -16,7 +16,6 @@ enum class LifecycleEvent : uint8_t {
 	TdrDetected,
 	TdrRecovered,
 	Degrade,
-	HookFault,
 	VaTrim,
 	F8Readback,
 	Shutdown,

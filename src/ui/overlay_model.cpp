@@ -555,7 +555,6 @@ void ApplySettingToggle(int32_t row, bool persistNow)
 		break;
 	case SettingId::Telemetry:
 		g_cfg.telemetry = !g_cfg.telemetry;
-		g_cfg.autoHitchReport = g_cfg.telemetry;
 		LogInfo("OverlayMenu: Telemetry=%d", g_cfg.telemetry ? 1 : 0);
 		break;
 	default:
@@ -576,7 +575,6 @@ void ApplySettingSegment(int32_t row, int32_t segIdx, bool persistNow)
 		if (segIdx < 0) segIdx = 0;
 		if (segIdx > 2) segIdx = 2;
 		g_cfg.language = static_cast<uint8_t>(segIdx);
-		g_cfg.english  = (g_cfg.language == 1u);
 		LogInfo("OverlayMenu: Language=%s", (g_cfg.language == 2u) ? "ZH" : (g_cfg.language == 1u ? "EN" : "RU"));
 		if (persistNow) SaveConfig();
 	}

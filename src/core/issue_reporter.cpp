@@ -6,7 +6,6 @@ namespace mc {
 void IssueReportRecordGpuInfo(const char *, uint32_t, uint32_t, uint32_t) {}
 void IssueReportRecordFrameTiming(const HitchFrameSample &, bool) {}
 void IssueReportNotifyDeviceReset() {}
-void IssueReportSubmitAsync(const char *) {}
 void IssueReportSubmitWithDumpAsync(const char *, const char *, bool) {}
 void IssueReportPollChatStatus() {}
 void IssueReportNotifyCrashImmediate(const char *) {}
@@ -671,37 +670,6 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused)
 		        static_cast<unsigned long long>(s.frameId),
 		        s.dtMs, s.execMs, s.presMs, s.simMs, s.cmdBytes / 1024u,
 		        s.dRb, s.dFull, s.dNoow, s.dFnt);
-	}
-}
-
-void IssueReportSubmitAsync(const char *descriptionAnsi)
-{
-	const ULONGLONG now = GetTickCount64();
-	if (g_uploading.load(std::memory_order_acquire)) {
-		SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Report is already being sent, please wait...");
-		return;
-	}
-	if (g_lastSubmitTick != 0 && (now - g_lastSubmitTick) < kMinIntervalMs) {
-		SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Please wait a few seconds before sending another report.");
-		return;
-	}
-	if (!g_uploading.exchange(true, std::memory_order_acq_rel)) {
-		g_lastSubmitTick = now;
-		RequestFrameDump();
-
-		auto *args = new WorkerArgs();
-		args->descUtf8 = (descriptionAnsi && descriptionAnsi[0])
-			? Ansi1251ToUtf8(descriptionAnsi)
-			: std::string("(no description)");
-		SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Capturing frame dump and sending report...");
-		HANDLE th = CreateThread(nullptr, 0, &ReportWorkerProc, args, 0, nullptr);
-		if (th) {
-			CloseHandle(th);
-		} else {
-			delete args;
-			g_uploading.store(false, std::memory_order_release);
-			SendSampChatInfo("-> ModernCore: failed to start report thread.");
-		}
 	}
 }
 

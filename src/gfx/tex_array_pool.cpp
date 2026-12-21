@@ -2,7 +2,6 @@
 #include "tex_array_pool.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
-#include "../core/render_debug.h"
 
 #include <algorithm>
 
@@ -74,13 +73,8 @@ void TexArrayPool::TrimUnused(bool aggressive)
 		}
 	}
 	if (!aggressive || freedEmpty > 0u) {
-		if (freedEmpty > 0u) {
+		if (freedEmpty > 0u)
 			++m_epoch;
-			if (mc::IsRenderDebugRecording()) {
-				LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
-				mc::RenderDebugRecordPoolEvent({ q.QuadPart, 0u, m_epoch, freedEmpty, 0u, 5u });
-			}
-		}
 		return;
 	}
 
@@ -94,10 +88,6 @@ void TexArrayPool::TrimUnused(bool aggressive)
 	}
 	m_buckets.clear();
 	++m_epoch;
-	if (mc::IsRenderDebugRecording()) {
-		LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
-		mc::RenderDebugRecordPoolEvent({ q.QuadPart, 0u, m_epoch, 0u, 0u, 5u });
-	}
 }
 
 bool TexArrayPool::AllocBucket(Bucket &b)
@@ -153,10 +143,6 @@ bool TexArrayPool::AllocBucket(Bucket &b)
 	b.tex      = newTex;
 	b.srv      = newSrv;
 	b.capacity = cap;
-	if (mc::IsRenderDebugRecording()) {
-		LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
-		mc::RenderDebugRecordPoolEvent({ q.QuadPart, 0u, b.key.w, b.key.h, cap, 1u });
-	}
 	QueryPerformanceCounter(&t1);
 	QueryPerformanceFrequency(&fq);
 	if (fq.QuadPart > 0) {
@@ -370,10 +356,6 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 				? static_cast<uint16_t>(validMips)
 				: cachedMips;
 			if (!promotedMips && m_buckets[ent.handle.bucketId].key.mips != useMips) {
-				if (mc::IsRenderDebugRecording()) {
-					LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
-					mc::RenderDebugRecordPoolEvent({ q.QuadPart, uniqueKey, m_buckets[ent.handle.bucketId].key.mips, useMips, 0u, 2u });
-				}
 				auto &oldB = m_buckets[ent.handle.bucketId];
 				oldB.freeSlices.push_back(ent.handle.sliceIdx);
 				if (oldB.used > 0u && oldB.freeSlices.size() >= oldB.used) oldB.emptySinceFrame = m_frameNum;
@@ -382,10 +364,6 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 				mc::DebugSessionRecordTexPoolEvent(3u);
 			} else {
 				if (ent.rev != contentRev) {
-					if (mc::IsRenderDebugRecording()) {
-						LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
-						mc::RenderDebugRecordPoolEvent({ q.QuadPart, uniqueKey, ent.rev, contentRev, 0u, 3u });
-					}
 					if (promotedMips) {
 						D3D11_TEXTURE2D_DESC rtd{}; srcTex->GetDesc(&rtd);
 						CopyWithGpuMipGen(m_buckets[ent.handle.bucketId], ent.handle.sliceIdx, srcTex, rtd.Format);
@@ -539,23 +517,11 @@ void TexArrayPool::Evict(uint64_t uniqueKey)
 	EraseSlot(slot);
 	++m_epoch;
 	mc::DebugSessionRecordTexPoolEvent(4u);
-	if (mc::IsRenderDebugRecording()) {
-		LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
-		mc::RenderDebugRecordPoolEvent({ q.QuadPart, uniqueKey, m_epoch, 0u, 0u, 4u });
-	}
 }
 
 ID3D11ShaderResourceView *TexArrayPool::BucketSrv(uint32_t bucketId) const
 {
 	return (bucketId < m_buckets.size()) ? m_buckets[bucketId].srv : nullptr;
-}
-
-uint32_t TexArrayPool::TotalSlicesUsed() const
-{
-	uint32_t total = 0;
-	for (const auto &b : m_buckets)
-		total += b.used - static_cast<uint32_t>(b.freeSlices.size());
-	return total;
 }
 
 } // namespace mc::gfx

@@ -433,13 +433,11 @@ public:
 	void                 SubmitRetainedIm3DBatch(const RetainedFrameEnv &env, const WorldIm3DVertex *verts, uint32_t vertCount,
 	                                             const uint32_t *indices, uint32_t indexCount,
 	                                             const Im3DDrawSubmit *draws, uint32_t drawCount);
-	void                 SubmitRetainedMotionDeltas(const GpuMotionDelta *deltas, uint32_t count);
 	void                 PatchSubmittedMotionDeltas(const GpuMotionDelta *deltas, uint32_t count);
 	void                 SetPassthroughMotionId(uint32_t motionId);
 	uint32_t             PushPassthroughMotionId(uint32_t motionId);
 	void                 PopPassthroughMotionId(uint32_t prevMotionId) { SetPassthroughMotionId(prevMotionId); }
 	uint32_t             CurPassthroughMotionId() const { return m_curPassthroughMotionId; }
-	void                 SetPassthroughBounds(const float sphere[4], uint32_t boundFlags);
 	void                 SetRadarTransform(float cx, float cy, float rx, float ry, uint32_t mode);
 	void                 RecordRetainedEvictTex(uint64_t texKey);
 	bool                 GetLast3DEyePos(float outEye[3]);

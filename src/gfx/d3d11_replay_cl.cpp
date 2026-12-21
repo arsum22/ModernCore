@@ -5,7 +5,6 @@
 #include "../core/config.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
-#include "../core/render_debug.h"
 #include <algorithm>
 #include <math.h>
 #include <stddef.h>
@@ -794,7 +793,7 @@ bool D3D11Executor::TryExecuteReplayCl(const FrameCmdBuffer &buf, bool isReplay,
                                        float radarDYaw, bool &outDirectToBb)
 {
 	outDirectToBb = false;
-	if (!isReplay || !m_replayCl || dumping || mc::IsRenderDebugRecording())
+	if (!isReplay || !m_replayCl || dumping)
 		return false;
 	ID3D11RenderTargetView *wantRtv = m_replayClDirectBb ? overrideMainRtv : mainRtv;
 	const bool curLivePose = mc::retained::HasLocalLivePose();

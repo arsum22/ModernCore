@@ -128,8 +128,6 @@ void RawInputThread::ObserveRawInputPacket(const RAWINPUT *ri)
 	if (relMove) {
 		InterlockedExchangeAdd(&m_simDx, m.lLastX);
 		InterlockedExchangeAdd(&m_simDy, m.lLastY);
-		InterlockedExchangeAdd(&m_renderDx, m.lLastX);
-		InterlockedExchangeAdd(&m_renderDy, m.lLastY);
 		uint32_t seq = m_rawSeq.load(std::memory_order_relaxed);
 		for (;;) {
 			if (seq & 1u) {
@@ -249,18 +247,6 @@ void RawInputThread::DrainSimMouse(int32_t &dx, int32_t &dy, uint32_t &latchedBu
 	dx             = static_cast<int32_t>(InterlockedExchange(&m_simDx, 0));
 	dy             = static_cast<int32_t>(InterlockedExchange(&m_simDy, 0));
 	latchedButtons = static_cast<uint32_t>(InterlockedExchange(&m_latchMask, 0));
-}
-
-void RawInputThread::ResetRenderAccum()
-{
-	InterlockedExchange(&m_renderDx, 0);
-	InterlockedExchange(&m_renderDy, 0);
-}
-
-void RawInputThread::ReadRenderDelta(int32_t &dx, int32_t &dy) const
-{
-	dx = static_cast<int32_t>(InterlockedCompareExchange(const_cast<volatile long *>(&m_renderDx), 0, 0));
-	dy = static_cast<int32_t>(InterlockedCompareExchange(const_cast<volatile long *>(&m_renderDy), 0, 0));
 }
 
 } // namespace mc::input

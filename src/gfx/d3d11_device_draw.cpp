@@ -681,12 +681,6 @@ void ProxyD3D11Device9::SubmitRetainedIm3DBatch(const RetainedFrameEnv &env, con
 	}
 }
 
-void ProxyD3D11Device9::SubmitRetainedMotionDeltas(const GpuMotionDelta *deltas, uint32_t count)
-{
-	if (!deltas || count == 0) return;
-	Cmd().SetMotionDeltas(deltas, count);
-}
-
 void ProxyD3D11Device9::PatchSubmittedMotionDeltas(const GpuMotionDelta *deltas, uint32_t count)
 {
 	if (!deltas || count == 0 || !m_curCmd) return;
@@ -708,16 +702,6 @@ uint32_t ProxyD3D11Device9::PushPassthroughMotionId(uint32_t motionId)
 		Cmd().Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ motionId });
 	}
 	return prev;
-}
-
-void ProxyD3D11Device9::SetPassthroughBounds(const float sphere[4], uint32_t boundFlags)
-{
-	CmdSetPassthroughBounds pay{};
-	if ((boundFlags & kPassBoundValid) != 0u && sphere) {
-		memcpy(pay.sphere, sphere, sizeof(pay.sphere));
-		pay.valid = boundFlags;
-	}
-	Cmd().Emit(CmdOp::SetPassthroughBounds, pay);
 }
 
 void ProxyD3D11Device9::SetRadarTransform(float cx, float cy, float rx, float ry, uint32_t mode)

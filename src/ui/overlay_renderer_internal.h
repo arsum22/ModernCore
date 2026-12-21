@@ -106,8 +106,6 @@ public:
 	void PushHorizShadow(float x, float y, float w, float h, uint32_t col);
 	void PushRoundRect(float x, float y, float w, float h, float rad, uint32_t col);
 	void PushRoundBorder(float x, float y, float w, float h, float rad, float strokeW, uint32_t col);
-	void PushCircle(float cx, float cy, float r, uint32_t col);
-	void PushCircleBorder(float cx, float cy, float r, float strokeW, uint32_t col);
 	void PushSocialIcon(int32_t iconIdx, float x, float y, float sz, uint32_t col);
 	void PushFlagIcon(int32_t flagIdx, float x, float y, float w, float h, uint32_t col);
 
@@ -131,7 +129,7 @@ public:
 private:
 	float PushBitmapHudLine(UINT sw, UINT sh, float bottomY, const char *line, uint32_t labelOverrideCol = 0u,
 	                        int tgLinkStart = -1, int tgLinkLen = 0, bool tgHovered = false);
-	void  RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, bool debugHud);
+	void  RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t);
 	void  RecordDrawCommands(ID3D11DeviceContext *target, ID3D11RenderTargetView *bbRtv,
 	                         ID3D11Buffer *vb, UINT sw, UINT sh, UINT drawVertCount) const;
 
@@ -167,8 +165,6 @@ private:
 	std::unordered_map<uint32_t, GlyphMetric> m_glyphs;
 	std::vector<UiVert>       m_verts;
 	char                      m_hudLine[128]     = {};
-	char                      m_hudDbgLine1[128] = {};
-	char                      m_hudDbgLine2[128] = {};
 
 	struct TooltipWrapCache {
 		int32_t  row        = -1;
@@ -185,9 +181,7 @@ private:
 	};
 	TooltipWrapCache          m_tipCache{};
 	ULONGLONG                 m_lastHudTick      = 0u;
-	bool                      m_lastDebugHud     = false;
 	bool                      m_lastTgHovered    = false;
-	bool                      m_hudDbgHasErr     = false;
 	UINT                      m_vbCachedCount    = 0u;
 	UINT                      m_vbCacheSw        = 0u;
 	UINT                      m_vbCacheSh        = 0u;

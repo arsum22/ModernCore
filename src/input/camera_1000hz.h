@@ -252,10 +252,6 @@ public:
 	bool    IsRtLocalAiming() const { return m_rtLocalAimActive; }
 	void    ResetRtLocalAim() const { m_rtLocalAim[0] = m_rtLocalAim[1] = m_rtLocalAim[2] = 0.0f; m_rtLocalAim[3] = 1.0f; m_rtLocalAimActive = false; }
 
-	// [SimThread] On-demand /mc debug camera+subtick trace capture -> ModernCore_camdebug.log.
-	bool ToggleDebugCapture(uint32_t durationSec = 8u);
-	void PollDebugCapture();
-
 private:
 	Camera1000Hz() = default;
 
