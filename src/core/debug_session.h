@@ -117,6 +117,7 @@ void DebugSessionRecordExecSlow(uint32_t frameSeq, bool isReplay, float totMs, f
                                 float retRMs, float retSMs, float retIMs, float retWMs,
                                 uint32_t passDraws, uint32_t arenaKB);
 void DebugSessionExtraReset(bool manual = true, bool sampleStacks = true);
+void DebugSessionExtraSnapshotWindowOnSimThread();
 void DebugSessionExtraAppendFlags(std::string &out, int &flags);
 void DebugSessionExtraAppendReport(std::string &out);
 // Pose/skin/weapon/vehicle glitch forensics (kind: 0=PED, 1=SKIN, 2=WEAP, 3=VEH) & World2D/HUD reproj forensics (evKind: 0=supHud, 1=xhairGuard, 2=clOverflow, 3=tagged).

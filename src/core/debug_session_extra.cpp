@@ -161,6 +161,8 @@ SRWLOCK       g_resetLock = SRWLOCK_INIT;
 ResetEventRec g_resetRing[kMaxResetRecs]{};
 uint32_t      g_resetTotal = 0u;
 std::atomic<void *> g_debugHwnd{ nullptr };
+std::atomic<uintptr_t> g_snapTopWndProc{ 0u };
+std::atomic<bool>      g_snapTopWndProcReady{ false };
 
 // Zero-overhead lock-free forensic counters (reset on DebugSessionExtraReset, updated only while active).
 std::atomic<uint64_t> g_presSync0{ 0 }, g_presSync1{ 0 }, g_presTearOn{ 0 }, g_presTearOff{ 0 };
@@ -226,6 +228,8 @@ std::atomic<bool> g_simInPaceSleep{ false };
 
 void DebugSessionExtraReset(bool manual, bool sampleStacks)
 {
+	g_snapTopWndProc.store(0u, std::memory_order_relaxed);
+	g_snapTopWndProcReady.store(false, std::memory_order_release);
 	AcquireSRWLockExclusive(&g_extraLock);
 	g_fontBucketCnt = 0;
 	g_texBucketCnt  = 0;
@@ -727,6 +731,77 @@ void DebugSessionRecordW2dEvent(uint8_t evKind, bool isRhw, bool isVertsOnly, fl
 		}
 	}
 	ReleaseSRWLockExclusive(&g_extraLock);
+}
+
+namespace {
+
+bool IsExecMemAddr(uintptr_t addr) noexcept
+{
+	if (addr < 0x10000u) return false;
+	MEMORY_BASIC_INFORMATION mbi{};
+	if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) return false;
+	if (mbi.State != MEM_COMMIT) return false;
+	const DWORD p = mbi.Protect & 0xFFu;
+	return (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u &&
+	       (p == PAGE_EXECUTE || p == PAGE_EXECUTE_READ ||
+	        p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY);
+}
+
+bool IsJumpChainExecutableSeh(const void *entry) noexcept
+{
+	__try {
+		uintptr_t cur = reinterpret_cast<uintptr_t>(entry);
+		for (int hop = 0; hop < 8; ++hop) {
+			if (!IsExecMemAddr(cur)) return false;
+			const auto *b = reinterpret_cast<const uint8_t *>(cur);
+			if (b[0] == 0xE9u) {
+				int32_t rel = 0;
+				memcpy(&rel, b + 1, 4);
+				cur = cur + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(rel));
+				continue;
+			}
+			if (b[0] == 0xFFu && b[1] == 0x25u) {
+				uint32_t slot = 0u;
+				memcpy(&slot, b + 2, 4);
+				if (slot < 0x10000u) return false;
+				uintptr_t dst = 0u;
+				memcpy(&dst, reinterpret_cast<const void *>(static_cast<uintptr_t>(slot)), sizeof(dst));
+				cur = dst;
+				continue;
+			}
+			return true;
+		}
+		return IsExecMemAddr(cur);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+LONG_PTR SafeQueryTopWndProcSeh(HWND hwnd)
+{
+	using GetWndLongFn = LONG(WINAPI *)(HWND, int);
+	__try {
+		if (!hwnd || !IsWindow(hwnd)) return 0;
+		if (GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) return 0;
+		HMODULE user32 = GetModuleHandleW(L"user32.dll");
+		if (!user32) return 0;
+		const bool isUni = IsWindowUnicode(hwnd) != FALSE;
+		auto *raw = GetProcAddress(user32, isUni ? "GetWindowLongW" : "GetWindowLongA");
+		if (!raw || !IsJumpChainExecutableSeh(reinterpret_cast<const void *>(raw))) return 0;
+		return static_cast<LONG_PTR>(reinterpret_cast<GetWndLongFn>(raw)(hwnd, GWLP_WNDPROC));
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return 0;
+	}
+}
+
+} // namespace
+
+void DebugSessionExtraSnapshotWindowOnSimThread()
+{
+	HWND hwnd = static_cast<HWND>(g_debugHwnd.load(std::memory_order_acquire));
+	const LONG_PTR proc = SafeQueryTopWndProcSeh(hwnd);
+	g_snapTopWndProc.store(static_cast<uintptr_t>(proc), std::memory_order_relaxed);
+	g_snapTopWndProcReady.store(hwnd != nullptr, std::memory_order_release);
 }
 
 void DebugSessionExtraAppendFlags(std::string &out, int &flags)
@@ -1248,9 +1323,8 @@ void DebugSessionExtraAppendReport(std::string &out)
 			            r.windowed ? 1 : 0, r.fse ? 1 : 0, r.hr, r.reason);
 			out += line;
 		}
-		if (hwnd && IsWindow(hwnd)) {
-			const LONG_PTR topProc = IsWindowUnicode(hwnd) ? GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
-			                                               : GetWindowLongPtrA(hwnd, GWLP_WNDPROC);
+		if (g_snapTopWndProcReady.load(std::memory_order_acquire)) {
+			const uintptr_t topProc = g_snapTopWndProc.load(std::memory_order_relaxed);
 			char procMod[96] = "unknown";
 			HMODULE hTop = nullptr;
 			if (topProc && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -1259,7 +1333,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 				char fullPath[MAX_PATH]{};
 				if (GetModuleFileNameA(hTop, fullPath, MAX_PATH) > 0u) {
 					const char *base = strrchr(fullPath, '\\');
-					const uintptr_t off = static_cast<uintptr_t>(topProc) - reinterpret_cast<uintptr_t>(hTop);
+					const uintptr_t off = topProc - reinterpret_cast<uintptr_t>(hTop);
 					_snprintf_s(procMod, sizeof(procMod), _TRUNCATE, "%s+0x%X",
 					            base ? (base + 1) : fullPath, static_cast<unsigned>(off));
 				}
@@ -1275,7 +1349,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 				}
 			}
 			_snprintf_s(line, sizeof(line), _TRUNCATE, "  InputFKeys: topWndProc=%s (0x%08X)%s\n",
-			            procMod, static_cast<unsigned>(static_cast<uintptr_t>(topProc)),
+			            procMod, static_cast<unsigned>(topProc),
 			            fStr.empty() ? " (none)" : fStr.c_str());
 			out += line;
 		}
