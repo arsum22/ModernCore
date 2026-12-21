@@ -308,6 +308,32 @@ lib /nologo /out:"build\obj\moderncore_test.lib" "build\obj_test\*.obj" || exit 
     }
     Write-Host ("  [PASS] All {0} test suites PASSED in {1:N1}s (compile {2:N1}s, link {3:N1}s, run {4:N1}s)" -f `
         $tests.Count, $sw.Elapsed.TotalSeconds, $swCompile.Elapsed.TotalSeconds, $swLink.Elapsed.TotalSeconds, $swRun.Elapsed.TotalSeconds) -ForegroundColor Green
+
+    # Phase 4: Run Python tool unit test suites (tools/ and tools/visual_audit/).
+    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $pyCmd) { $pyCmd = Get-Command py -ErrorAction SilentlyContinue }
+    if (-not $pyCmd) {
+        Write-Host "  [FAIL] Python interpreter not found for tools/ unit tests." -ForegroundColor Red
+        exit 1
+    }
+    $swPy = [Diagnostics.Stopwatch]::StartNew()
+    Push-Location $RepoRoot
+    try {
+        foreach ($pyDir in @("tools", "tools/visual_audit")) {
+            Write-Host "  [PYTHON] unittest discover -s $pyDir ..." -ForegroundColor Gray
+            $pyArgs = if ($pyCmd.Name -eq "py.exe") { @("-3", "-m", "unittest", "discover", "-s", $pyDir, "-p", "test_*.py") }
+                      else { @("-m", "unittest", "discover", "-s", $pyDir, "-p", "test_*.py") }
+            & $pyCmd.Source @pyArgs
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "  [FAIL] Python unit tests in $pyDir failed (exit=$LASTEXITCODE)" -ForegroundColor Red
+                exit $LASTEXITCODE
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+    $swPy.Stop()
+    Write-Host ("  [PASS] Python tool unit tests (tools/ + tools/visual_audit/) PASSED in {0:N1}s" -f $swPy.Elapsed.TotalSeconds) -ForegroundColor Green
 }
 
 function Parse-BenchMetrics([string]$Text) {

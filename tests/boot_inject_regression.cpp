@@ -552,7 +552,7 @@ void Test4_LiveModernCoreEndToEnd()
 {
 	const char *asiPath = "build\\ModernCore.asi";
 	if (GetFileAttributesA(asiPath) == INVALID_FILE_ATTRIBUTES) {
-		printf("[SKIP] Test4 E2E: %s not built yet\n", asiPath);
+		Check(false, "Test4 E2E: %s not found (build ModernCore.asi before running boot_inject_regression)", asiPath);
 		return;
 	}
 	RunE2eSubprocess("--e2e-early", "e2e_early", asiPath);

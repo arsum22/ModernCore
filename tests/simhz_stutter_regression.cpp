@@ -237,8 +237,6 @@ SimRunResult SimulateSubtick(uint32_t simHz, uint32_t effPedHz, int64_t origIdle
 	const int64_t simInterval    = (std::max)(minSafeTicks, kQpcFreq / static_cast<int64_t>(effPedHz));
 	const int64_t gridInterval   = (std::min)(simInterval, renderInterval);
 	const int     maxSubticks    = (std::min)(64, (std::max)(2, static_cast<int>(effPedHz / simHz) + 2));
-	const int64_t spinGuard      = (kQpcFreq * 600LL) / 1000000LL;
-	const int64_t minSleep       = (kQpcFreq * 1000LL) / 1000000LL;
 	const int64_t endQpc         = kQpcFreq; // 1.0s
 
 	int64_t nowQpc = 0, nextSimQpc = 0, nextRenderQpc = 0, lastTimerQpc = 0;
@@ -253,7 +251,8 @@ SimRunResult SimulateSubtick(uint32_t simHz, uint32_t effPedHz, int64_t origIdle
 			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks);
 		if (step.waitTargetQpc > nowQpc) {
 			const int64_t rem = step.waitTargetQpc - nowQpc;
-			if (rem > minSleep) kernelSleepQpc += (rem - spinGuard);
+			const auto plan = mc::sim::ComputePacerWaitPlan(rem, kQpcFreq, true);
+			if (plan.shouldSleep) kernelSleepQpc += (rem - plan.spinGuardQpc);
 			nowQpc = step.waitTargetQpc;
 		}
 		if (step.dueForRender) {

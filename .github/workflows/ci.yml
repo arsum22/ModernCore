@@ -65,6 +65,14 @@ jobs:
           )
           echo OK: ran !RAN! unit test suite(s).
 
+      - name: Run Python tool unit tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tools -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/visual_audit -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Stage dev build artifact & SHA-256
         shell: pwsh
         run: |
