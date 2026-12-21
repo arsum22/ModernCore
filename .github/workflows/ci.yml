@@ -50,6 +50,7 @@ jobs:
       - name: Build & run unit tests (C++ parallel + Python)
         shell: cmd
         run: |
+          python -m pip install --quiet numpy || exit /b 1
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\check_pipeline.ps1 tests || exit /b 1
 
       - name: Stage dev build artifact & SHA-256
