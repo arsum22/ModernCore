@@ -231,10 +231,11 @@ void ApplyMenuCursorLock(bool lock)
 					PatchBytes(gta::kPadMouseLock3, cur541DF5, kNop5, 5);
 					PatchBytes(gta::kPadMouseLock1, cur53F417, kNop5, 5);
 					PatchBytes(gta::kPadMouseLock2, cur53F41F, kSkip4, 4);
-					// Never clobber an external E9/EB/FF detour at RsMouseSetPos (0x006194A0).
-					const bool safe6194A0 = (cur6194A0[0] != 0xE9u && cur6194A0[0] != 0xEBu &&
-					                         cur6194A0[0] != 0xFFu && cur6194A0[0] != 0xC3u);
-					g_patched6194A0 = safe6194A0 && PatchBytes(gta::kRsMouseSetPos, cur6194A0, kRet1, 1);
+					// Vanilla GTA:SA 1.0 US RsMouseSetPos (0x006194A0) is a 5-byte tail-jump `E9 4B BF 12 00`
+					// (`jmp psMouseSetPos`). Replacing only byte 0 (`E9 -> C3`) matches SA-MP's own cursor lock
+					// and preserves bytes 1..4 (vanilla target or external detour rel32) intact on restore.
+					g_patched6194A0 = (cur6194A0[0] != 0xC3u) &&
+					                  PatchBytes(gta::kRsMouseSetPos, cur6194A0, kRet1, 1);
 					__try {
 						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaX) = 0;
 						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaY) = 0;
