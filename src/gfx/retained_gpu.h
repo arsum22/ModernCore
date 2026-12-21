@@ -202,7 +202,7 @@ public:
 	static constexpr uint32_t kHiZMips             = 7u;
 	static constexpr uint32_t kMaxMotionEntities   = 2048u;
 	static constexpr uint32_t kFrameCbSlots        = 128u;
-	uint32_t FrameMaxDraws() const { return m_useDefaultSrvRing ? kFrameMaxDrawsVirt : kFrameMaxDraws; }
+	uint32_t FrameMaxDraws() const { return (m_useDefaultSrvRing || m_isLowEndIgpu) ? kFrameMaxDrawsVirt : kFrameMaxDraws; }
 
 	struct CpuHiZSnapshot {
 		bool      valid       = false;

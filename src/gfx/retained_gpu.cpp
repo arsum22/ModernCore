@@ -53,7 +53,8 @@ bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool
 	m_ringCount         = m_useDefaultSrvRing ? 4u : kRingCount;
 	m_isLowEndIgpu      = isLowEndIgpu;
 	if (isVirtualGpu || isLowEndIgpu) m_anisoTier = 0u;
-	m_texPool.Init(m_dev, m_ctx, isVirtualGpu);
+	// Use compact Texture2DArray buckets and skip BGRA8 GenerateMips bloat on Intel/low-VRAM iGPUs too (fixes 0x887A0020 TDR on Rodina/Arizona).
+	m_texPool.Init(m_dev, m_ctx, isVirtualGpu || isLowEndIgpu);
 
 	// Default-pool Mega-VB (32 MB) + Mega-IB (16 MB): zero persistent CPU VA.
 	// BindFlags + ALLOW_RAW_VIEWS enable ByteAddressBuffer vertex/index pulling for GPU Super-Bucket Mega-Draw.

@@ -597,7 +597,7 @@ public:
 	void BlitCursorOverlay(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
 	                       ID3D11ShaderResourceView *cursorSrv, int dstX, int dstY, UINT curW, UINT curH);
 	void GetGpuBreakdownMs(float outMs[5]) const;
-	bool IsVirtualGpu() const { return m_isVirtualGpu; } bool IsHybridGpu() const { return m_isHybridGpu.load(std::memory_order_relaxed); } bool IsDiscreteGpu() const { return m_isDiscreteGpu; }
+	bool IsVirtualGpu() const { return m_isVirtualGpu; } bool IsHybridGpu() const { return m_isHybridGpu.load(std::memory_order_relaxed); } bool IsDiscreteGpu() const { return m_isDiscreteGpu; } bool IsLowEndIgpu() const { return m_isLowEndIgpu; }
 	void SetHybridGpu(bool hybrid) { m_isHybridGpu.store(hybrid, std::memory_order_relaxed); }
 	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
 	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; }
@@ -729,7 +729,7 @@ private:
 	WorldTextGpuRenderer  m_worldText;
 	HbaoPass              m_hbao;
 	World2DReproj         m_world2d;
-	bool                  m_retainedReady = false, m_isVirtualGpu = false, m_isAppleMetal = false, m_isDiscreteGpu = false, m_adapterHasOutputs = false;
+	bool                  m_retainedReady = false, m_isVirtualGpu = false, m_isAppleMetal = false, m_isDiscreteGpu = false, m_isLowEndIgpu = false, m_adapterHasOutputs = false;
 	std::atomic<bool>     m_isHybridGpu{false};
 	LUID                  m_adapterLuid{};
 	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u;
