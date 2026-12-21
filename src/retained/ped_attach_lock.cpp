@@ -343,7 +343,7 @@ bool ExtractPedHierarchy(const uint8_t *ped, const rw::RpHAnimHierarchy *&outHie
 		    atomic->object.object.parent && reinterpret_cast<uintptr_t>(atomic->object.object.parent) >= 0x10000u) {
 			const auto *atmFr = static_cast<const rw::RwFrame *>(atomic->object.object.parent);
 			auto fnGetLtm = reinterpret_cast<RwFrameGetLtmFn>(gta::kRwFrameGetLtm);
-			const rw::RwMatrix *ltm = ((atmFr->object.privateFlags & 0x03u) == 0u)
+			const rw::RwMatrix *ltm = rw::IsFrameLtmClean(atmFr)
 				? &atmFr->ltm : fnGetLtm(const_cast<rw::RwFrame *>(atmFr));
 			if (!ltm) return false;
 			outHier   = hier;
@@ -384,7 +384,7 @@ void SampleRemotePedsSeh(uint64_t frameId)
 				for (uint32_t b = 0; b < nBones; ++b) {
 					rw::RwFrame *nf = hier->pNodeInfo[b].pFrame;
 					const rw::RwMatrix *ltm = (nf && reinterpret_cast<uintptr_t>(nf) >= 0x10000u)
-						? (((nf->object.privateFlags & 0x03u) == 0u) ? &nf->ltm : fnGetLtm(nf))
+						? (rw::IsFrameLtmClean(nf) ? &nf->ltm : fnGetLtm(nf))
 						: &atmLtm;
 					ExtractNodePose(ltm ? *ltm : atmLtm, tmpBones[b]);
 				}

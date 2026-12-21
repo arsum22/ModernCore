@@ -12,6 +12,7 @@
 #include "motion_tracker.h"
 #include "ped_attach_lock.h"
 #include "ped_skin_batch.h"
+#include "ped_skin_pack.h"
 #include "world2d_anchors.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
@@ -122,7 +123,7 @@ void SampleRwLightsNoSeh(RwLightSnap &out)
 		}
 		if (pDir->object.object.parent) {
 			auto *lFr = static_cast<rw::RwFrame *>(pDir->object.object.parent);
-			const rw::RwMatrix *lLtm = ((lFr->object.privateFlags & 0x03u) == 0u) ? &lFr->ltm : fnGetLtm(lFr);
+			const rw::RwMatrix *lLtm = rw::IsFrameLtmClean(lFr) ? &lFr->ltm : fnGetLtm(lFr);
 			if (lLtm) {
 				out.dir[0] = lLtm->at.x;
 				out.dir[1] = lLtm->at.y;
@@ -140,7 +141,7 @@ void SampleRwLightsNoSeh(RwLightSnap &out)
 		    !(l->object.object.flags & rw::kRpLightAtomicsFlag) || !l->object.object.parent)
 			continue;
 		auto *fr = static_cast<rw::RwFrame *>(l->object.object.parent);
-		const rw::RwMatrix *lm = ((fr->object.privateFlags & 0x03u) == 0u) ? &fr->ltm : fnGetLtm(fr);
+		const rw::RwMatrix *lm = rw::IsFrameLtmClean(fr) ? &fr->ltm : fnGetLtm(fr);
 		const float w = (std::max)((std::max)(l->color.r, l->color.g), l->color.b);
 		if (!lm || !(w > 0.0f)) continue;
 		sumDir[0] += w * lm->at.x; sumDir[1] += w * lm->at.y; sumDir[2] += w * lm->at.z; wSum += w;
@@ -573,7 +574,7 @@ bool TryCaptureSeh(rw::RpAtomic *atomic, uint32_t flags, bool isDn, bool isBuild
 		return TryCaptureBuildingAtomic(atomic, flags, isDn, isBuildingPipe, isCarPipe, isMatFxPipe);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		if (++g_sehFaults >= 3)
-			SentinelStepDown("LeafCapture SEH fault threshold -> L2 passthrough");
+			SentinelStepDownTo(DegradeLevel::kL2Passthrough, "LeafCapture SEH fault threshold -> L2 passthrough");
 		return false;
 	}
 }
@@ -756,12 +757,16 @@ void *__cdecl hkRpClumpRender(void *clump)
 	++g_inClumpRender; void *ret = g_origClumpRender(clump); --g_inClumpRender; return ret;
 }
 
-bool TryCaptureSkinnedSeh(rw::RpAtomic *atomic)
+bool TryCaptureSkinnedSeh(void *self, rw::RpAtomic *atomic)
 {
 	if (!g_dev || !g_skinBatch || !ShouldCaptureSkinnedPed(g_cfg.retainedDynamic, SentinelLevel()) || !atomic ||
-	    !g_dev->IsRenderingToMainTarget())
+	    !g_dev->IsRenderingToMainTarget() || g_dev->HasCustomShadersBound())
 		return false;
 	__try {
+		if (self) {
+			const auto *privData = *reinterpret_cast<const uintptr_t *const *>(static_cast<const uint8_t *>(self) + 0x14);
+			if (!AreSkinPipelineCallbacksStock(privData)) return false;
+		}
 		if (!atomic->geometry) return false;
 		static int32_t s_atmOff = 0, s_geomOff = 0;
 		if (s_atmOff <= 0 || s_geomOff <= 0) {
@@ -775,7 +780,7 @@ bool TryCaptureSkinnedSeh(rw::RpAtomic *atomic)
 		if (!g_skinBatch->HasPending()) FlushIm3DBatch();
 		return g_skinBatch->CaptureSkinnedAtomic(g_dev, atomic, skin, hier);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		if (++g_sehFaults >= 3) SentinelStepDown("SkinnedCapture SEH fault threshold -> L2 passthrough");
+		if (++g_sehFaults >= 3) SentinelStepDownTo(DegradeLevel::kL2Passthrough, "SkinnedCapture SEH fault threshold -> L2 passthrough");
 		return false;
 	}
 }
@@ -817,7 +822,7 @@ void ValidatePrelightInstanceSeh(const void *node, const rw::RpGeometry &geom)
 			meshSerial   = geom.mesh->serialNum;
 		}
 	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-		if (++g_sehFaults == 3) SentinelStepDown("Invalid native prelight entries -> L2 passthrough");
+		if (++g_sehFaults == 3) SentinelStepDownTo(DegradeLevel::kL2Passthrough, "Invalid native prelight entries -> L2 passthrough");
 		return;
 	}
 	if (reason == PrelightSkip::ForeignCallbacks || reason == PrelightSkip::ForeignEntry) {
@@ -937,7 +942,7 @@ int32_t __cdecl hkSkinD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNod
 {
 	auto *atomic = (params && params->dataParam) ? static_cast<rw::RpAtomic *>(params->dataParam) : nullptr;
 	if (atomic) {
-		const bool captured = TryCaptureSkinnedSeh(atomic);
+		const bool captured = TryCaptureSkinnedSeh(self, atomic);
 		if (g_manualTrace.load(std::memory_order_relaxed) && g_dev) {
 			auto &stats = g_dev->SkinCaptureStats();
 			if (captured) ++stats.accepted;
