@@ -229,8 +229,18 @@ void UpdateAtomicVertCols(rw::RpAtomic *atomic, rw::CDNGeomExtension *ext, float
 	const uint16_t wDay   = static_cast<uint16_t>(256u - wNight);
 
 	if (!wNight || !wDay) {
-		const auto *src = wNight ? nightCols : dayCols;
-		if (src != dstCols) memcpy(dstCols, src, static_cast<size_t>(nVerts) * sizeof(rw::RwRGBA));
+		if (!wNight) {
+			if (dayCols != dstCols) memcpy(dstCols, dayCols, static_cast<size_t>(nVerts) * sizeof(rw::RwRGBA));
+		} else {
+			// Preserve dayCols.a (matches Retained GPU shaders: only RGB interpolates between day & night, #169).
+			for (int32_t i = 0; i < nVerts; ++i) {
+				const size_t off = static_cast<size_t>(i) * 4u;
+				dstCols[off + 0u] = nightCols[off + 0u];
+				dstCols[off + 1u] = nightCols[off + 1u];
+				dstCols[off + 2u] = nightCols[off + 2u];
+				dstCols[off + 3u] = dayCols[off + 3u];
+			}
+		}
 		if (needLock) unlock(geom);
 		return;
 	}
@@ -244,10 +254,12 @@ void UpdateAtomicVertCols(rw::RpAtomic *atomic, rw::CDNGeomExtension *ext, float
 	} bctx{ nightCols, dayCols, dstCols, wNight, wDay };
 	JobSystem::Instance().ParallelFor(static_cast<uint32_t>(nVerts), 4096u, [](uint32_t begin, uint32_t end, void *p) {
 		const auto &c = *static_cast<const DnBlendCtx *>(p);
-		const __m128i zero   = _mm_setzero_si128();
-		const __m128i vwN    = _mm_set1_epi16(static_cast<short>(c.wNight));
-		const __m128i vwD    = _mm_set1_epi16(static_cast<short>(c.wDay));
-		const __m128i vRound = _mm_set1_epi16(128);
+		const __m128i zero      = _mm_setzero_si128();
+		const __m128i vwN       = _mm_set1_epi16(static_cast<short>(c.wNight));
+		const __m128i vwD       = _mm_set1_epi16(static_cast<short>(c.wDay));
+		const __m128i vRound    = _mm_set1_epi16(128);
+		const __m128i vRgbMask  = _mm_set1_epi32(0x00FFFFFF);
+		const __m128i vAlphaMsk = _mm_set1_epi32(static_cast<int>(0xFF000000u));
 		uint32_t i = begin;
 		for (; i + 4u <= end; i += 4u) {
 			const size_t off = static_cast<size_t>(i) * 4u;
@@ -259,12 +271,15 @@ void UpdateAtomicVertCols(rw::RpAtomic *atomic, rw::CDNGeomExtension *ext, float
 			const __m128i nHi = _mm_unpackhi_epi8(dn16, zero);
 			const __m128i dHi = _mm_unpackhi_epi8(dd16, zero);
 			const __m128i rHi = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(nHi, vwN), _mm_mullo_epi16(dHi, vwD)), vRound), 8);
-			_mm_storeu_si128(reinterpret_cast<__m128i *>(c.dstCols + off), _mm_packus_epi16(rLo, rHi));
+			const __m128i blended = _mm_packus_epi16(rLo, rHi);
+			const __m128i out = _mm_or_si128(_mm_and_si128(blended, vRgbMask), _mm_and_si128(dd16, vAlphaMsk));
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(c.dstCols + off), out);
 		}
 		for (; i < end; ++i) {
 			const size_t off = static_cast<size_t>(i) * 4u;
-			for (size_t ch = 0; ch < 4u; ++ch)
+			for (size_t ch = 0; ch < 3u; ++ch)
 				c.dstCols[off + ch] = static_cast<uint8_t>((c.nightCols[off + ch] * c.wNight + c.dayCols[off + ch] * c.wDay + 128u) >> 8u);
+			c.dstCols[off + 3u] = c.dayCols[off + 3u];
 		}
 	}, &bctx);
 

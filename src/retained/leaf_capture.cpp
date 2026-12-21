@@ -134,14 +134,25 @@ void RecordDebugReject(rw::RpAtomic *atomic, const rw::RpGeometry *geom, uint8_t
 void SampleRwLightsNoSeh(RwLightSnap &out)
 {
 	out = RwLightSnap{};
+	auto fnGetLtm = reinterpret_cast<FrameGetLtmFn>(gta::kRwFrameGetLtm);
+	bool ambActive = false;
 	const rw::RpLight *pAmb = *reinterpret_cast<const rw::RpLight *const *>(gta::kLightAmbient);
 	if (pAmb && reinterpret_cast<uintptr_t>(pAmb) >= 0x10000u) {
 		if (pAmb->object.object.flags & rw::kRpLightAtomicsFlag) {
 			out.amb[0] = pAmb->color.r;
 			out.amb[1] = pAmb->color.g;
 			out.amb[2] = pAmb->color.b;
+			ambActive = true;
 		} else {
 			out.amb[0] = out.amb[1] = out.amb[2] = 0.0f;
+		}
+	}
+	if (!ambActive && g_dev) {
+		const DWORD d3dAmb = g_dev->AmbientColor();
+		if ((d3dAmb & 0x00FFFFFFu) != 0u) {
+			out.amb[0] = static_cast<float>((d3dAmb >> 16u) & 0xFFu) * (1.0f / 255.0f);
+			out.amb[1] = static_cast<float>((d3dAmb >>  8u) & 0xFFu) * (1.0f / 255.0f);
+			out.amb[2] = static_cast<float>((d3dAmb >>  0u) & 0xFFu) * (1.0f / 255.0f);
 		}
 	}
 	const rw::RpLight *pDir = *reinterpret_cast<const rw::RpLight *const *>(gta::kLightDirect);
@@ -152,13 +163,46 @@ void SampleRwLightsNoSeh(RwLightSnap &out)
 			out.sun[2] = pDir->color.b;
 		}
 		if (pDir->object.object.parent) {
-			static uint64_t s_sunFid = UINT64_MAX; static const void *s_sunParent = nullptr; static float s_sunDir[3] = { 0.0f, 0.0f, -1.0f };
-			const uint64_t fid = g_dev ? g_dev->CurrentFrameId() : 0u;
-			if (fid != s_sunFid || pDir->object.object.parent != s_sunParent) {
-				if (const rw::RwMatrix *lLtm = reinterpret_cast<FrameGetLtmFn>(gta::kRwFrameGetLtm)(static_cast<rw::RwFrame *>(pDir->object.object.parent))) { s_sunDir[0] = lLtm->at.x; s_sunDir[1] = lLtm->at.y; s_sunDir[2] = lLtm->at.z; }
-				s_sunFid = fid; s_sunParent = pDir->object.object.parent;
+			auto *lFr = static_cast<rw::RwFrame *>(pDir->object.object.parent);
+			const rw::RwMatrix *lLtm = ((lFr->object.privateFlags & 0x03u) == 0u) ? &lFr->ltm : fnGetLtm(lFr);
+			if (lLtm) {
+				out.dir[0] = lLtm->at.x;
+				out.dir[1] = lLtm->at.y;
+				out.dir[2] = lLtm->at.z;
 			}
-			out.dir[0] = s_sunDir[0]; out.dir[1] = s_sunDir[1]; out.dir[2] = s_sunDir[2];
+		}
+	}
+	// Sample up to 6 extra directional RpLights (CPointLights::GenerateLightsAffectingObject -> streetlamps/point lights
+	// affecting SA-MP Attach Objects & dynamic props, matching PedSkinBatcher, #174).
+	const rw::RpLight *const *pEx = reinterpret_cast<const rw::RpLight *const *>(gta::kLightExtraDirs);
+	float sumDir[3] = { 0.0f, 0.0f, 0.0f }, sumCol[3] = { 0.0f, 0.0f, 0.0f }, wSum = 0.0f;
+	for (int i = 0; i < 6; ++i) {
+		const rw::RpLight *l = pEx[i];
+		if (!l || reinterpret_cast<uintptr_t>(l) < 0x10000u ||
+		    !(l->object.object.flags & rw::kRpLightAtomicsFlag) || !l->object.object.parent)
+			continue;
+		auto *fr = static_cast<rw::RwFrame *>(l->object.object.parent);
+		const rw::RwMatrix *lm = ((fr->object.privateFlags & 0x03u) == 0u) ? &fr->ltm : fnGetLtm(fr);
+		const float w = (std::max)((std::max)(l->color.r, l->color.g), l->color.b);
+		if (!lm || !(w > 0.0f)) continue;
+		sumDir[0] += w * lm->at.x; sumDir[1] += w * lm->at.y; sumDir[2] += w * lm->at.z; wSum += w;
+		sumCol[0] += l->color.r;   sumCol[1] += l->color.g;   sumCol[2] += l->color.b;
+	}
+	if (wSum > 0.0f) {
+		const float sunMax = (std::max)(out.sun[0], (std::max)(out.sun[1], out.sun[2]));
+		const float len = sqrtf(sumDir[0] * sumDir[0] + sumDir[1] * sumDir[1] + sumDir[2] * sumDir[2]);
+		if (sunMax < 0.05f && len > 1e-4f) {
+			const float k = (std::min)(len / wSum, 1.0f);
+			out.dir[0] = sumDir[0] / len; out.dir[1] = sumDir[1] / len; out.dir[2] = sumDir[2] / len;
+			out.sun[0] += sumCol[0] * k;  out.sun[1] += sumCol[1] * k;  out.sun[2] += sumCol[2] * k;
+			out.amb[0] += sumCol[0] * (1.0f - k) * 0.5f;
+			out.amb[1] += sumCol[1] * (1.0f - k) * 0.5f;
+			out.amb[2] += sumCol[2] * (1.0f - k) * 0.5f;
+		} else {
+			// When primary directional sun is already active, fold nearby point-light energy into ambient fill.
+			out.amb[0] += sumCol[0] * 0.45f;
+			out.amb[1] += sumCol[1] * 0.45f;
+			out.amb[2] += sumCol[2] * 0.45f;
 		}
 	}
 	out.valid = true;
@@ -476,7 +520,8 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			DebugSessionRecordVertexAlphaDraw(BlendsVertexAlpha(passIn) ? 1u : 2u);
 		}
 		const bool isTranslucent = IsTranslucentDraw(passIn);
-		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
+		// Respect D3DRS_ALPHATESTENABLE so smooth vertex-alpha gradients don't hit hard discard on stale ALPHAREF (#169).
+		const bool rwAlphaTest   = isTranslucent && rs.alphaTest;
 
 		if (pTex) flags |= 1u;
 		if (hasPrelit) {

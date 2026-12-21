@@ -331,6 +331,7 @@ public:
 	bool                 HasCustomPixelShaderBound() const { return m_ps != nullptr; }
 	uint32_t             CustomShaderBindSeq() const { return m_custShaderBindSeq; }
 	bool                 IsRenderingToMainTarget() const { return m_curRT != nullptr && m_curRT == m_mainColor; }
+	DWORD                AmbientColor() const { return m_rs[D3DRS_AMBIENT]; }
 	const RetainedRenderStates &SnapshotRetainedRenderStates();
 	D11Texture9         *ValidateProxyTexture(IDirect3DTexture9 *tex);
 	D11Texture9         *ResolveExternalTexture(IDirect3DTexture9 *rawTex, IDirect3DDevice9 *rwDev, bool &outSwapped,
@@ -619,6 +620,8 @@ private:
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
+	void                     *m_lastPluginPresent  = nullptr;
+	void                     *m_lastPluginEndScene = nullptr;
 	DeviceDispatch            m_resetDispatch{}, m_presentDispatch{}; // [SimThread]
 	uint32_t                  m_endSceneInternalSeq = 0;
 	RetainedCallbackFn        m_retainedFlushFn        = nullptr;

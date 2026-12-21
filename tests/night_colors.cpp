@@ -109,5 +109,17 @@ int main()
 	Check(locks == prev + 1 && locks == unlocks && live[4].r == 16, "custom pipeline must keep native lock protocol");
 	retained::FinishRigidCapture(atom, true);
 	Check(!geom.lockedSinceLastInst, "no native instance needs a pending update");
+	// #169: Day/night vertex color blending must preserve dayCols.a (matching Retained GPU shaders).
+	for (int i = 0; i < 5; ++i) {
+		day[i]   = {110, 124, 150, static_cast<uint8_t>(40 + i * 35)};
+		night[i] = {16, 20, 30, 255};
+		live[i]  = day[i];
+	}
+	update(0.5f);
+	for (int i = 0; i < 5; ++i)
+		Check(live[i].a == day[i].a, "twilight blend overwrote dayCols alpha");
+	update(1.0f);
+	for (int i = 0; i < 5; ++i)
+		Check(live[i].a == day[i].a && live[i].r == night[i].r, "full night overwrote dayCols alpha");
 	return failures ? 1 : 0;
 }
