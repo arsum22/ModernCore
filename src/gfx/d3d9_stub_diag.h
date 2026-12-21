@@ -8,26 +8,22 @@
 
 namespace mc::gfx {
 
-// D3D9 entry points the bridge accepts but does not implement. Returning D3D_OK is the compatible
-// answer (a plugin that probes them keeps running), but the caller silently gets nothing done:
-// ProcessVertices leaves the destination buffer holding its input, a palette is never applied, a
-// user clip plane never clips. Nothing in the log said so, so "my effect/palette/clip plane does
-// not work" reports had no trace to follow. One line per entry point, ever.
+// D3D9 stubs that return D3D_OK for mod compatibility while logging once per entry point.
 enum class D3D9IgnoredCall : uint8_t {
-	kProcessVertices            = 0u,
+	kProcessVertices             = 0u,
 	kSetSoftwareVertexProcessing = 1u,
-	kSetClipPlane               = 2u,
-	kSetPaletteEntries          = 3u,
+	kSetClipPlane                = 2u,
+	kSetPaletteEntries           = 3u,
 };
 
 inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 {
 	switch (call) {
 	case D3D9IgnoredCall::kProcessVertices:
-		return "ProcessVertices() is ignored - the destination vertex buffer keeps its input data "
+		return "ProcessVertices() is ignored - the destination vertex buffer is left unmodified "
 		       "(the bridge has no software vertex processing)";
 	case D3D9IgnoredCall::kSetSoftwareVertexProcessing:
-		return "SetSoftwareVertexProcessing() is ignored - the bridge always runs hardware vertex processing";
+		return "SetSoftwareVertexProcessing(TRUE) is ignored - the bridge always runs hardware vertex processing";
 	case D3D9IgnoredCall::kSetClipPlane:
 		return "SetClipPlane() is ignored - user clip planes are not applied";
 	case D3D9IgnoredCall::kSetPaletteEntries:
@@ -36,18 +32,18 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 	return "unknown ignored D3D9 call";
 }
 
-// Exactly one log line per entry point across the process, including when two threads hit the same
-// stub for the first time: the bit is claimed with fetch_or, so the winner is unique.
-struct D3D9IgnoredCallLog {
-	std::atomic<uint32_t> claimed{ 0u };
+// One-shot per-stub bitmask isolated on its own cache line; fast relaxed load avoids RMW on repeat calls.
+struct alignas(64) D3D9IgnoredCallLog {
+	std::atomic<uint32_t> claimed{ 0u }; // [Atomic: Any->Any]
+	uint8_t               pad[60]{};
 
 	bool Claim(D3D9IgnoredCall call)
 	{
 		const uint32_t bit = 1u << static_cast<uint32_t>(call);
-		return (claimed.fetch_or(bit, std::memory_order_acq_rel) & bit) == 0u;
+		if ((claimed.load(std::memory_order_relaxed) & bit) != 0u) return false;
+		return (claimed.fetch_or(bit, std::memory_order_relaxed) & bit) == 0u;
 	}
 
-	// Call from a stub: logs once, returns whether this call was the one that reported it.
 	bool Note(D3D9IgnoredCall call)
 	{
 		if (!Claim(call)) return false;
@@ -56,10 +52,9 @@ struct D3D9IgnoredCallLog {
 	}
 };
 
-// One mask for the whole process: every stub reports itself exactly once, no matter which thread.
 inline D3D9IgnoredCallLog &D3D9IgnoredCalls()
 {
-	static D3D9IgnoredCallLog log;
+	static constinit D3D9IgnoredCallLog log{};
 	return log;
 }
 

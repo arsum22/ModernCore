@@ -138,9 +138,9 @@ public:
 	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE GetScissorRect(RECT *rc) override;
-	HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL) override
+	HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL bSoftware) override
 	{
-		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetSoftwareVertexProcessing);
+		if (bSoftware) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetSoftwareVertexProcessing);
 		return D3D_OK;
 	}
 	BOOL    STDMETHODCALLTYPE GetSoftwareVertexProcessing() override { return FALSE; }

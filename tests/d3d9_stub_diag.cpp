@@ -1,19 +1,36 @@
-// Copyright (c) 2026 Softik Inquisitor. SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
-#include <cstdio>
-#include <cstring>
-#include <initializer_list>
-#include <thread>
-#include <vector>
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "gfx/d3d9_stub_diag.h"
 
-// d3d9_stub_diag.h reports through mc::LogWarn; the host test provides the sink.
+#include <atomic>
+#include <barrier>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+static std::atomic<int> g_warnCount{ 0 };
+static std::string      g_lastWarn;
+
 namespace mc {
-void LogWarn(const char *, ...) {}
+void LogWarn(const char *fmt, ...)
+{
+	char buf[512]{};
+	va_list ap;
+	va_start(ap, fmt);
+	std::vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	g_lastWarn = buf;
+	g_warnCount.fetch_add(1, std::memory_order_relaxed);
+}
 }
 
 using mc::gfx::D3D9IgnoredCall;
 using mc::gfx::D3D9IgnoredCallLog;
 using mc::gfx::D3D9IgnoredCallNote;
+
+static_assert(alignof(D3D9IgnoredCallLog) == 64u);
 
 static int failures;
 static void Check(bool value, const char *message)
@@ -28,8 +45,6 @@ int main()
 		D3D9IgnoredCall::kSetClipPlane, D3D9IgnoredCall::kSetPaletteEntries,
 	};
 
-	// Every stub must explain itself, and no two explanations may be the same sentence: a log line
-	// that cannot be told apart from another one is as useless as no line at all.
 	for (const D3D9IgnoredCall a : all) {
 		const char *na = D3D9IgnoredCallNote(a);
 		Check(na && na[0], "every ignored call has a note");
@@ -39,7 +54,6 @@ int main()
 		}
 	}
 
-	// Exactly one report per entry point.
 	{
 		D3D9IgnoredCallLog log;
 		Check(log.Claim(D3D9IgnoredCall::kProcessVertices), "the first call reports itself");
@@ -54,30 +68,47 @@ int main()
 		}
 	}
 
-	// Note() is the call the device stubs make: it claims and reports in one step.
+	// Verify Note() emits exactly one formatted LogWarn call per entry point.
 	{
+		g_warnCount.store(0, std::memory_order_relaxed);
+		g_lastWarn.clear();
 		D3D9IgnoredCallLog log;
 		Check(log.Note(D3D9IgnoredCall::kSetClipPlane), "the first Note() reports");
 		Check(!log.Note(D3D9IgnoredCall::kSetClipPlane), "a repeated Note() stays quiet");
+		Check(g_warnCount.load(std::memory_order_relaxed) == 1, "Note() invokes LogWarn exactly once");
+		const std::string expected = std::string("D3D9 stub: ") + D3D9IgnoredCallNote(D3D9IgnoredCall::kSetClipPlane);
+		Check(g_lastWarn == expected, "Note() formats the expected stub warning");
 	}
 
-	// The mask is claimed with fetch_or, so a first hit from several threads at the same time still
-	// produces a single winner - the failure mode a plain bool would have (duplicate log lines).
+	// Barrier-synchronized multi-round race across 8 threads.
 	{
+		constexpr int kThreads = 8;
+		constexpr int kRounds  = 256;
 		D3D9IgnoredCallLog log;
-		std::atomic<int> winners{ 0 };
+		std::atomic<int> roundWinners{ 0 };
+		std::atomic<int> badRounds{ 0 };
+		std::barrier sync(kThreads, [&]() noexcept {
+			if (roundWinners.exchange(0, std::memory_order_relaxed) != 1)
+				badRounds.fetch_add(1, std::memory_order_relaxed);
+			log.claimed.store(0u, std::memory_order_relaxed);
+		});
+		std::barrier start(kThreads);
 		std::vector<std::thread> threads;
-		for (int i = 0; i < 8; ++i) {
-			threads.emplace_back([&log, &winners] {
-				for (int k = 0; k < 64; ++k)
-					if (log.Claim(D3D9IgnoredCall::kProcessVertices)) winners.fetch_add(1);
+		threads.reserve(kThreads);
+		for (int i = 0; i < kThreads; ++i) {
+			threads.emplace_back([&] {
+				for (int r = 0; r < kRounds; ++r) {
+					start.arrive_and_wait();
+					if (log.Claim(D3D9IgnoredCall::kProcessVertices))
+						roundWinners.fetch_add(1, std::memory_order_relaxed);
+					sync.arrive_and_wait();
+				}
 			});
 		}
 		for (std::thread &t : threads) t.join();
-		Check(winners.load() == 1, "eight threads racing on one stub produce one report");
+		Check(badRounds.load(std::memory_order_relaxed) == 0, "eight threads racing across 256 rounds produce one winner each");
 	}
 
-	// Bits are independent: claiming one entry point must not silence another.
 	{
 		D3D9IgnoredCallLog log;
 		Check(log.Claim(D3D9IgnoredCall::kSetClipPlane), "clip plane claims");
