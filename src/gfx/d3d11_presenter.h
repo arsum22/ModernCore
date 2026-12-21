@@ -64,6 +64,9 @@ public:
 	UINT          SwapHeight() const { return m_swapH; }
 	void          RequestReadbackTrim() { m_trimReadback.store(true, std::memory_order_release); }
 	void          RequestDxgiTrim() { m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); }
+
+	// VA pressure: release excess arena/command storage from idle slots not held by SimThread.
+	size_t        TrimIdleArenaMemory(int activeWriteSlot = -1);
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
 	HRESULT       EvaluateCooperativeLevel();
 	bool          CanRecoverFromDeviceLoss();

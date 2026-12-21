@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "arena_trim_policy.h"
 #include "d3d11_buf_snapshot.h"
 #include "d3d11_resources.h"
 #include "d3d11_shaders.h"
@@ -165,6 +166,7 @@ public:
 	const uint8_t *CmdData() const { return m_cmdData; }
 	size_t         CmdBytes() const { return m_cmdBytes; }
 	size_t         ArenaBytes() const { return m_arenaBytes; }
+	size_t         ArenaCap() const { return m_arenaCap; }
 	MoonProjection moon{}; // [SimThread -> RenderThread] First command after the projected center.
 	uint32_t       FrameSeq() const { return m_frameSeq; }
 	void           SetMotionDeltas(const GpuMotionDelta *d, uint32_t n) { if (d && n) m_motionDeltas.assign(d, d + n); else m_motionDeltas.clear(); }
@@ -181,6 +183,9 @@ public:
 	{
 		return const_cast<uint8_t *>(ArenaPtr(off));
 	}
+
+	// 32-bit VA pressure: hand back the storage of a slot that holds no commands. Returns bytes freed.
+	size_t ReleaseIdleMemory(bool slotFree);
 
 private:
 	struct RetainedRef {

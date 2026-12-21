@@ -418,6 +418,25 @@ FrameCmdBuffer &D3D11Presenter::AcquireWriteSlot(int &outSlot)
 	return m_cmdBufs[slot];
 }
 
+size_t D3D11Presenter::TrimIdleArenaMemory(int activeWriteSlot)
+{
+	// Only slots the presenter already handed back (and not currently recorded by SimThread) qualify:
+	// a queued or pinned-replay slot still owns the memory RenderThread walks through its command stream.
+	// ReleaseCommandSlot() leaves old m_cmdBytes/m_arenaBytes intact until AcquireWriteSlot(), so reset
+	// each idle slot before releasing its excess arena/cmd storage.
+	size_t released = 0u;
+	for (int i = 0; i < kNumSlots; ++i) {
+		if (i == activeWriteSlot || !m_slotFree[i].load(std::memory_order_acquire))
+			continue;
+		const size_t beforeCap = m_cmdBufs[i].ArenaCap();
+		m_cmdBufs[i].Reset(0u);
+		if (beforeCap > m_cmdBufs[i].ArenaCap())
+			released += beforeCap - m_cmdBufs[i].ArenaCap();
+		released += m_cmdBufs[i].ReleaseIdleMemory(true);
+	}
+	return released;
+}
+
 void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID3D11RenderTargetView *mainRtv,
                                 bool isMinimized, DeferredReleaseQueue *releaseQueue, uint64_t frameId,
                                 bool allowReplay, bool preserveReplay)

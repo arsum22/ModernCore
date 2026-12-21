@@ -939,6 +939,8 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		                       m_mainColor ? m_mainColor->Srv() : nullptr,
 		                       m_mainColor ? m_mainColor->Rtv() : nullptr,
 		                       minimized, &m_deferQueue, curFrameId, allowReplay && complete);
+		m_curCmd  = nullptr;
+		m_curSlot = -1;
 	}
 	if (curFrameId == 300u || curFrameId == 600u || curFrameId == 1000u)
 		LogInfo("SimFrame %llu reached (RenderFPS=%.1f)", static_cast<unsigned long long>(curFrameId), m_presenter.MeasuredRenderFps());
@@ -957,9 +959,12 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			AcquireSRWLockShared(&m_texPoolLock);
 			const uint64_t pooled = m_texPoolBytes;
 			ReleaseSRWLockShared(&m_texPoolLock);
+			// The pools above are not the largest block under pressure: five 128 MB command arenas are.
+			const size_t freedArena = m_presenter.TrimIdleArenaMemory(m_curSlot) +
+			                          m_offscreenCmd.ReleaseIdleMemory(!m_savedMainCmd && !m_offscreenDirty);
 			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools "
-			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB)",
-			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10);
+			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB arenaFreed=%zuKB)",
+			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10, freedArena >> 10);
 			FlushPendingCpuTrims(0u);
 			m_recentUploads.Trim();
 			RawByteBufTrim();
