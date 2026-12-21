@@ -44,6 +44,17 @@ int main()
 	Check(ProbeSite(site, sizeof(site)).shape == SiteShape::kHotpatch, "EB F9 is a hotpatch stub");
 	Check(ProbeSite(site, sizeof(site)).target == 0, "a hotpatch stub hides its target");
 
+	// Short jump: the handler is inside the function, so it is still a redirect we can name.
+	site[0] = 0xEB; site[1] = 0x20;
+	{
+		const auto probe = ProbeSite(site, sizeof(site));
+		Check(probe.shape == SiteShape::kShortJump, "EB rel8 is a short jump");
+		Check(probe.target == reinterpret_cast<uintptr_t>(site) + 2 + 0x20, "short jump target is rel8");
+	}
+	site[1] = 0xEE; // -18
+	Check(ProbeSite(site, sizeof(site)).target == reinterpret_cast<uintptr_t>(site) + 2 - 18,
+	      "short jump rel8 sign-extends");
+
 	// A foreign hook that is not a plain jump (push/ret, 6-byte or longer) must not be guessed at.
 	site[0] = 0x68; site[1] = 0x00;
 	Check(ProbeSite(site, sizeof(site)).shape == SiteShape::kOther, "unknown opcode is not a jump");
@@ -57,7 +68,7 @@ int main()
 	// Every shape explains itself in a distinct sentence: a log line that reads like another one
 	// is no better than no line at all.
 	const SiteShape all[] = { SiteShape::kCall, SiteShape::kJump, SiteShape::kHotpatch,
-	                          SiteShape::kOther, SiteShape::kUnreadable };
+	                          SiteShape::kShortJump, SiteShape::kOther, SiteShape::kUnreadable };
 	for (const SiteShape a : all) {
 		const char *na = SiteShapeNote(a);
 		Check(na && na[0], "every shape has a note");
@@ -65,6 +76,18 @@ int main()
 			if (a == b) continue;
 			Check(std::strcmp(na, SiteShapeNote(b)) != 0, "notes are distinct");
 		}
+	}
+
+	// Once-per-site gate: the install path runs again after Reset, and a second line for the same
+	// target would bury the first one.
+	{
+		mc::SiteNoteTable notes;
+		Check(notes.Claim(0x401000u), "the first note for a site is claimed");
+		Check(!notes.Claim(0x401000u), "a repeat for the same site is not");
+		Check(notes.Claim(0x402000u), "a different site is claimed");
+		Check(!notes.Claim(0u), "a null site is never claimed");
+		for (uintptr_t a = 0x410000u; a < 0x410000u + 512u; a += 0x10u) notes.Claim(a);
+		Check(!notes.Claim(0x500000u), "past the table, new sites stay quiet instead of flooding");
 	}
 
 	if (!failures) std::puts("Site occupancy: PASS");

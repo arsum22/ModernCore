@@ -3,6 +3,7 @@
 #include "config.h"
 #include "gta_addrs.h"
 #include "log.h"
+#include "site_owner.h"
 
 #include <atomic>
 #include <ctype.h>
@@ -14,6 +15,23 @@ namespace mc {
 namespace {
 
 constexpr DWORD kMsVcSetThreadName = 0x406D1388u;
+
+// One line per target, however many times an install path runs (Reset, re-init, retries).
+SRWLOCK         g_siteNoteLock = SRWLOCK_INIT;
+SiteNoteTable   g_siteNotes;
+
+bool ClaimSiteNote(uintptr_t site)
+{
+	AcquireSRWLockExclusive(&g_siteNoteLock);
+	const bool claimed = g_siteNotes.Claim(site);
+	ReleaseSRWLockExclusive(&g_siteNoteLock);
+	return claimed;
+}
+
+void NameAddr(uintptr_t addr, char *out, size_t cap)
+{
+	AppendModForAddr(out, cap, addr);
+}
 
 using RaiseExceptionFn = void(WINAPI *)(DWORD, DWORD, DWORD, const ULONG_PTR *);
 RaiseExceptionFn g_origRaiseException = nullptr;
@@ -283,6 +301,12 @@ bool PatchInlineJump5(void *targetFn, void *hook, void **origTrampoline)
 		int32_t oldRel = 0;
 		memcpy(&oldRel, target - 4, 4);
 		void *oldTarget = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(target) + static_cast<intptr_t>(oldRel));
+		if (ClaimSiteNote(reinterpret_cast<uintptr_t>(target))) {
+			char owner[160]{};
+			NameAddr(reinterpret_cast<uintptr_t>(oldTarget), owner, sizeof(owner));
+			LogInfo("Patch: 0x%08X already hotpatched by %s, chained below it",
+			        static_cast<unsigned>(reinterpret_cast<uintptr_t>(target)), owner);
+		}
 		if (origTrampoline)
 			*origTrampoline = oldTarget;
 		const int32_t newRel = static_cast<int32_t>(
@@ -299,6 +323,12 @@ bool PatchInlineJump5(void *targetFn, void *hook, void **origTrampoline)
 		int32_t oldRel = 0;
 		memcpy(&oldRel, target + 1, 4);
 		void *oldTarget = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(target + 5) + static_cast<intptr_t>(oldRel));
+		if (ClaimSiteNote(reinterpret_cast<uintptr_t>(target))) {
+			char owner[160]{};
+			NameAddr(reinterpret_cast<uintptr_t>(oldTarget), owner, sizeof(owner));
+			LogInfo("Patch: 0x%08X already detoured by %s, chained below it",
+			        static_cast<unsigned>(reinterpret_cast<uintptr_t>(target)), owner);
+		}
 		if (origTrampoline)
 			*origTrampoline = oldTarget;
 		const int32_t rel = Rel32(reinterpret_cast<uintptr_t>(target), reinterpret_cast<uintptr_t>(hook));
@@ -348,6 +378,13 @@ bool PatchBottomInlineJump(void *targetFn, void *hook, void **origTrampoline)
 	if (target[0] == 0xEB && target[1] == 0xF9 && IsReadableRange(target - 5, 5) && target[-5] == 0xE9) {
 		target += 2;
 	} else if (target[0] == 0xE9 || target[0] == 0xEB) {
+		if (ClaimSiteNote(reinterpret_cast<uintptr_t>(target))) {
+			const SiteProbe probe = ProbeSite(target, 5);
+			char owner[160]{};
+			NameAddr(probe.target ? probe.target : reinterpret_cast<uintptr_t>(target), owner, sizeof(owner));
+			LogWarn("Patch: 0x%08X left untouched - %s (%s)",
+			        static_cast<unsigned>(reinterpret_cast<uintptr_t>(target)), SiteShapeNote(probe.shape), owner);
+		}
 		return false;
 	}
 
