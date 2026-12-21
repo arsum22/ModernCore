@@ -114,8 +114,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		if (refuse) return D3DERR_INVALIDCALL;
 	}
 	bool isGen = ((usage & D3DUSAGE_AUTOGENMIPMAP) != 0) && !fi.isBlockCompressed && !fi.isDepth && !isDS && (fi.rtvFmt != DXGI_FORMAT_UNKNOWN);
-	const bool virtGpu = m_presenter.IsVirtualGpu(), isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
-	const bool isGpuMippable = !virtGpu && !isDyn && !fi.isBlockCompressed && !fi.isDepth && !isDS &&
+	const bool virtGpu = m_presenter.IsVirtualGpu(), lowEndIgpu = m_presenter.IsLowEndIgpu(), isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
+	const bool isGpuMippable = !virtGpu && !lowEndIgpu && !isDyn && !fi.isBlockCompressed && !fi.isDepth && !isDS &&
 	                           (fi.texFmt == DXGI_FORMAT_B8G8R8A8_UNORM || fi.texFmt == DXGI_FORMAT_B8G8R8X8_UNORM || fi.texFmt == DXGI_FORMAT_R8G8B8A8_UNORM);
 	UINT mips = isGen ? ComputeMipLevels(w, h, 0)
 		: ((fi.isBlockCompressed && (usage & D3DUSAGE_AUTOGENMIPMAP) != 0 && levels == 0u) ? 1u : ComputeMipLevels(w, h, levels));
@@ -1115,36 +1115,41 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 			ID3D11Texture2D *shadow;
 		} rctx{ &m_presenter, surf->D3DTex(), surf->Subresource(), w, h, rbPitch, rbDst, times, isMain, false, nullptr };
 
-		// An immediate CPU lock can read the original RT straight into staging. Any intervening
-		// command keeps the snapshot copy, as the source may already have changed.
-		if (readShadow && !m_savedMainCmd && canPreserve && m_presenter.CanSubmitSync()) {
-			if (auto *source = m_curCmd->TakeShadowSource(rctx.tex, rctx.subres)) {
-				rctx.shadow = rctx.tex;
-				rctx.tex = source;
+		// Avoid silently losing m_curSlot if reentrant WaitWithMsgPump enters ReadbackSurfaceToCpu while sync is busy.
+		if (!m_presenter.CanSubmitSync()) {
+			ok = false;
+		} else {
+			// An immediate CPU lock can read the original RT straight into staging. Any intervening
+			// command keeps the snapshot copy, as the source may already have changed.
+			if (readShadow && !m_savedMainCmd && canPreserve) {
+				if (auto *source = m_curCmd->TakeShadowSource(rctx.tex, rctx.subres)) {
+					rctx.shadow = rctx.tex;
+					rctx.tex = source;
+				}
 			}
-		}
-		SyncHeldDeviceRefs();
-		m_presenter.BeginSubmitSlotWithSync(
-			m_curSlot, m_mainColor ? m_mainColor->Rtv() : nullptr, &m_deferQueue,
-			m_frameId.load(std::memory_order_relaxed), canPreserve,
-			[](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
-				auto *c = static_cast<SyncRbCtx *>(u);
-				ID3D11Texture2D *src = c->isMain ? c->pres->ResolveMainReadbackTex(c->tex, c->w, c->h) : c->tex;
-				c->ok = c->pres->ExecuteReadbackNow(dev, dctx, src, (src != c->tex) ? 0u : c->subres, c->w, c->h, c->dst, c->dstPitch, c->times);
-				// If staging failed, preserve GetRenderTargetData for a later lock or GPU consumer.
-				if (c->shadow && !c->ok && dctx && !c->pres->IsDeviceRemoved())
-					dctx->CopySubresourceRegion(c->shadow, 0, 0, 0, 0, c->tex, c->subres, nullptr);
-			}, &rctx);
-		m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
-		EmitTargets();
-		ReplayAllStateToCmd();
-		if (!canPreserve)
-			m_replayBlocks.current |= ReplayBlockTrace::Surface;
-		m_presenter.WaitSyncDone();
-		ok = rctx.ok;
-		if (rctx.shadow) {
-			rctx.tex->Release();
-			if (ok) surf->RetireReadShadow();
+			SyncHeldDeviceRefs();
+			m_presenter.BeginSubmitSlotWithSync(
+				m_curSlot, m_mainColor ? m_mainColor->Rtv() : nullptr, &m_deferQueue,
+				m_frameId.load(std::memory_order_relaxed), canPreserve,
+				[](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
+					auto *c = static_cast<SyncRbCtx *>(u);
+					ID3D11Texture2D *src = c->isMain ? c->pres->ResolveMainReadbackTex(c->tex, c->w, c->h) : c->tex;
+					c->ok = c->pres->ExecuteReadbackNow(dev, dctx, src, (src != c->tex) ? 0u : c->subres, c->w, c->h, c->dst, c->dstPitch, c->times);
+					// If staging failed, preserve GetRenderTargetData for a later lock or GPU consumer.
+					if (c->shadow && !c->ok && dctx && !c->pres->IsDeviceRemoved())
+						dctx->CopySubresourceRegion(c->shadow, 0, 0, 0, 0, c->tex, c->subres, nullptr);
+				}, &rctx);
+			m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
+			EmitTargets();
+			ReplayAllStateToCmd();
+			if (!canPreserve)
+				m_replayBlocks.current |= ReplayBlockTrace::Surface;
+			m_presenter.WaitSyncDone();
+			ok = rctx.ok;
+			if (rctx.shadow) {
+				rctx.tex->Release();
+				if (ok) surf->RetireReadShadow();
+			}
 		}
 	} else {
 		ok = m_presenter.ReadbackTexToCpu(surf->D3DTex(), surf->Subresource(), w, h, rbDst, rbPitch, canPreserve, isMain, times);

@@ -724,6 +724,10 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 	QueryPerformanceCounter(&tp0); SetSimCpuPhase(kSimPhasePresent);
 	mc::sim::SetRendererOptWidePhase(false);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	// Run FSE mode transitions outside m_apiLock so DXGI's synchronous SendMessage(WM_SIZE/WM_DISPLAYCHANGE)
+	// cannot reenter WndProc while another thread blocks on m_apiLock.
+	if (!m_presenter.IsDeviceRemoved())
+		m_presenter.SyncExclusiveFullscreenMain(false);
 	return m_presentDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return PresentLocked(tp0); });
 }
 
@@ -738,7 +742,6 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		if (!sim::SyncPostFxRaster(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
 			m_postFxRasterPending = true;
 	}
-	m_presenter.SyncExclusiveFullscreenMain(false);
 
 	const bool minimized = (m_hwnd && IsIconic(m_hwnd) != FALSE);
 	m_lastStats = m_curStats;

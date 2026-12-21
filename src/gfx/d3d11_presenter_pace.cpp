@@ -937,11 +937,22 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		} else if (m_isExclusiveFs.load(std::memory_order_acquire)) {
 			// Stage 1 in FSE: exit & re-enter exclusive fullscreen + ResizeBuffers to reclaim hardware flip tearing.
 			if (PauseForMainThreadSwapOp()) {
-				m_swapChain->SetFullscreenState(FALSE, nullptr);
-				m_swapChain->ResizeBuffers(SwapBufferCount(), m_swapW, m_swapH, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
-				m_isExclusiveFs.store(false, std::memory_order_release);
+				UINT tw = m_swapW, th = m_swapH;
+				const auto ex = ExitExclusive(*m_swapChain, true, SwapBufferCount(), tw, th, m_swapChainFlags, m_swapChainFlags,
+				                              [](UINT &, UINT &) {});
+				if (ex.DeviceLost()) {
+					NoteSwapChainLoss("VsyncExitFSE", ex.LossHr());
+				} else if (ex.ModeInProgress()) {
+					m_fseSyncDue.store(true, std::memory_order_release);
+				} else if (ex.NeedsRecreate()) {
+					m_isExclusiveFs.store(false, std::memory_order_release);
+					m_needSwapRecreate.store(true, std::memory_order_release);
+					m_fseSyncDue.store(true, std::memory_order_release);
+				} else {
+					m_isExclusiveFs.store(false, std::memory_order_release);
+					forceCheck = true;
+				}
 				ResumeFromMainThreadSwapOp();
-				forceCheck = true;
 			}
 		} else {
 			// Stage 1 in Borderless Flip: re-assert exact full-monitor borderless rect + force ResizeBuffers to re-promote DWM Independent Flip.
@@ -1148,17 +1159,39 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 			}
 		} else {
 			m_fseDropState.Reset(); m_fseOverlayActive.store(false, std::memory_order_release);
-			if (fseAct == FseSyncAction::kExitFse)
-				m_swapChain->SetFullscreenState(FALSE, nullptr);
 			const UINT noModeFlags = m_swapChainFlags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-			if (SUCCEEDED(m_swapChain->ResizeBuffers(SwapBufferCount(), m_swapW, m_swapH, DXGI_FORMAT_B8G8R8A8_UNORM, noModeFlags))) m_swapChainFlags = noModeFlags;
-			else m_swapChain->ResizeBuffers(SwapBufferCount(), m_swapW, m_swapH, DXGI_FORMAT_B8G8R8A8_UNORM, m_swapChainFlags);
-			RefreshDisplayHz();
-			m_isExclusiveFs.store(false, std::memory_order_release); m_noTearFrames.store(4, std::memory_order_release);
-			DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, false, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
-			DebugSessionRecordResetEvent(m_swapW, m_swapH, true, false, 0u, "ExitFSE");
-			m_fseRetryAfterMs = ComputeFseExitCooldownMs(forceExit, cfgFse, nowMs); exitedFse = true;
-			LogInfo("D3D11Presenter: exited True Exclusive Fullscreen -> Borderless Flip (MainThread)");
+			UINT exitW = m_swapW, exitH = m_swapH;
+			const auto ex = ExitExclusive(
+				*m_swapChain, fseAct == FseSyncAction::kExitFse, SwapBufferCount(), exitW, exitH,
+				m_swapChainFlags, noModeFlags, [&](UINT &rw, UINT &rh) {
+					RECT cr{};
+					if (m_hwnd && !IsIconic(m_hwnd) && GetClientRect(m_hwnd, &cr)) {
+						const int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+						if (cw >= 64 && ch >= 64) { rw = static_cast<UINT>(cw); rh = static_cast<UINT>(ch); }
+					}
+				});
+			if (ex.DeviceLost()) {
+				NoteSwapChainLoss("ExitFSE", ex.LossHr());
+			} else if (ex.ModeInProgress()) {
+				m_fseSyncDue.store(true, std::memory_order_release);
+				LogWarn("D3D11Presenter: ExitFSE deferred (DXGI_STATUS_MODE_CHANGE_IN_PROGRESS)");
+			} else {
+				if (ex.Succeeded()) {
+					m_swapW = exitW; m_swapH = exitH; m_swapChainFlags = ex.flags;
+				} else {
+					m_needSwapRecreate.store(true, std::memory_order_release);
+					m_fseSyncDue.store(true, std::memory_order_release);
+					LogWarn("D3D11Presenter: ExitFSE resize failed (mode=0x%08X resize=0x%08X) -> scheduling swapchain recreate",
+					        static_cast<unsigned>(ex.mode), static_cast<unsigned>(ex.resize));
+				}
+				RefreshDisplayHz();
+				m_isExclusiveFs.store(false, std::memory_order_release); m_noTearFrames.store(4, std::memory_order_release);
+				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, false, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
+				DebugSessionRecordResetEvent(m_swapW, m_swapH, true, false, static_cast<uint32_t>(ex.resize), "ExitFSE");
+				m_fseRetryAfterMs = ComputeFseExitCooldownMs(forceExit, cfgFse, nowMs); exitedFse = true;
+				LogInfo("D3D11Presenter: exited True Exclusive Fullscreen -> Borderless Flip (MainThread, %ux%u, rb=0x%08X)",
+				        m_swapW, m_swapH, static_cast<unsigned>(ex.resize));
+			}
 		}
 	}
 

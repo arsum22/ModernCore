@@ -288,7 +288,38 @@ void D3D11Presenter::ReleaseBackbuffer()
 	if (m_ctx) m_ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	if (m_bbRtv) { m_bbRtv->Release(); m_bbRtv = nullptr; }
 	if (m_bbTex) { m_bbTex->Release(); m_bbTex = nullptr; }
-	if (m_ctx) m_ctx->Flush();
+	if (m_ctx) {
+		m_ctx->ClearState();
+		m_exec.MarkBindCacheDirty();
+		// Drain in-flight GPU work before FSE/ResizeBuffers transitions so AMD Polaris never TDRs on SetFullscreenState(FALSE).
+		if (m_dev && !IsDeviceRemoved()) {
+			D3D11_QUERY_DESC qd{ D3D11_QUERY_EVENT, 0u };
+			ID3D11Query *idleQ = nullptr;
+			if (SUCCEEDED(m_dev->CreateQuery(&qd, &idleQ)) && idleQ) {
+				m_ctx->End(idleQ);
+				m_ctx->Flush();
+				const uint64_t t0 = GetTickCount64();
+				BOOL done = FALSE;
+				for (;;) {
+					const HRESULT hr = m_ctx->GetData(idleQ, &done, sizeof(done), 0);
+					if (hr == S_OK && done) break;
+					if (FAILED(hr)) {
+						if (IsTextureDeviceLoss(hr)) HandleDeviceLoss("ReleaseBackbuffer", hr, m_dev->GetDeviceRemovedReason());
+						break;
+					}
+					RenderHeartbeat();
+					if (IsDeviceRemoved() || m_stop.load(std::memory_order_acquire) || (GetTickCount64() - t0) >= 250ull)
+						break;
+					Sleep(1);
+				}
+				idleQ->Release();
+			} else {
+				m_ctx->Flush();
+			}
+		} else {
+			m_ctx->Flush();
+		}
+	}
 }
 
 void D3D11Presenter::WaitWithMsgPump(HANDLE ev)
@@ -494,7 +525,13 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	} else {
 		dctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, subres, nullptr);
 	}
-	const bool canInterleave = (m_replaySlot >= 0) && m_cachedFocused && g_cfg.decoupledTick &&
+	LARGE_INTEGER rbT0{};
+	QueryPerformanceCounter(&rbT0);
+	const bool inReadbackBurst = (m_lastReadbackDoneQpc > 0) &&
+	                             ((rbT0.QuadPart - m_lastReadbackDoneQpc) < (m_qpcFreq * 5LL) / 1000LL) &&
+	                             ((rbT0.QuadPart - m_lastPresentQpc) < (m_qpcFreq * 16LL) / 1000LL);
+	const bool canInterleave = !inReadbackBurst && (m_lastGpuMs <= 8.0f) &&
+	                           (m_replaySlot >= 0) && m_cachedFocused && g_cfg.decoupledTick &&
 	                           g_cfg.cameraInterp && (GetMaxFps() == 0u || GetMaxFps() > g_cfg.simHz) &&
 	                           SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
 	                           !m_deviceRemoved.load(std::memory_order_acquire);
@@ -504,10 +541,10 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	if (times && QueryPerformanceCounter(&stamp)) times->mapBegin = stamp.QuadPart;
 	if (canInterleave) {
 		dctx->Flush();
-		LARGE_INTEGER rbT0{}, rbNow{};
-		QueryPerformanceCounter(&rbT0);
+		LARGE_INTEGER rbNow{};
 		const int64_t fastPollLimit = (m_qpcFreq * 2LL) / 1000LL; // 2.0 ms fast-poll before interleaving a live Replay frame
 		int64_t nextReplayQpc = rbT0.QuadPart + fastPollLimit;
+		uint32_t interleaved = 0u;
 		for (;;) {
 			if (IsDeviceRemoved()) return false;
 			hr = dctx->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
@@ -518,11 +555,13 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 				continue;
 			}
 			RenderHeartbeat();
-			if (m_stop.load(std::memory_order_acquire) || !ExecuteDecoupledReplay(false)) {
+			// Cap to at most 1 interleaved Replay per readback so busy GPUs never starve SimHz.
+			if (interleaved >= 1u || m_stop.load(std::memory_order_acquire) || !ExecuteDecoupledReplay(false)) {
 				if (IsDeviceRemoved()) return false;
 				hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
 				break;
 			}
+			++interleaved;
 			QueryPerformanceCounter(&rbNow);
 			nextReplayQpc = rbNow.QuadPart + fastPollLimit;
 		}

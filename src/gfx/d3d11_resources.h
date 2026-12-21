@@ -284,6 +284,7 @@ public:
 	void                      AddInflightUpload() noexcept { m_inflightUploads.fetch_add(1u, std::memory_order_relaxed); }
 	void                      ReleaseInflightUpload() noexcept { m_inflightUploads.fetch_sub(1u, std::memory_order_release); }
 	bool                      HasInflightUploads() const noexcept { return m_inflightUploads.load(std::memory_order_acquire) != 0u; }
+	bool                      IsLocked() const noexcept { return m_locked.load(std::memory_order_acquire) != 0u; }
 	int                       CpuPitch() const { return m_cpuPitch; }
 
 	uint32_t m_lastRetainFrame   = 0;
@@ -322,6 +323,7 @@ private:
 	RECT                      m_lockRect{};
 	RawByteBuf                m_cpuBuf;
 	std::atomic<uint32_t>     m_inflightUploads{ 0u };
+	std::atomic<uint32_t>     m_locked{ 0u }; // [Atomic: SimThread->Any] guards m_cpuBuf against UAF trim while locked
 	int                       m_cpuPitch = 0;
 	HDC                       m_dc       = nullptr;
 	HBITMAP                   m_dcBmp    = nullptr;

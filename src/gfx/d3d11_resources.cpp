@@ -593,7 +593,8 @@ bool D11Surface9::EnsureCpuBuf(bool zeroInit)
 
 bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
 {
-	if (!forceDrop && HasInflightUploads()) {
+	// Never free m_cpuBuf while LockRect has handed out pBits to a caller (prevents UAF on Amazing/mod readbacks).
+	if (IsLocked() || (!forceDrop && HasInflightUploads())) {
 		m_trimQueued = true;
 		return false;
 	}
@@ -671,6 +672,7 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 	pLockedRect->Pitch = m_cpuPitch;
 	if (!pRect) {
 		pLockedRect->pBits = m_cpuBuf.data();
+		m_locked.fetch_add(1u, std::memory_order_acq_rel);
 		return D3D_OK;
 	}
 	const uint32_t baseW = m_ownerTex ? m_ownerTex->Width() : m_desc.Width;
@@ -684,11 +686,18 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 		pLockedRect->pBits = m_cpuBuf.data() + static_cast<size_t>(pRect->top) * m_cpuPitch +
 		                     static_cast<size_t>(pRect->left) * fi.bytesPerPixel;
 	}
+	m_locked.fetch_add(1u, std::memory_order_acq_rel);
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 {
+	if (m_locked.load(std::memory_order_acquire) > 0u)
+		m_locked.fetch_sub(1u, std::memory_order_acq_rel);
+	// D3DPOOL_SYSTEMMEM read-shadows have no real D3D9 GPU backing: retire the pooled shadow instead of
+	// uploading CPU pixels back to GPU when a caller locks with Flags == 0 (e.g. Amazing 496x94 plates).
+	if (HasReadShadow() && !m_lockReadOnly)
+		RetireReadShadow();
 	if (m_lockReadOnly || !m_dev || !m_tex) {
 		m_lockReadOnly = false;
 		if (m_tex && (m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {

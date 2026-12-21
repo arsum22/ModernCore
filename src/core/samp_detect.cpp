@@ -722,6 +722,9 @@ void FlushPendingSampChatOnSimThread()
 
 bool SampSyncLocalPlayer()
 {
+	// Amazing RP's azmp.dll shares R3-1 entry point bytes but diverges internally; never jump to raw R3-1 offsets.
+	if (GetModuleHandleA("azmp.dll") != nullptr)
+		return false;
 	EnsureSyncVersionResolved();
 	if (!g_syncBase || !g_syncVer || !g_syncVer->localProcess || !g_syncVer->getPlayerPool || !g_syncVer->getLocalPlayer)
 		return false;
