@@ -124,7 +124,7 @@ void RetainedGpuRenderer::UploadMeshIndices(uint32_t, const uint32_t *, uint32_t
 void RetainedGpuRenderer::UploadSkinnedVerts(uint32_t, const CanonicalSkinnedVertex *, uint32_t) {}
 void RetainedGpuRenderer::UploadSkinnedIndices(uint32_t, const uint32_t *, uint32_t) {}
 void RetainedGpuRenderer::EvictTexture(uint64_t) {}
-void RetainedGpuRenderer::TrimPools() {}
+void RetainedGpuRenderer::TrimPools(bool) {}
 void RetainedGpuRenderer::BeginFrame(uint32_t frameSeq, bool isReplay, float subTickAlpha, bool hasLiveView)
 {
 	m_curFrameSeq = frameSeq;

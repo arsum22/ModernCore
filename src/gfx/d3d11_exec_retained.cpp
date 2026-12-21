@@ -5,6 +5,7 @@
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
+#include "../core/sentinel.h"
 
 #include <algorithm>
 #include <atomic>
@@ -208,14 +209,16 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 	}
 	case CmdOp::RetainedTrimPools: {
 		if (!isReplay) {
+			const uint32_t freeVa = pay ? static_cast<const CmdSetU32 *>(pay)->value : 0u;
+			const bool aggressive = (freeVa != 0u && freeVa < kLowVaCritThresholdMB);
 			// Upload scratch is not referenced by replay. Drop its high-water dimensions under VA pressure.
 			ReleaseTexUploadStaging();
 			if (m_preserveReplayActive) {
-				if (m_retainedReady) m_retained.DeferTrimPools();
+				if (m_retainedReady) m_retained.DeferTrimPools(aggressive);
 			} else {
 				if (m_retainedReady) {
 					const uint32_t ep0 = m_retained.PoolEpoch();
-					m_retained.TrimPools();
+					m_retained.TrimPools(aggressive);
 					if (m_retained.PoolEpoch() != ep0) InvalidateReplayCl();
 				}
 				if (g_cfg.ambientOcclusion == 0u) m_hbao.ReleaseRuntimeTargets();

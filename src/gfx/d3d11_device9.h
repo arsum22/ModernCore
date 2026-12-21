@@ -323,7 +323,7 @@ public:
 	}
 	bool                 IsRetainedReady() const { return m_presenter.IsRetainedReady(); }
 	FrameDrawStats       LastFrameDrawStats() const { return m_lastStats; }
-	void                 DrainStaticTexUploads() { m_presenter.Drain(); }
+	void                 DrainStaticTexUploads() { m_presenter.DrainStaticUploadsSync(); }
 	void                 GetDebugSimPhaseQpc(int64_t &prevPresEnd, int64_t &begScene, int64_t &endScene, float &waitSlotMs) const {
 		prevPresEnd = m_dbgPrevPresEndQpc; begScene = m_dbgBeginSceneQpc; endScene = m_dbgEndSceneQpc; waitSlotMs = m_dbgLastWaitSlotMs;
 	}

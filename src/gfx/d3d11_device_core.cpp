@@ -781,6 +781,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	SentinelOnHealthyFrame();
 
 	bool wantTrimPools = false;
+	uint32_t trimFreeVa = 0u;
 	if ((nextFrameId & 0x7Fu) == 0u) {
 		uint32_t freeVa = 0;
 		const bool trim = SentinelTakeVaTrimRequest(freeVa);
@@ -793,10 +794,15 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools "
 			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB)",
 			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10);
+			FlushPendingCpuTrims(0u);
 			m_recentUploads.Trim();
 			RawByteBufTrim();
 			m_presenter.RequestReadbackTrim();
+			m_presenter.RequestDxgiTrim();
+			if (freeVa > 0u && freeVa < kLowVaCritThresholdMB)
+				ClearTex2DPool();
 			m_trimTexThrough = nextFrameId;
+			trimFreeVa = freeVa;
 			wantTrimPools = true;
 		}
 		if ((nextFrameId & 0xFFu) == 0u && m_presenter.CheckHeartbeatStalled())
@@ -839,7 +845,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	                         m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	m_mapReserve.EndFrame(wantTrimPools);
 	if (wantTrimPools)
-		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, 0 });
+		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, trimFreeVa });
 	// Emit deferred texture evictions at frame START so newly freed Texture2DArray slices never
 	// collide with draws recorded earlier in the same frame.
 	{

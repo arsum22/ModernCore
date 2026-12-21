@@ -52,9 +52,39 @@ void TexArrayPool::BeginFrame()
 	++m_frameNum;
 }
 
-void TexArrayPool::TrimUnused()
+void TexArrayPool::TrimUnused(bool aggressive)
 {
 	ReleaseMipScratch();
+	// Switch permanently to compact bucket sizing and keep the 1-grow/frame budget active
+	// so VA Guard never triggers an immediate multi-bucket 32-bit VA spike on iGPUs.
+	m_compact  = true;
+	m_frameNum = 5u;
+
+	// Release empty buckets first without destroying live texture slices (avoids 5s VA trim -> re-upload storm).
+	uint32_t freedEmpty = 0u;
+	for (auto &b : m_buckets) {
+		if (b.tex && (b.used == 0u || b.freeSlices.size() >= b.used)) {
+			if (b.srv) { b.srv->Release(); b.srv = nullptr; }
+			if (b.tex) { b.tex->Release(); b.tex = nullptr; }
+			b.capacity = 0u;
+			b.used = 0u;
+			b.emptySinceFrame = 0u;
+			b.freeSlices.clear();
+			++freedEmpty;
+		}
+	}
+	if (!aggressive || freedEmpty > 0u) {
+		if (freedEmpty > 0u) {
+			++m_epoch;
+			if (mc::IsRenderDebugRecording()) {
+				LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
+				mc::RenderDebugRecordPoolEvent({ q.QuadPart, 0u, m_epoch, freedEmpty, 0u, 5u });
+			}
+		}
+		return;
+	}
+
+	// Critical VA (<256 MB) with zero empty buckets to reclaim: release all array buckets as last resort.
 	m_entrySlots.clear();
 	m_entryUsed = m_entryTombs = 0;
 	m_lastKey = 0; m_lastHandle = {};
@@ -63,10 +93,6 @@ void TexArrayPool::TrimUnused()
 		if (b.tex) { b.tex->Release(); b.tex = nullptr; }
 	}
 	m_buckets.clear();
-	// Switch permanently to compact bucket sizing and keep the 1-grow/frame budget active
-	// so VA Guard never triggers an immediate multi-bucket 32-bit VA spike on iGPUs.
-	m_compact  = true;
-	m_frameNum = 5u;
 	++m_epoch;
 	if (mc::IsRenderDebugRecording()) {
 		LARGE_INTEGER q{}; QueryPerformanceCounter(&q);
@@ -434,12 +460,12 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 			mc::DebugSessionRecordTexPoolEvent(5u);
 			return {};
 		}
-		// Recycle an idle empty bucket (>=8 frames unused) before growing m_buckets or hitting the cap.
+		// Recycle an emptied or idle empty bucket (>=8 frames unused) before growing m_buckets or hitting the cap.
 		uint16_t recycleIdx = TexArrayHandle::kInvalidBucket;
 		for (size_t i = 0; i < m_buckets.size(); ++i) {
 			const auto &cb = m_buckets[i];
-			if (cb.emptySinceFrame != 0u && cb.used > 0u && cb.freeSlices.size() >= cb.used &&
-			    m_frameNum >= cb.emptySinceFrame + 8u) {
+			if (!cb.tex || (cb.emptySinceFrame != 0u && cb.used > 0u && cb.freeSlices.size() >= cb.used &&
+			                m_frameNum >= cb.emptySinceFrame + 8u)) {
 				recycleIdx = static_cast<uint16_t>(i);
 				break;
 			}

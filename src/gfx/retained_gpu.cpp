@@ -316,10 +316,10 @@ void RetainedGpuRenderer::EvictTexture(uint64_t texKey)
 	else InvalidateCache();
 }
 
-void RetainedGpuRenderer::TrimPools()
+void RetainedGpuRenderer::TrimPools(bool aggressive)
 {
 	const uint32_t prevEpoch = m_texPool.Epoch();
-	m_texPool.TrimUnused();
+	m_texPool.TrimUnused(aggressive);
 	if (m_texPool.Epoch() == prevEpoch) return;
 	if (m_cachedRigidCount == 0u && m_cachedSkinCount == 0u && m_cachedIm3DCount == 0u) m_cachedPoolEpoch = m_texPool.Epoch();
 	else InvalidateCache();
@@ -425,7 +425,7 @@ void RetainedGpuRenderer::BeginFrame(uint32_t frameSeq, bool isReplay, float sub
 		m_ringIdx = (m_ringIdx + 1u) % m_ringCount;
 		ResetMotionDeltas();
 		if (!m_deferredEvicts.empty()) { for (uint64_t k : m_deferredEvicts) m_texPool.Evict(k); m_deferredEvicts.clear(); }
-		if (m_deferredTrim) { m_texPool.TrimUnused(); m_deferredTrim = false; }
+		if (m_deferredTrim) { m_texPool.TrimUnused(m_deferredTrimAggressive); m_deferredTrim = false; m_deferredTrimAggressive = false; }
 		m_texPool.BeginFrame();
 		if (!m_useDefaultSrvRing) PollCpuHiZ();
 		m_drawBufDiscarded = m_boneBufDiscarded = m_motionBufDiscarded = m_initArgsDiscarded = m_sbInitArgsDiscarded = false;

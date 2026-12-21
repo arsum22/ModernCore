@@ -256,9 +256,9 @@ public:
 	}
 	uint32_t MotionDeltaCount() const { return static_cast<uint32_t>(m_motionCpuCache.size()); }
 	void EvictTexture(uint64_t texKey);
-	void TrimPools();
+	void TrimPools(bool aggressive = false);
 	void DeferEvictTexture(uint64_t texKey) { m_deferredEvicts.push_back(texKey); }
-	void DeferTrimPools() { m_deferredTrim = true; }
+	void DeferTrimPools(bool aggressive = false) { m_deferredTrim = true; m_deferredTrimAggressive = m_deferredTrimAggressive || aggressive; }
 	void BeginFrame(uint32_t frameSeq, bool isReplay, float subTickAlpha = 1.0f, bool hasLiveView = false);
 	void InvalidateCache();
 	void InvalidateHiZ() { m_hiZValid = false; m_hiZBuiltThisFrame = false; m_hiZDepthSrv = nullptr; }
@@ -651,6 +651,7 @@ private:
 	bool                        m_im3dIbNeedDiscard       = true;
 	std::vector<uint64_t>       m_deferredEvicts;
 	bool                        m_deferredTrim            = false;
+	bool                        m_deferredTrimAggressive  = false;
 	float                       m_subTickBackAlpha        = 0.0f;
 	float                       m_lastHiZCamFwd[3]        = { 0.0f, 1.0f, 0.0f };
 	D3DMATRIX                   m_virtPrevSimView{};

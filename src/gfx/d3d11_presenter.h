@@ -62,6 +62,7 @@ public:
 	UINT          SwapWidth() const { return m_swapW; }
 	UINT          SwapHeight() const { return m_swapH; }
 	void          RequestReadbackTrim() { m_trimReadback.store(true, std::memory_order_release); }
+	void          RequestDxgiTrim() { m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); }
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 
@@ -85,6 +86,7 @@ public:
 	bool            FseOwnsDisplayMode() const;
 	bool            IsInMainSwapOp() const { return m_inMainSwapOp.load(std::memory_order_acquire); }
 	void            Drain();
+	void            DrainStaticUploadsSync();
 	uint32_t        NotifyActivated()   { const uint32_t seq = m_focusState.OnActivateApp(true); m_focusInvalidated.store(true, std::memory_order_release); return seq; }
 	uint32_t        NotifyDeactivated() { const uint32_t seq = m_focusState.OnActivateApp(false); m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); return seq; }
 	void            NotifyRestored()    { m_noTearFrames.store(4, std::memory_order_release); m_focusInvalidated.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }

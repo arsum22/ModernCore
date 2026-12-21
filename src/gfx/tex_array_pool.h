@@ -54,7 +54,7 @@ public:
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp,
 	                       ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs);
 	void Shutdown();
-	void TrimUnused();
+	void TrimUnused(bool aggressive = false);
 	void BeginFrame();
 
 	// Copies valid uploaded texture mips GPU-side into a matching Texture2DArray bucket (or returns invalid if non-arrayable).

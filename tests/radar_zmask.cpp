@@ -113,7 +113,7 @@ void RetainedGpuRenderer::UploadSkinnedIndices(uint32_t, const uint32_t *, uint3
 void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *, uint32_t) {}
 bool RetainedGpuRenderer::GetMotionDelta(uint32_t, GpuMotionDelta &) const { return false; }
 void RetainedGpuRenderer::EvictTexture(uint64_t) {}
-void RetainedGpuRenderer::TrimPools() {}
+void RetainedGpuRenderer::TrimPools(bool) {}
 void RetainedGpuRenderer::BeginFrame(uint32_t, bool, float, bool) {}
 void RetainedGpuRenderer::InvalidateCache() {}
 void RetainedGpuRenderer::ExecuteBatch(const RetainedFrameEnv &, const RetainedDrawSubmit *, uint32_t,
