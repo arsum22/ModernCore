@@ -1064,7 +1064,7 @@ void __cdecl HookedIdle(void *param)
 
 	const uint32_t simHz = g_cfg.simHz, capFps = GetMaxFps(), pedTickHz = g_cfg.pedTickHz;
 	const int64_t  now0 = QpcNow();
-	const uint32_t effBaseHz = (simHz > 0u) ? simHz : ((capFps > 0u) ? capFps : 100u);
+	const uint32_t effBaseHz = ResolveSubtickBaseHz(simHz, capFps);
 	const bool wantDown = g_cfg.decoupledTick && (param != nullptr) && (simHz > 0u) && (capFps > 0u) && (simHz > capFps);
 	// Cap in-vehicle, vehicle-bed/roof contact & swimming physics subticks to <= 100 Hz: GTA:SA CAutomobile::ProcessSuspension +
 	// CPed::ProcessEntityCollision + FramerateVigilante buzz/stumble above 100 Hz (full PedTick resumes on foot!).
@@ -1074,13 +1074,16 @@ void __cdecl HookedIdle(void *param)
 	const bool streamGrace = CheckTeleportOrAreaStreamGrace(now0);
 	const bool canSubDown  = wantDown && !streamGrace && CanRunSubtickNow(false);
 	const bool canSubPed   = !streamGrace && CanRunSubtickNow(true);
-	if (!canSubPed) g_cpuPedLatch.Reset();
-	const bool cpuBoundPed = canSubPed && g_cpuPedLatch.Update(
+	if (!canSubPed || simHz == 0u) g_cpuPedLatch.Reset();
+	const bool cpuBoundPed = (simHz > 0u) && canSubPed && g_cpuPedLatch.Update(
 		now0, g_qpcFreq, g_lastFullIdleDurQpc, effBaseHz, effPedHz, measHz, WasWorldBudgetClampedRecently());
-	const bool forcedLowTick = (effPedHz > 0u) && (simHz > 0u) && (simHz < effPedHz);
-	const bool worldSlow = forcedLowTick || (effPedHz > effBaseHz) || cpuBoundPed;
-	const bool modeDown    = wantDown && canSubDown;
-	const bool modePedTick = !modeDown && g_cfg.cameraInterp && (param != nullptr) && (effPedHz > 0u) && worldSlow && canSubPed;
+	const SubtickModePlan mode = ResolveSubtickMode({
+		simHz, capFps, effPedHz, g_cfg.decoupledTick, g_cfg.cameraInterp,
+		param != nullptr, canSubDown, canSubPed, cpuBoundPed
+	});
+	const bool forcedLowTick = mode.forcedLowTick;
+	const bool modeDown      = mode.modeDown;
+	const bool modePedTick   = mode.modePedTick;
 	// A 100/100 drive still has a render list and a script drain, even with zero intermediate ticks.
 	const bool batch = vehicle && canSubPed && !modeDown && param && g_cfg.decoupledTick && g_cfg.cameraInterp &&
 	                   VehicleStreamingRate(simHz, effPedHz);
@@ -1101,11 +1104,7 @@ void __cdecl HookedIdle(void *param)
 		}
 		--g_inHookedIdle; return;
 	}
-	const uint32_t activeMode = modeDown ? 1u : 2u, targetSimHz = modeDown ? simHz : effPedHz;
-	const uint32_t pedRenderHz = forcedLowTick
-		? ((capFps > 0u) ? (std::min)(capFps, simHz) : simHz)
-		: ((capFps > 0u) ? (std::min)(capFps, (std::max)(effBaseHz, 60u)) : (std::max)(effBaseHz, 60u));
-	const uint32_t renderSubmitHz = modeDown ? capFps : pedRenderHz;
+	const uint32_t activeMode = mode.activeMode, targetSimHz = mode.targetSimHz, renderSubmitHz = mode.renderSubmitHz;
 	if (activeMode != g_lastActiveMode || targetSimHz != g_lastTargetSimHz.load(std::memory_order_relaxed) || renderSubmitHz != g_lastRenderSubmitHz.load(std::memory_order_relaxed)) {
 		g_lastActiveMode = activeMode;
 		g_lastTargetSimHz.store(targetSimHz, std::memory_order_release);
@@ -1116,7 +1115,7 @@ void __cdecl HookedIdle(void *param)
 	g_subtickExiting.store(false, std::memory_order_release);
 	g_subtickActive.store(true, std::memory_order_release);
 	g_subtickDownsample.store(modeDown, std::memory_order_release);
-	g_subtickClampDuck.store(modeDown || (modePedTick && targetSimHz > 100u), std::memory_order_release);
+	g_subtickClampDuck.store(mode.clampDuck, std::memory_order_release);
 	if (g_gpEventRechainCount < kMaxRechains || !g_eventWarnings.exhausted) {
 		const uintptr_t curGp = ReadRel32Target(kCallGameProcessEvent, 0xE8u);
 		if (curGp && curGp != reinterpret_cast<uintptr_t>(&GuardGameProcessEvent)) {

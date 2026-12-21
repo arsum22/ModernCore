@@ -188,14 +188,14 @@ inline bool IsNearZeroMotion(const uint8_t *phys)
 inline bool IsPriority0Entity(const void *ent)
 {
 	if (!ent || ent == g_localPed || ent == g_localVeh) return true;
-	const bool inSub = IsInSimOnlyTick();
-	if (inSub) {
-		// During renderless subticks, preserve full contact physics within 4.5 m while letting
-		// distant crowd entities skip 7x O(N^2) collision/shift passes (#206).
-		return DistSqToLocal(ent) <= (4.5f * 4.5f);
-	}
 	const auto *e = reinterpret_cast<const uint8_t *>(ent);
 	const uint8_t type = e[kOffEntityInfo] & kEntityTypeMask;
+	const bool inSub = IsInSimOnlyTick();
+	if (inSub) {
+		// During renderless subticks, keep full combat-range peds (25 m) and touch-range vehicles/objects (10 m)
+		// at 100% fidelity while letting distant crowd entities yield if collision/shift exceeds budget (#206, #224).
+		return DistSqToLocal(ent) <= SubtickPriority0DistSq(type == kEntityTypePed);
+	}
 	if (type == kEntityTypePed) {
 		// Nearby peds (players/NPCs in combat range) always get full physics.
 		return DistSqToLocal(ent) <= (45.0f * 45.0f);
@@ -219,7 +219,15 @@ bool __fastcall ShouldSkipWorldProcessControl(const void *ent)
 	if (!g_inWorldProcess || !g_inMultiplayer || !ent || ent == g_localPed || !IsInSimOnlyTick())
 		return false;
 	const auto *e = reinterpret_cast<const uint8_t *>(ent);
-	return (e[kOffEntityInfo] & kEntityTypeMask) == kEntityTypePed;
+	if ((e[kOffEntityInfo] & kEntityTypeMask) != kEntityTypePed)
+		return false;
+	// Poll QPC every 16 remote peds so normal SA-MP/DM sessions (< 400 us) keep 100% of remote players synced
+	// every tick (#224), while 200-300 player crowds still shed distant (> 25 m) peds once over budget (#206).
+	if (!g_ctrlOverBudget && ((++g_qpcPollCounter & 15u) == 0u)) {
+		if ((QpcNow() - g_worldStartQpc) >= g_curCtrlBudgetQpc)
+			g_ctrlOverBudget = true;
+	}
+	return ShouldSkipRemotePedControlPolicy(true, g_ctrlOverBudget, DistSqToLocal(ent));
 }
 
 __declspec(naked) void HkWorldProcessControlDispatch()
