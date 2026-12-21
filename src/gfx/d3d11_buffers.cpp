@@ -24,19 +24,44 @@ D11VertexBuffer9::D11VertexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UI
 	m_desc.Pool   = pool;
 	m_desc.Size   = len;
 	m_desc.FVF    = fvf;
-	if (m_dev) m_dev->AddRef();
+	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveVb(this); }
 	if (m_buf) m_buf->AddRef();
 }
 
 D11VertexBuffer9::~D11VertexBuffer9()
 {
 	if (m_dev) {
+		m_dev->UnregisterLiveVb(this);
 		m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
 		m_dev->DeferRelease(m_buf);
 		m_dev->Release();
 	} else if (m_buf) {
 		m_buf->Release();
 	}
+}
+
+bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
+{
+	if (!dev || m_desc.Size == 0u) return false;
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth      = (m_desc.Size + 15u) & ~15u;
+	bd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
+	bd.Usage          = IsDynamic() ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
+	bd.CPUAccessFlags = IsDynamic() ? D3D11_CPU_ACCESS_WRITE : 0u;
+	D3D11_SUBRESOURCE_DATA init{};
+	std::vector<uint8_t> initBuf;
+	if (m_cpuBuf.size() >= m_desc.Size) {
+		initBuf = m_cpuBuf;
+		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
+		init.pSysMem = initBuf.data();
+	}
+	ID3D11Buffer *newBuf = nullptr;
+	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
+	if (m_buf) m_buf->Release();
+	m_buf = newBuf;
+	m_gpuStart = m_gpuEnd = 0u;
+	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
+	return true;
 }
 
 HRESULT STDMETHODCALLTYPE D11VertexBuffer9::QueryInterface(REFIID riid, void **ppv)
@@ -298,13 +323,14 @@ D11IndexBuffer9::D11IndexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UINT
 	m_desc.Usage  = usage;
 	m_desc.Pool   = pool;
 	m_desc.Size   = len;
-	if (m_dev) m_dev->AddRef();
+	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveIb(this); }
 	if (m_buf) m_buf->AddRef();
 }
 
 D11IndexBuffer9::~D11IndexBuffer9()
 {
 	if (m_dev) {
+		m_dev->UnregisterLiveIb(this);
 		m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
 		m_dev->DeferRelease(m_buf);
 		m_dev->Release();
@@ -523,6 +549,30 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::GetDesc(D3DINDEXBUFFER_DESC *pDesc)
 	return D3D_OK;
 }
 
+bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
+{
+	if (!dev || m_desc.Size == 0u) return false;
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth      = (m_desc.Size + 15u) & ~15u;
+	bd.BindFlags      = D3D11_BIND_INDEX_BUFFER;
+	bd.Usage          = IsDynamic() ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
+	bd.CPUAccessFlags = IsDynamic() ? D3D11_CPU_ACCESS_WRITE : 0u;
+	D3D11_SUBRESOURCE_DATA init{};
+	std::vector<uint8_t> initBuf;
+	if (m_cpuBuf.size() >= m_desc.Size) {
+		initBuf = m_cpuBuf;
+		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
+		init.pSysMem = initBuf.data();
+	}
+	ID3D11Buffer *newBuf = nullptr;
+	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
+	if (m_buf) m_buf->Release();
+	m_buf = newBuf;
+	m_gpuStart = m_gpuEnd = 0u;
+	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
+	return true;
+}
+
 // -----------------------------------------------------------------------------
 // D11VertexDecl9, D11VertexShader9, D11PixelShader9, D11Query9
 // -----------------------------------------------------------------------------
@@ -702,7 +752,7 @@ D11VertexShader9::D11VertexShader9(ProxyD3D11Device9 *dev, const DWORD *func, si
                                    VertexCompileJob *job)
 	: m_dev(dev), m_compiled(std::move(compiled)), m_job(job)
 {
-	if (m_dev) m_dev->AddRef();
+	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveVs(this); }
 	if (func && dwords) m_bytecode.assign(func, func + dwords);
 }
 
@@ -710,11 +760,33 @@ D11VertexShader9::~D11VertexShader9()
 {
 	if (m_job) m_job->Release();
 	if (m_dev) {
+		m_dev->UnregisterLiveVs(this);
 		m_dev->DeferRelease(m_compiled.vs);
 		m_dev->Release();
 	} else if (m_compiled.vs) {
 		m_compiled.vs->Release();
 	}
+}
+
+bool D11VertexShader9::RebuildForNewDevice(ID3D11Device *dev)
+{
+	if (!dev) return false;
+	if (m_job) {
+		while (Pending()) WaitForSingleObject(m_job->done, INFINITE);
+		if (m_compiled.dxbc.empty() && !m_job->result.dxbc.empty()) {
+			m_compiled = std::move(m_job->result);
+			m_job->result.vs = nullptr;
+		}
+		m_job->Release();
+		m_job = nullptr;
+	}
+	if (m_compiled.dxbc.empty()) return false;
+	ID3D11VertexShader *newVs = nullptr;
+	if (FAILED(dev->CreateVertexShader(m_compiled.dxbc.data(), m_compiled.dxbc.size(), nullptr, &newVs)) || !newVs)
+		return false;
+	if (m_compiled.vs) m_compiled.vs->Release();
+	m_compiled.vs = newVs;
+	return true;
 }
 
 HRESULT STDMETHODCALLTYPE D11VertexShader9::QueryInterface(REFIID riid, void **ppv)
@@ -759,13 +831,14 @@ HRESULT STDMETHODCALLTYPE D11VertexShader9::GetFunction(void *pData, UINT *pSize
 D11PixelShader9::D11PixelShader9(ProxyD3D11Device9 *dev, const DWORD *func, size_t dwords, TranspiledShader &&compiled)
 	: m_dev(dev), m_compiled(std::move(compiled))
 {
-	if (m_dev) m_dev->AddRef();
+	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLivePs(this); }
 	if (func && dwords) m_bytecode.assign(func, func + dwords);
 }
 
 D11PixelShader9::~D11PixelShader9()
 {
 	if (m_dev) {
+		m_dev->UnregisterLivePs(this);
 		m_dev->DeferRelease(m_compiled.ps);
 		m_dev->DeferRelease(m_compiled.psAlphaTest);
 		m_dev->Release();
@@ -773,6 +846,22 @@ D11PixelShader9::~D11PixelShader9()
 		if (m_compiled.ps) m_compiled.ps->Release();
 		if (m_compiled.psAlphaTest) m_compiled.psAlphaTest->Release();
 	}
+}
+
+bool D11PixelShader9::RebuildForNewDevice(ID3D11Device *dev)
+{
+	if (!dev || m_compiled.dxbc.empty()) return false;
+	ID3D11PixelShader *newPs = nullptr;
+	if (FAILED(dev->CreatePixelShader(m_compiled.dxbc.data(), m_compiled.dxbc.size(), nullptr, &newPs)) || !newPs)
+		return false;
+	ID3D11PixelShader *newPsAt = nullptr;
+	if (!m_compiled.dxbcAlphaTest.empty())
+		dev->CreatePixelShader(m_compiled.dxbcAlphaTest.data(), m_compiled.dxbcAlphaTest.size(), nullptr, &newPsAt);
+	if (m_compiled.ps) m_compiled.ps->Release();
+	if (m_compiled.psAlphaTest) m_compiled.psAlphaTest->Release();
+	m_compiled.ps = newPs;
+	m_compiled.psAlphaTest = newPsAt;
+	return true;
 }
 
 HRESULT STDMETHODCALLTYPE D11PixelShader9::QueryInterface(REFIID riid, void **ppv)

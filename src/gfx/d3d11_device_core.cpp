@@ -470,7 +470,7 @@ ULONG STDMETHODCALLTYPE ProxyD3D11Device9::Release()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::TestCooperativeLevel()
 {
-	return m_presenter.IsDeviceRemoved() ? D3DERR_DEVICELOST : D3D_OK;
+	return m_presenter.EvaluateCooperativeLevel();
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDirect3D(IDirect3D9 **pp)
@@ -582,19 +582,88 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Reset(D3DPRESENT_PARAMETERS *pPP)
 HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 {
 	m_resetDispatch.Begin();
-	if (m_presenter.IsDeviceRemoved()) { if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u)); return D3DERR_DEVICELOST; }
+	if (m_presenter.IsDeviceRemoved() && !m_presenter.CanRecoverFromDeviceLoss()) {
+		if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u));
+		return D3DERR_DEVICELOST;
+	}
 	if (m_retainedResetFn) m_retainedResetFn();
 	return m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
+}
+
+void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
+{
+	ID3D11Device *dev = m_presenter.Device();
+	ID3D11DeviceContext *ctx = m_presenter.ImmediateContext();
+	if (!dev) return;
+	std::vector<D11Texture9 *>      texs;
+	std::vector<D11CubeTexture9 *>  cubes;
+	std::vector<D11VertexBuffer9 *> vbs;
+	std::vector<D11IndexBuffer9 *>  ibs;
+	std::vector<D11VertexShader9 *> vss;
+	std::vector<D11PixelShader9 *>  pss;
+	AcquireSRWLockShared(&m_liveResLock);
+	texs.assign(m_liveTextures.begin(), m_liveTextures.end());
+	cubes.assign(m_liveCubes.begin(), m_liveCubes.end());
+	vbs.assign(m_liveVbs.begin(), m_liveVbs.end());
+	ibs.assign(m_liveIbs.begin(), m_liveIbs.end());
+	vss.assign(m_liveVs.begin(), m_liveVs.end());
+	pss.assign(m_livePs.begin(), m_livePs.end());
+	ReleaseSRWLockShared(&m_liveResLock);
+	uint32_t okTex = 0, okBuf = 0, okShd = 0;
+	for (auto *t : texs)  if (t && t->RebuildForNewDevice(dev, ctx)) ++okTex;
+	for (auto *c : cubes) if (c && c->RebuildForNewDevice(dev))      ++okTex;
+	for (auto *b : vbs)   if (b && b->RebuildForNewDevice(dev))      ++okBuf;
+	for (auto *b : ibs)   if (b && b->RebuildForNewDevice(dev))      ++okBuf;
+	for (auto *s : vss)   if (s && s->RebuildForNewDevice(dev))      ++okShd;
+	for (auto *s : pss)   if (s && s->RebuildForNewDevice(dev))      ++okShd;
+	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu)",
+	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size());
 }
 
 HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 {
 	const UINT oldW = m_mainColor ? m_mainColor->Desc().Width : 0u;
 	const UINT oldH = m_mainColor ? m_mainColor->Desc().Height : 0u;
+	const bool recoveringFromLoss = m_presenter.IsDeviceRemoved();
 	DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
-	// Flush pending resource uploads (e.g. fonts.txd / hud.txd loaded before boot Reset)
-	// before resetting device state, because D3DPOOL_MANAGED textures survive IDirect3DDevice9::Reset!
-	if (m_curCmd && m_curSlot >= 0) {
+	if (recoveringFromLoss) {
+		if (m_curCmd) { m_curCmd->ReleaseRetained(); m_curCmd->Reset(0u); m_curCmd = nullptr; m_curSlot = -1; }
+		m_offscreenCmd.ReleaseRetained(); m_offscreenCmd.Reset(0u); m_offscreenDirty = false;
+		m_skinnedArenaSlices.clear(); m_worldTextArenaSlices.clear();
+		for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;
+		for (int i = 0; i < 4; ++i) { m_vb[i] = nullptr; m_vbOff[i] = m_vbStride[i] = 0; }
+		m_dynVbMask = 0; m_ib = nullptr; SyncHeldDeviceRefs();
+		if (m_vdecl) { m_vdecl->ReleasePrivate(); m_vdecl = nullptr; }
+		if (m_vs)    { m_vs->ReleasePrivate();    m_vs    = nullptr; }
+		if (m_ps)    { m_ps->ReleasePrivate();    m_ps    = nullptr; }
+		ClearScratchDsvPool(); ClearShadowTexPool(); ClearTex2DPool();
+		if (m_blitTmpRtv) { m_blitTmpRtv->Release(); m_blitTmpRtv = nullptr; }
+		if (m_blitTmpTex) { m_blitTmpTex->Release(); m_blitTmpTex = nullptr; }
+		m_blitTmpW = m_blitTmpH = 0u; m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
+		m_mapReserve.Stop();
+		m_deferQueue.FlushAll();
+		if (m_mainColor) m_mainColor->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+		if (m_mainDepth) m_mainDepth->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+		if (pPP) {
+			if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
+			if (pPP->BackBufferHeight >= 64u) m_pp.BackBufferHeight = pPP->BackBufferHeight;
+			m_pp.Windowed = pPP->Windowed; m_pp.EnableAutoDepthStencil = pPP->EnableAutoDepthStencil; m_pp.AutoDepthStencilFormat = pPP->AutoDepthStencilFormat;
+			m_pp.MultiSampleType    = pPP->MultiSampleType;
+			m_pp.MultiSampleQuality = pPP->MultiSampleQuality;
+			ApplyWindowModeForPP(m_pp);
+		}
+		RECT cr{};
+		UINT swapW = m_pp.BackBufferWidth, swapH = m_pp.BackBufferHeight;
+		if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64) {
+			swapW = static_cast<UINT>(cr.right);
+			swapH = static_cast<UINT>(cr.bottom);
+		}
+		if (!m_presenter.RecreateDeviceAfterLoss(swapW, swapH))
+			return D3DERR_DEVICELOST;
+		RebuildLiveResourcesAfterDeviceLoss();
+	} else if (m_curCmd && m_curSlot >= 0) {
+		// Flush pending resource uploads (e.g. fonts.txd / hud.txd loaded before boot Reset)
+		// before resetting device state, because D3DPOOL_MANAGED textures survive IDirect3DDevice9::Reset!
 		if (m_curCmd->CmdBytes() > 0) {
 			LogInfo("ResetInternal: flushing %zu pending cmd bytes before Reset", m_curCmd->CmdBytes());
 			m_skinnedArenaSlices.clear(); m_worldTextArenaSlices.clear();
@@ -606,35 +675,39 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 			m_curCmd->Reset(m_curCmd->FrameSeq());
 		}
 	}
-	m_presenter.Drain();
-	if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
-	ClearScratchDsvPool();
-	if (m_blitTmpRtv) { DeferRelease(m_blitTmpRtv); m_blitTmpRtv = nullptr; }
-	if (m_blitTmpTex) { DeferRelease(m_blitTmpTex); m_blitTmpTex = nullptr; }
-	m_blitTmpW = m_blitTmpH = 0u; m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
-	const ResetDisplayState prior{
-		m_displayModeChanged, m_presenter.IsExclusiveFullscreen(), g_cfg.exclusiveFullscreen,
-		pPP && (m_pp.Windowed != FALSE) != (pPP->Windowed != FALSE)
-	};
-	if (pPP) {
-		if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
-		if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
-		if (pPP->BackBufferHeight >= 64u) m_pp.BackBufferHeight = pPP->BackBufferHeight;
-		m_pp.Windowed = pPP->Windowed; m_pp.EnableAutoDepthStencil = pPP->EnableAutoDepthStencil; m_pp.AutoDepthStencilFormat = pPP->AutoDepthStencilFormat;
-		m_pp.MultiSampleType    = pPP->MultiSampleType;
-		m_pp.MultiSampleQuality = pPP->MultiSampleQuality;
-		ApplyWindowModeForPP(m_pp);
+	if (!recoveringFromLoss) {
+		m_presenter.Drain();
+		if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
+		ClearScratchDsvPool();
+		if (m_blitTmpRtv) { DeferRelease(m_blitTmpRtv); m_blitTmpRtv = nullptr; }
+		if (m_blitTmpTex) { DeferRelease(m_blitTmpTex); m_blitTmpTex = nullptr; }
+		m_blitTmpW = m_blitTmpH = 0u; m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
+		const ResetDisplayState prior{
+			m_displayModeChanged, m_presenter.IsExclusiveFullscreen(), g_cfg.exclusiveFullscreen,
+			pPP && (m_pp.Windowed != FALSE) != (pPP->Windowed != FALSE)
+		};
+		if (pPP) {
+			if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
+			if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
+			if (pPP->BackBufferHeight >= 64u) m_pp.BackBufferHeight = pPP->BackBufferHeight;
+			m_pp.Windowed = pPP->Windowed; m_pp.EnableAutoDepthStencil = pPP->EnableAutoDepthStencil; m_pp.AutoDepthStencilFormat = pPP->AutoDepthStencilFormat;
+			m_pp.MultiSampleType    = pPP->MultiSampleType;
+			m_pp.MultiSampleQuality = pPP->MultiSampleQuality;
+			ApplyWindowModeForPP(m_pp);
+		}
+		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
+			return D3DERR_DEVICELOST;
+		const bool forceSwapResize = prior.ForceResize(CurrentFrameId(), m_displayModeChanged);
+		RECT cr{};
+		if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
+			m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), forceSwapResize);
+		else
+			m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
+		if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
+	} else {
+		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
+			return D3DERR_DEVICELOST;
 	}
-	if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
-		return D3DERR_DEVICELOST;
-
-	const bool forceSwapResize = prior.ForceResize(CurrentFrameId(), m_displayModeChanged);
-	RECT cr{};
-	if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
-		m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), forceSwapResize);
-	else
-		m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
-	if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 
 	// D3D9 Reset resets all device state to spec defaults; sync both CPU shadow and RenderThread executor.
 	for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;

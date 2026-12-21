@@ -270,6 +270,21 @@ public:
 		if (m_srv)  m_srv->Release();
 		m_tex = newTex; m_srv = newSrv;
 	}
+	void                      ResetDeviceViews(ID3D11Texture2D *newTex, ID3D11RenderTargetView *newRtv,
+	                                           ID3D11DepthStencilView *newDsv, ID3D11ShaderResourceView *newSrv)
+	{
+		if (newTex) newTex->AddRef();
+		if (newRtv) newRtv->AddRef();
+		if (newDsv) newDsv->AddRef();
+		if (newSrv) newSrv->AddRef();
+		if (m_tex)   m_tex->Release();
+		if (m_rtv)   m_rtv->Release();
+		if (m_dsv)   m_dsv->Release();
+		if (m_roDsv) { m_roDsv->Release(); m_roDsv = nullptr; }
+		if (m_srv)   m_srv->Release();
+		m_tex = newTex; m_rtv = newRtv; m_dsv = newDsv; m_srv = newSrv;
+		m_gpuWritten = false;
+	}
 	UINT                      SampleCount() const { return m_sampleCount; }
 	UINT                      Subresource() const { return m_subresource; }
 	const D3DSURFACE_DESC    &Desc() const { return m_desc; }
@@ -425,6 +440,7 @@ public:
 		m_tex = newTex; m_srv = newSrv; m_srvMip0 = newSrvMip0;
 		for (auto *s : m_surfs) if (s) s->SwapTexAndSrv(newTex, newSrv);
 	}
+	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	static const void        *StaticVtbl() { return s_vtbl; }
 
 	uint32_t m_lastRetainFrame   = 0;
@@ -505,6 +521,7 @@ public:
 		m_tex = newTex; m_srv = newSrv;
 	}
 	uint64_t                  UniqueId() const { return m_uniqueId; }
+	bool                      RebuildForNewDevice(ID3D11Device *dev);
 	uint32_t m_lastRetainFrame = 0;
 
 private:
@@ -551,6 +568,7 @@ public:
 	const uint8_t              *CpuData() const { return m_cpuBuf.empty() ? nullptr : m_cpuBuf.data(); }
 	bool                        IsDynamic() const { return (m_desc.Usage & D3DUSAGE_DYNAMIC) != 0; }
 	void                        FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
+	bool                        RebuildForNewDevice(ID3D11Device *dev);
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
@@ -611,6 +629,7 @@ public:
 	DXGI_FORMAT                DxgiFormat() const { return m_desc.Format == D3DFMT_INDEX32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT; }
 	bool                       IsDynamic() const { return (m_desc.Usage & D3DUSAGE_DYNAMIC) != 0; }
 	void                       FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
+	bool                       RebuildForNewDevice(ID3D11Device *dev);
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
@@ -710,6 +729,7 @@ public:
 		while (Pending()) WaitForSingleObject(m_job->done, INFINITE);
 		return m_job->result;
 	}
+	bool RebuildForNewDevice(ID3D11Device *dev);
 	uint32_t m_lastRetainFrame = 0;
 
 private:
@@ -735,6 +755,7 @@ public:
 	HRESULT STDMETHODCALLTYPE GetFunction(void *pData, UINT *pSizeOfData) override;
 
 	const TranspiledShader &Compiled() const { return m_compiled; }
+	bool RebuildForNewDevice(ID3D11Device *dev);
 	uint32_t m_lastRetainFrame = 0;
 
 private:

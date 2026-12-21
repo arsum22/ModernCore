@@ -2,6 +2,7 @@
 #pragma once
 
 #include "d3d11_cmd_stream.h"
+#include "device_loss_policy.h"
 #include "d3d11_gamma.h"
 #include "presenter_pace_policy.h"
 #include "present_fps_accounting.h"
@@ -64,6 +65,10 @@ public:
 	void          RequestReadbackTrim() { m_trimReadback.store(true, std::memory_order_release); }
 	void          RequestDxgiTrim() { m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); }
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
+	HRESULT       EvaluateCooperativeLevel();
+	bool          CanRecoverFromDeviceLoss();
+	bool          RecreateDeviceAfterLoss(UINT width, UINT height);
+	ID3D11DeviceContext *ImmediateContext() const { return m_ctx; }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 
 	FrameCmdBuffer &AcquireWriteSlot(int &outSlot);
@@ -213,6 +218,8 @@ private:
 	std::atomic<bool>       m_focusInvalidated{false}; // [Atomic: Main->Render] immediate Alt+Tab invalidation
 	WindowFocusState        m_focusState{};
 	std::atomic<bool>       m_deviceRemoved{false}; // [Atomic: Render->Main]
+	SRWLOCK                 m_lossLock = SRWLOCK_INIT;
+	DeviceLossRecoveryState m_lossState{};          // [Guarded by m_lossLock]
 	TextureDeviceLoss       m_textureLoss;
 	std::atomic<uint64_t>   m_heartbeatMs{0};       // [Atomic: Render->Main]
 	std::atomic<bool>       m_inPresent{false};     // [Atomic: Render->Main]

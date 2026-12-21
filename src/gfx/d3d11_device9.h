@@ -18,6 +18,7 @@
 #include <d3d11.h>
 #include <stdint.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mc::gfx {
@@ -332,6 +333,18 @@ public:
 	uint32_t             CustomShaderBindSeq() const { return m_custShaderBindSeq; }
 	bool                 IsRenderingToMainTarget() const { return m_curRT != nullptr && m_curRT == m_mainColor; }
 	DWORD                AmbientColor() const { return m_rs[D3DRS_AMBIENT]; }
+	void                 RegisterLiveTexture(D11Texture9 *t)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveTextures.insert(t); ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLiveTexture(D11Texture9 *t)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveTextures.erase(t);  ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveCube(D11CubeTexture9 *c)       { AcquireSRWLockExclusive(&m_liveResLock); m_liveCubes.insert(c);    ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLiveCube(D11CubeTexture9 *c)     { AcquireSRWLockExclusive(&m_liveResLock); m_liveCubes.erase(c);     ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveVb(D11VertexBuffer9 *b)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveVbs.insert(b);      ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLiveVb(D11VertexBuffer9 *b)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveVbs.erase(b);       ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveIb(D11IndexBuffer9 *b)         { AcquireSRWLockExclusive(&m_liveResLock); m_liveIbs.insert(b);      ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLiveIb(D11IndexBuffer9 *b)       { AcquireSRWLockExclusive(&m_liveResLock); m_liveIbs.erase(b);       ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveVs(D11VertexShader9 *s)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveVs.insert(s);       ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLiveVs(D11VertexShader9 *s)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveVs.erase(s);        ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLivePs(D11PixelShader9 *s)         { AcquireSRWLockExclusive(&m_liveResLock); m_livePs.insert(s);       ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLivePs(D11PixelShader9 *s)       { AcquireSRWLockExclusive(&m_liveResLock); m_livePs.erase(s);        ReleaseSRWLockExclusive(&m_liveResLock); }
 	const RetainedRenderStates &SnapshotRetainedRenderStates();
 	D11Texture9         *ValidateProxyTexture(IDirect3DTexture9 *tex);
 	D11Texture9         *ResolveExternalTexture(IDirect3DTexture9 *rawTex, IDirect3DDevice9 *rwDev, bool &outSwapped,
@@ -723,6 +736,14 @@ private:
 	uint64_t                    m_trimTexThrough = 0; // [SimThread] Retirement cutoff at the last pressure signal.
 	void                        TrimRetiredTextures();
 	void                        ClearTex2DPool();
+	void                        RebuildLiveResourcesAfterDeviceLoss();
+	SRWLOCK                     m_liveResLock = SRWLOCK_INIT;
+	std::unordered_set<D11Texture9 *>      m_liveTextures;
+	std::unordered_set<D11CubeTexture9 *>  m_liveCubes;
+	std::unordered_set<D11VertexBuffer9 *> m_liveVbs;
+	std::unordered_set<D11IndexBuffer9 *>  m_liveIbs;
+	std::unordered_set<D11VertexShader9 *> m_liveVs;
+	std::unordered_set<D11PixelShader9 *>  m_livePs;
 	std::unordered_map<DWORD, D11VertexDecl9 *> m_fvfDeclCache;
 };
 

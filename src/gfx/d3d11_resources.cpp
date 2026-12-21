@@ -862,7 +862,7 @@ D11Texture9::D11Texture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, ID3D11Sha
 {
 	if (!s_vtbl) s_vtbl = *reinterpret_cast<const void * const *>(this);
 	UpdateValidMipCount();
-	if (m_dev) m_dev->AddRef();
+	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveTexture(this); }
 	if (m_tex) m_tex->AddRef();
 	if (m_srv) m_srv->AddRef();
 	if (m_srvMip0) m_srvMip0->AddRef();
@@ -900,6 +900,7 @@ D11Texture9::~D11Texture9()
 		delete s;
 	m_surfs.clear();
 	if (m_dev) {
+		m_dev->UnregisterLiveTexture(this);
 		m_dev->RecordRetainedEvictTex(m_uniqueId);
 		if (m_poolable && m_tex && m_srv) {
 			ProxyD3D11Device9::Tex2DPoolKey pk{ m_w, m_h, m_levels, m_dxgiTexFmt, m_dxgiSrvFmt,
@@ -985,6 +986,77 @@ HRESULT STDMETHODCALLTYPE D11Texture9::UnlockRect(UINT Level)
 	return m_surfs[Level]->UnlockRect();
 }
 
+bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
+{
+	if (!dev) return false;
+	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
+	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_w, m_h);
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width      = (std::max)(1u, m_w);
+	td.Height     = (std::max)(1u, m_h);
+	td.MipLevels  = (std::max)(1u, m_levels);
+	td.ArraySize  = 1u;
+	td.Format     = fi.texFmt;
+	td.SampleDesc = { 1u, 0u };
+	td.Usage      = D3D11_USAGE_DEFAULT;
+	td.BindFlags  = D3D11_BIND_SHADER_RESOURCE;
+	if (m_isDepth || fi.isDepth) td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
+	else if (isRT || m_canGenMips) td.BindFlags |= D3D11_BIND_RENDER_TARGET;
+	if (m_canGenMips) td.MiscFlags |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
+
+	ID3D11Texture2D *newTex = nullptr;
+	if (FAILED(dev->CreateTexture2D(&td, nullptr, &newTex)) || !newTex) {
+		td.MiscFlags &= ~D3D11_RESOURCE_MISC_GENERATE_MIPS;
+		if (!isRT && !m_isDepth && !fi.isDepth) td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		if (FAILED(dev->CreateTexture2D(&td, nullptr, &newTex)) || !newTex) return false;
+	}
+	D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+	sd.Format = fi.srvFmt; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels = td.MipLevels;
+	ID3D11ShaderResourceView *newSrv = nullptr, *newSrvMip0 = nullptr;
+	if (FAILED(dev->CreateShaderResourceView(newTex, &sd, &newSrv)) || !newSrv) {
+		newTex->Release(); return false;
+	}
+	if (m_srvMip0) {
+		sd.Texture2D.MipLevels = 1u;
+		dev->CreateShaderResourceView(newTex, &sd, &newSrvMip0);
+	}
+	if (ctx) {
+		std::vector<uint8_t> convTmp;
+		for (UINT lvl = 0; lvl < m_surfs.size(); ++lvl) {
+			D11Surface9 *s = m_surfs[lvl];
+			if (!s || s->CpuBuf().empty()) continue;
+			const UINT lw = s->Desc().Width, lh = s->Desc().Height;
+			if (fi.isBlockCompressed) {
+				ctx->UpdateSubresource(newTex, lvl, nullptr, s->CpuBuf().data(), static_cast<UINT>(s->CpuPitch()), 0u);
+			} else if (s->NeedsCpuConv()) {
+				convTmp.resize(static_cast<size_t>(lw) * lh * 4u);
+				ConvertToBgra8(m_fmt, s->CpuBuf().data(), s->CpuPitch(), convTmp.data(), static_cast<int>(lw * 4u), lw, lh);
+				ctx->UpdateSubresource(newTex, lvl, nullptr, convTmp.data(), lw * 4u, 0u);
+			} else {
+				ctx->UpdateSubresource(newTex, lvl, nullptr, s->CpuBuf().data(), static_cast<UINT>(s->CpuPitch()), 0u);
+			}
+		}
+		if (m_canGenMips && td.MipLevels > 1u && newSrv && !m_surfs.empty() && m_surfs[0] && !m_surfs[0]->CpuBuf().empty())
+			ctx->GenerateMips(newSrv);
+	}
+	for (UINT lvl = 0; lvl < m_surfs.size(); ++lvl) {
+		D11Surface9 *s = m_surfs[lvl];
+		if (!s) continue;
+		ID3D11RenderTargetView *rtv = (isRT && m_dev) ? m_dev->CreateLevelRtv(newTex, m_fmt, lvl) : nullptr;
+		ID3D11DepthStencilView *dsv = (m_isDepth && m_dev) ? m_dev->CreateLevelDsv(newTex, m_fmt, lvl, false) : nullptr;
+		s->ResetDeviceViews(newTex, rtv, dsv, newSrv);
+		if (rtv) rtv->Release();
+		if (dsv) dsv->Release();
+	}
+	if (m_srvMip0) m_srvMip0->Release();
+	if (m_srv) m_srv->Release();
+	if (m_tex) m_tex->Release();
+	m_tex = newTex; m_srv = newSrv; m_srvMip0 = newSrvMip0;
+	m_poolable = false;
+	++m_contentRev;
+	return true;
+}
+
 // -----------------------------------------------------------------------------
 // D11CubeTexture9
 // -----------------------------------------------------------------------------
@@ -995,7 +1067,7 @@ D11CubeTexture9::D11CubeTexture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, I
 	  m_usage(usage), m_fmt(fmt), m_pool(pool),
 	  m_uniqueId(g_nextTexUniqueId.fetch_add(1ull, std::memory_order_relaxed))
 {
-	if (m_dev) m_dev->AddRef();
+	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveCube(this); }
 	if (m_tex) m_tex->AddRef();
 	if (m_srv) m_srv->AddRef();
 
@@ -1027,6 +1099,7 @@ D11CubeTexture9::~D11CubeTexture9()
 	for (D11Surface9 *s : m_surfs) delete s;
 	m_surfs.clear();
 	if (m_dev) {
+		m_dev->UnregisterLiveCube(this);
 		m_dev->RecordRetainedEvictTex(m_uniqueId);
 		m_dev->DeferRelease(m_srv);
 		m_dev->DeferRelease(m_tex);
@@ -1054,6 +1127,42 @@ ULONG STDMETHODCALLTYPE D11CubeTexture9::Release()
 	const ULONG r = m_refs.ReleasePublic(del);
 	if (del) delete this;
 	return r;
+}
+
+bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev)
+{
+	if (!dev) return false;
+	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
+	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_edge, m_edge);
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width      = (std::max)(1u, m_edge);
+	td.Height     = (std::max)(1u, m_edge);
+	td.MipLevels  = (std::max)(1u, m_levels);
+	td.ArraySize  = 6u;
+	td.Format     = fi.texFmt;
+	td.SampleDesc = { 1u, 0u };
+	td.Usage      = D3D11_USAGE_DEFAULT;
+	td.BindFlags  = D3D11_BIND_SHADER_RESOURCE | (isRT ? D3D11_BIND_RENDER_TARGET : 0u);
+	td.MiscFlags  = D3D11_RESOURCE_MISC_TEXTURECUBE;
+	ID3D11Texture2D *newTex = nullptr;
+	if (FAILED(dev->CreateTexture2D(&td, nullptr, &newTex)) || !newTex) return false;
+	D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+	sd.Format = fi.srvFmt; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE; sd.TextureCube.MipLevels = td.MipLevels;
+	ID3D11ShaderResourceView *newSrv = nullptr;
+	if (FAILED(dev->CreateShaderResourceView(newTex, &sd, &newSrv)) || !newSrv) {
+		newTex->Release(); return false;
+	}
+	for (UINT i = 0; i < m_surfs.size(); ++i) {
+		D11Surface9 *s = m_surfs[i];
+		if (!s) continue;
+		ID3D11RenderTargetView *rtv = (isRT && m_dev) ? m_dev->CreateLevelRtv(newTex, m_fmt, i) : nullptr;
+		s->ResetDeviceViews(newTex, rtv, nullptr, newSrv);
+		if (rtv) rtv->Release();
+	}
+	if (m_srv) m_srv->Release();
+	if (m_tex) m_tex->Release();
+	m_tex = newTex; m_srv = newSrv;
+	return true;
 }
 void D11CubeTexture9::AddRefPrivate()  { m_refs.AddRefPrivate(); }
 void D11CubeTexture9::ReleasePrivate() { if (m_refs.ReleasePrivate()) delete this; }
