@@ -2,6 +2,7 @@
 #include "d3d11_device9.h"
 #include "d3d11_state_block.h"
 #include "../core/patch.h"
+#include "../core/util_inline.h"
 
 #include <algorithm>
 #include <intrin.h>
@@ -47,13 +48,6 @@ void MarkDirtyRange(uint64_t mask[4], uint32_t start, uint32_t cnt)
 		const uint32_t l = (w == w0) ? (start & 63u) : 0u, h = (w == wE) ? (((start + cnt - 1u) & 63u) + 1u) : 64u;
 		mask[w] |= (h - l >= 64u) ? ~0ull : (((1ull << (h - l)) - 1ull) << l);
 	}
-}
-
-uint32_t FloatBits(float f)
-{
-	uint32_t u = 0;
-	memcpy(&u, &f, 4);
-	return u;
 }
 
 void BuildFvfDeclElements(DWORD fvf, D3DVERTEXELEMENT9 out[16])

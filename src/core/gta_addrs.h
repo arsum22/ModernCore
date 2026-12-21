@@ -63,6 +63,7 @@ constexpr uintptr_t kLoadRequestedModels       = 0x0040E3A0u;
 constexpr uintptr_t kRequestedModelsBody       = 0x015670A0u;
 constexpr uintptr_t kLoadAllCountRead          = 0x0040EA2Eu;
 constexpr uintptr_t kNumModelsRequested        = 0x008E4CB8u;
+constexpr uintptr_t kCurrArea                  = 0x00B72914u;
 constexpr uintptr_t kStreamingDisabled         = 0x009654B0u;
 constexpr uintptr_t kStreamingScene            = 0x009654BDu;
 constexpr uintptr_t kStreamingLoadAll          = 0x00965538u;

@@ -73,6 +73,7 @@ D3DXFilterTexFn    g_origD3DXFilterTex[kMaxD3dxSurfSlots] = {};
 size_t             g_hookedSurfCount = 0;
 std::atomic<HMODULE> g_pinnedD3D9       { nullptr };
 volatile LONG        g_d3d9HookStarted  = 0;
+std::atomic<HANDLE>  g_d3d9HookDoneEv   { nullptr };
 std::atomic<bool>    g_d3d9Hooked       { false };
 std::atomic<bool>    g_d3d9Incompatible { false };
 std::atomic<bool>    g_loggedNonSysSkip { false };
@@ -938,15 +939,33 @@ void TryHookD3D9(HMODULE mod, bool allowLog)
 			LogInfo("D3D9Bridge: ignoring non-system d3d9.dll (routing game to system d3d9.dll)");
 		return;
 	}
-	if (InterlockedCompareExchange(&g_d3d9HookStarted, 1, 0) != 0) {
-		if (allowLog) {
-			for (int i = 0; i < 500 && !g_d3d9Hooked.load(std::memory_order_acquire) &&
-			                !g_d3d9Incompatible.load(std::memory_order_acquire); ++i) {
-				Sleep(1);
+	HANDLE ev = g_d3d9HookDoneEv.load(std::memory_order_acquire);
+	if (!ev && allowLog) {
+		HANDLE fresh = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		if (fresh) {
+			HANDLE expected = nullptr;
+			if (!g_d3d9HookDoneEv.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel, std::memory_order_acquire)) {
+				CloseHandle(fresh);
+				ev = expected;
+			} else {
+				ev = fresh;
 			}
+		}
+	}
+	if (InterlockedCompareExchange(&g_d3d9HookStarted, 1, 0) != 0) {
+		if (allowLog && !g_d3d9Hooked.load(std::memory_order_acquire) &&
+		    !g_d3d9Incompatible.load(std::memory_order_acquire)) {
+			HANDLE waitEv = g_d3d9HookDoneEv.load(std::memory_order_acquire);
+			if (waitEv) WaitForSingleObject(waitEv, 500u);
 		}
 		return;
 	}
+	struct HookDoneSignal {
+		~HookDoneSignal() {
+			if (HANDLE doneEv = g_d3d9HookDoneEv.load(std::memory_order_acquire))
+				SetEvent(doneEv);
+		}
+	} signalGuard;
 
 	HMODULE pinned = nullptr;
 	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, path, &pinned) || pinned != mod) {

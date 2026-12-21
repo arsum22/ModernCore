@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained/ped_attach_lock.h"
+#include "retained/rw_quat_math.h"
 #include "leaf_capture.h"
 #include "retained/motion_tracker.h"
 
@@ -143,30 +144,6 @@ inline void Vec3Norm(float v[3])
 	}
 }
 
-inline void BasisToQuat(const float c0[3], const float c1[3], const float c2[3], float q[4])
-{
-	const float m00 = c0[0], m01 = c1[0], m02 = c2[0];
-	const float m10 = c0[1], m11 = c1[1], m12 = c2[1];
-	const float m20 = c0[2], m21 = c1[2], m22 = c2[2];
-	const float tr  = m00 + m11 + m22;
-	if (tr > 0.0f) {
-		const float s = sqrtf(tr + 1.0f) * 2.0f;
-		q[3] = 0.25f * s; q[0] = (m21 - m12) / s; q[1] = (m02 - m20) / s; q[2] = (m10 - m01) / s;
-	} else if (m00 > m11 && m00 > m22) {
-		const float s = sqrtf(1.0f + m00 - m11 - m22) * 2.0f;
-		q[3] = (m21 - m12) / s; q[0] = 0.25f * s; q[1] = (m01 + m10) / s; q[2] = (m02 + m20) / s;
-	} else if (m11 > m22) {
-		const float s = sqrtf(1.0f + m11 - m00 - m22) * 2.0f;
-		q[3] = (m02 - m20) / s; q[0] = (m01 + m10) / s; q[1] = 0.25f * s; q[2] = (m12 + m21) / s;
-	} else {
-		const float s = sqrtf(1.0f + m22 - m00 - m11) * 2.0f;
-		q[3] = (m10 - m01) / s; q[0] = (m02 + m20) / s; q[1] = (m12 + m21) / s; q[2] = 0.25f * s;
-	}
-	const float n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-	if (n > 1e-6f) { const float inv = 1.0f / n; q[0] *= inv; q[1] *= inv; q[2] *= inv; q[3] *= inv; }
-	else           { q[0] = q[1] = q[2] = 0.0f; q[3] = 1.0f; }
-}
-
 inline void ExtractNodePose(const rw::RwMatrix &m, BonePose &out)
 {
 	float c0[3] = { m.right.x, m.right.y, m.right.z };
@@ -188,61 +165,7 @@ inline void ExtractNodePose(const rw::RwMatrix &m, BonePose &out)
 
 inline void MulRwMatrix(const rw::RwMatrix &a, const rw::RwMatrix &b, rw::RwMatrix &o)
 {
-	o.right.x = a.right.x * b.right.x + a.right.y * b.up.x + a.right.z * b.at.x;
-	o.right.y = a.right.x * b.right.y + a.right.y * b.up.y + a.right.z * b.at.y;
-	o.right.z = a.right.x * b.right.z + a.right.y * b.up.z + a.right.z * b.at.z;
-	o.flags   = 0;
-	o.up.x    = a.up.x * b.right.x + a.up.y * b.up.x + a.up.z * b.at.x;
-	o.up.y    = a.up.x * b.right.y + a.up.y * b.up.y + a.up.z * b.at.y;
-	o.up.z    = a.up.x * b.right.z + a.up.y * b.up.z + a.up.z * b.at.z;
-	o.pad1    = 0;
-	o.at.x    = a.at.x * b.right.x + a.at.y * b.up.x + a.at.z * b.at.x;
-	o.at.y    = a.at.x * b.right.y + a.at.y * b.up.y + a.at.z * b.at.y;
-	o.at.z    = a.at.x * b.right.z + a.at.y * b.up.z + a.at.z * b.at.z;
-	o.pad2    = 0;
-	o.pos.x   = a.pos.x * b.right.x + a.pos.y * b.up.x + a.pos.z * b.at.x + b.pos.x;
-	o.pos.y   = a.pos.x * b.right.y + a.pos.y * b.up.y + a.pos.z * b.at.y + b.pos.y;
-	o.pos.z   = a.pos.x * b.right.z + a.pos.y * b.up.z + a.pos.z * b.at.z + b.pos.z;
-	o.pad3    = 0;
-}
-
-inline void QuatMul(const float a[4], const float b[4], float out[4])
-{
-	out[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-	out[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-	out[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-	out[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
-	if (out[3] < 0.0f) { out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3]; }
-}
-
-inline void QuatMulConjB(const float a[4], const float b[4], float out[4])
-{
-	const float bx = -b[0], by = -b[1], bz = -b[2], bw = b[3];
-	out[0] = a[3] * bx + a[0] * bw + a[1] * bz - a[2] * by;
-	out[1] = a[3] * by - a[0] * bz + a[1] * bw + a[2] * bx;
-	out[2] = a[3] * bz + a[0] * by - a[1] * bx + a[2] * bw;
-	out[3] = a[3] * bw - a[0] * bx - a[1] * by - a[2] * bz;
-	if (out[3] < 0.0f) { out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3]; }
-}
-
-inline void QuatMulConjA(const float a[4], const float b[4], float out[4])
-{
-	const float ax = -a[0], ay = -a[1], az = -a[2], aw = a[3];
-	out[0] = aw * b[0] + ax * b[3] + ay * b[2] - az * b[1];
-	out[1] = aw * b[1] - ax * b[2] + ay * b[3] + az * b[0];
-	out[2] = aw * b[2] + ax * b[1] - ay * b[0] + az * b[3];
-	out[3] = aw * b[3] - ax * b[0] - ay * b[1] - az * b[2];
-	if (out[3] < 0.0f) { out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3]; }
-}
-
-inline void QuatRotVec(const float q[4], const float v[3], float out[3])
-{
-	const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
-	const float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
-	const float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
-	out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
-	out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
-	out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+	MulRwMatrixSse2(a, b, o);
 }
 
 void ProbeLiveAddresses()

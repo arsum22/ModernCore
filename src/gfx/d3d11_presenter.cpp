@@ -256,7 +256,7 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
 		parentFac->Release();
 	}
 
-	m_noTearFrames.store(3, std::memory_order_release);
+	ArmNoTearWindow();
 
 	hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(&m_bbTex));
 	if (FAILED(hr) || !m_bbTex) {

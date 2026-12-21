@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d_util.h"
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
@@ -11,20 +12,7 @@
 namespace mc::gfx {
 
 namespace {
-
-uint32_t VertCountForPrims(D3DPRIMITIVETYPE pt, UINT primCnt)
-{
-	switch (pt) {
-	case D3DPT_POINTLIST:     return primCnt;
-	case D3DPT_LINELIST:      return primCnt * 2u;
-	case D3DPT_LINESTRIP:     return primCnt + 1u;
-	case D3DPT_TRIANGLELIST:  return primCnt * 3u;
-	case D3DPT_TRIANGLESTRIP: return primCnt + 2u;
-	case D3DPT_TRIANGLEFAN:   return primCnt + 2u;
-	default:                  return 0;
-	}
-}
-
+inline uint32_t VertCountForPrims(D3DPRIMITIVETYPE pt, UINT primCnt) { return PrimToVertCount(pt, primCnt); }
 } // namespace
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, UINT startV, UINT primCnt)

@@ -345,22 +345,4 @@ bool InterpRigidPoseFieldsInternal(const float aPos[3], const float aQ[4], const
 	return true;
 }
 
-void QuatMulConjBInternal(const float a[4], const float b[4], float out[4])
-{
-	const float bx = -b[0], by = -b[1], bz = -b[2], bw = b[3];
-	out[0] = a[3] * bx + a[0] * bw + a[1] * bz - a[2] * by;
-	out[1] = a[3] * by - a[0] * bz + a[1] * bw + a[2] * bx;
-	out[2] = a[3] * bz + a[0] * by - a[1] * bx + a[2] * bw;
-	out[3] = a[3] * bw - a[0] * bx - a[1] * by - a[2] * bz;
-	if (out[3] < 0.0f) { out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3]; }
-}
-
-void MulRwMatrixInternal(const rw::RwMatrix &a, const rw::RwMatrix &b, rw::RwMatrix &o)
-{
-	o.right.x = a.right.x * b.right.x + a.right.y * b.up.x + a.right.z * b.at.x; o.right.y = a.right.x * b.right.y + a.right.y * b.up.y + a.right.z * b.at.y; o.right.z = a.right.x * b.right.z + a.right.y * b.up.z + a.right.z * b.at.z; o.flags = 0;
-	o.up.x    = a.up.x * b.right.x + a.up.y * b.up.x + a.up.z * b.at.x;          o.up.y    = a.up.x * b.right.y + a.up.y * b.up.y + a.up.z * b.at.y;          o.up.z    = a.up.x * b.right.z + a.up.y * b.up.z + a.up.z * b.at.z;          o.pad1  = 0;
-	o.at.x    = a.at.x * b.right.x + a.at.y * b.up.x + a.at.z * b.at.x;          o.at.y    = a.at.x * b.right.y + a.at.y * b.up.y + a.at.z * b.at.y;          o.at.z    = a.at.x * b.right.z + a.at.y * b.up.z + a.at.z * b.at.z;          o.pad2  = 0;
-	o.pos.x   = a.pos.x * b.right.x + a.pos.y * b.up.x + a.pos.z * b.at.x + b.pos.x; o.pos.y = a.pos.x * b.right.y + a.pos.y * b.up.y + a.pos.z * b.at.y + b.pos.y; o.pos.z = a.pos.x * b.right.z + a.pos.y * b.up.z + a.pos.z * b.at.z + b.pos.z; o.pad3 = 0;
-}
-
 } // namespace mc::retained

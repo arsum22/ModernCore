@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "im3d_capture.h"
+#include "rw_quat_math.h"
 #include "../core/debug_activity.h"
 #include "capture_policy.h"
 #include "im3d_shadow_motion.h"
@@ -235,20 +236,6 @@ uint8_t __cdecl hkCoronaCalcScreenCoors(const rw::RwV3d *inPos, rw::RwV3d *outPo
 
 mc::gfx::D11Texture9 *ExtractStage0RwTexture();
 
-uint16_t FloatToHalfIm3D(float f)
-{
-	uint32_t x = 0; memcpy(&x, &f, 4);
-	const uint32_t sign = (x >> 16u) & 0x8000u;
-	int32_t  exp  = static_cast<int32_t>((x >> 23u) & 0xFFu) - 127;
-	uint32_t mant = x & 0x007FFFFFu;
-	if (exp == 128 && mant != 0u) return 0u;
-	if (exp < -14) return static_cast<uint16_t>(sign);
-	mant += 0x00001000u;
-	if (mant & 0x00800000u) { mant = 0u; ++exp; }
-	if (exp > 15) return static_cast<uint16_t>(sign | 0x7BFFu);
-	return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp + 15) << 10u) | (mant >> 13u));
-}
-
 void __cdecl hkCoronaDrawSprite(float sx, float sy, float sz, float halfW, float halfH,
                                 uint8_t r, uint8_t g, uint8_t b, int16_t intensity, float rhw, float angle, uint8_t a)
 {
@@ -311,7 +298,7 @@ void __cdecl hkCoronaDrawSprite(float sx, float sy, float sz, float halfW, float
 	for (int k = 0; k < 4; ++k) {
 		const float rx = (uv[k][0] * 2.0f - 1.0f) * worldRx, ry = (uv[k][1] * 2.0f - 1.0f) * worldRy;
 		const float dx = rx * ca + ry * sa, dy = -rx * sa + ry * ca;
-		const uint32_t pk = static_cast<uint32_t>(FloatToHalfIm3D(dx)) | (static_cast<uint32_t>(FloatToHalfIm3D(dy)) << 16u);
+		const uint32_t pk = static_cast<uint32_t>(FloatToHalf(dx)) | (static_cast<uint32_t>(FloatToHalf(dy)) << 16u);
 		mc::gfx::WorldIm3DVertex v{};
 		v.posW[0] = usePos.x; v.posW[1] = usePos.y; v.posW[2] = usePos.z;
 		v.bgra = bgra; v.u = uv[k][0]; v.v = uv[k][1]; memcpy(&v.zBias, &pk, 4); v.motionId = mid;

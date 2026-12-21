@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "d3d_util.h"
 #include "../core/local_live_pose_iface.h"
 #include "../input/camera_1000hz.h"
 #include "../core/config.h"
@@ -19,13 +20,7 @@ bool IsOrthoProjCl(const D3DMATRIX &p)
 	return fabsf(p._34) < 0.5f && fabsf(p._44) > 0.5f;
 }
 
-void ColorToFloat4Cl(D3DCOLOR c, float out[4])
-{
-	out[0] = ((c >> 16) & 0xFFu) / 255.0f;
-	out[1] = ((c >>  8) & 0xFFu) / 255.0f;
-	out[2] = ((c >>  0) & 0xFFu) / 255.0f;
-	out[3] = ((c >> 24) & 0xFFu) / 255.0f;
-}
+inline void ColorToFloat4Cl(D3DCOLOR c, float out[4]) { ColorToFloat4(c, out); }
 
 ID3D11Buffer *CreateDynCbCl(ID3D11Device *dev, UINT bytes)
 {

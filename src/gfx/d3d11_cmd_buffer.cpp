@@ -4,6 +4,7 @@
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
+#include "../core/util_inline.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -142,12 +143,7 @@ const char *MapDeclSemantic(BYTE usage)
 	}
 }
 
-uint32_t FloatBitsExec(float f)
-{
-	uint32_t u = 0;
-	memcpy(&u, &f, 4);
-	return u;
-}
+inline uint32_t FloatBitsExec(float f) { return FloatBits(f); }
 
 } // namespace
 

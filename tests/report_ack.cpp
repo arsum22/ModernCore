@@ -99,6 +99,7 @@ void TelemetryRead(TelemetrySnapshot &) {}
 DiagCounters &Diag() { static DiagCounters d{}; return d; }
 void RequestFrameDump() {}
 bool IsSimDumpActive() { return false; }
+void DebugDumpWaitComplete(uint32_t) {}
 void FlushPendingSampChatOnSimThread() {}
 void SendSampChatInfo(const char *s) { chat = s; }
 void LogInfo(const char *fmt, ...)

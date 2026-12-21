@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "d3d_util.h"
 #include "d3d9_halfpx.h"
 #include "../core/config.h"
 #include "../input/camera_1000hz.h"
@@ -27,14 +28,6 @@ bool IsIdentityMat(const D3DMATRIX &m)
 	       fabsf(m._41) < 1e-4f && fabsf(m._42) < 1e-4f && fabsf(m._43) < 1e-4f &&
 	       fabsf(m._12) < 1e-4f && fabsf(m._13) < 1e-4f && fabsf(m._21) < 1e-4f &&
 	       fabsf(m._23) < 1e-4f && fabsf(m._31) < 1e-4f && fabsf(m._32) < 1e-4f;
-}
-
-void ColorToFloat4(D3DCOLOR c, float out[4])
-{
-	out[0] = ((c >> 16) & 0xFFu) / 255.0f;
-	out[1] = ((c >>  8) & 0xFFu) / 255.0f;
-	out[2] = ((c >>  0) & 0xFFu) / 255.0f;
-	out[3] = ((c >> 24) & 0xFFu) / 255.0f;
 }
 
 void UpdateCB(ID3D11DeviceContext *ctx, ID3D11Buffer *cb, const void *src, size_t bytes, uint32_t *mapCnt = nullptr)

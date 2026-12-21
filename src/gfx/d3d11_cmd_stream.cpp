@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "d3d_util.h"
 #include "stretch_liveness_policy.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
@@ -15,19 +16,6 @@ namespace mc::gfx {
 
 namespace {
 constexpr uint32_t kMaxFanTris = 16384u;
-void ColorToFloat4(D3DCOLOR c, float out[4]) {
-	out[0] = ((c >> 16) & 0xFFu) / 255.0f; out[1] = ((c >> 8) & 0xFFu) / 255.0f;
-	out[2] = (c & 0xFFu) / 255.0f;         out[3] = ((c >> 24) & 0xFFu) / 255.0f;
-}
-D3D11_PRIMITIVE_TOPOLOGY MapTopology(D3DPRIMITIVETYPE pt) {
-	switch (pt) {
-	case D3DPT_POINTLIST:     return D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
-	case D3DPT_LINELIST:      return D3D11_PRIMITIVE_TOPOLOGY_LINELIST;
-	case D3DPT_LINESTRIP:     return D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP;
-	case D3DPT_TRIANGLESTRIP: return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
-	default:                  return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-	}
-}
 } // namespace
 
 // -----------------------------------------------------------------------------

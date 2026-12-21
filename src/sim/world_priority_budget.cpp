@@ -6,6 +6,7 @@
 #include "core/gta_addrs.h"
 #include "core/log.h"
 #include "core/patch.h"
+#include "core/util_inline.h"
 
 #include <windows.h>
 
@@ -92,14 +93,7 @@ bool         g_ctrlOverBudget    = false;
 bool         g_colOverBudget     = false;
 bool         g_shiftOverBudget   = false;
 uint32_t     g_qpcPollCounter    = 0;
-volatile LONG g_clampedGraceTicks = 0;
-
-inline int64_t QpcNow()
-{
-	LARGE_INTEGER li{};
-	QueryPerformanceCounter(&li);
-	return li.QuadPart;
-}
+int64_t      g_clampedGraceUntilQpc = 0; // [SimThread] fixed 300ms wall-time deadline (tickrate-independent)
 
 inline uintptr_t ReadRel32Target(uintptr_t callAddr)
 {
@@ -254,14 +248,11 @@ void __cdecl HkWorldProcess()
 	} __finally {
 		g_inWorldProcess = false;
 		if (!inSub) {
-			const int64_t worldDur = QpcNow() - g_worldStartQpc;
+			const int64_t nowQpc   = QpcNow();
+			const int64_t worldDur = nowQpc - g_worldStartQpc;
 			if (g_manualTrace.load(std::memory_order_relaxed)) g_tickTimers.Add(TickActivity::World, worldDur);
-			if ((g_ctrlOverBudget || g_colOverBudget || g_shiftOverBudget) && worldDur >= (g_qpcFreq * 5500LL) / 1000000LL) {
-				InterlockedExchange(&g_clampedGraceTicks, 30);
-			} else {
-				const LONG cur = InterlockedCompareExchange(&g_clampedGraceTicks, 0, 0);
-				if (cur > 0) InterlockedDecrement(&g_clampedGraceTicks);
-			}
+			if ((g_ctrlOverBudget || g_colOverBudget || g_shiftOverBudget) && worldDur >= (g_qpcFreq * 5500LL) / 1000000LL)
+				g_clampedGraceUntilQpc = nowQpc + (g_qpcFreq * 300LL) / 1000LL;
 		}
 	}
 }
@@ -421,13 +412,13 @@ void InstallWorldPriorityBudget()
 
 void ShutdownWorldPriorityBudget()
 {
-	g_inWorldProcess = false;
-	InterlockedExchange(&g_clampedGraceTicks, 0);
+	g_inWorldProcess       = false;
+	g_clampedGraceUntilQpc = 0;
 }
 
 bool WasWorldBudgetClampedRecently()
 {
-	return InterlockedCompareExchange(&g_clampedGraceTicks, 0, 0) > 0;
+	return g_clampedGraceUntilQpc > 0 && QpcNow() < g_clampedGraceUntilQpc;
 }
 
 } // namespace mc::sim

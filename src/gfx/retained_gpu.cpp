@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
 #include "retained_frustum.h"
+#include "d3d_util.h"
 #include "d3d11_shaders.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
@@ -14,33 +15,6 @@
 #include <unordered_map>
 
 namespace mc::gfx {
-namespace {
-
-void MergeBoundSpheres(float dst[4], const float src[4])
-{
-	if (dst[3] <= 0.0f) {
-		memcpy(dst, src, 16);
-		return;
-	}
-	const float dx = src[0] - dst[0];
-	const float dy = src[1] - dst[1];
-	const float dz = src[2] - dst[2];
-	const float d  = sqrtf(dx * dx + dy * dy + dz * dz);
-	if (d + src[3] <= dst[3])
-		return;
-	if (d + dst[3] <= src[3]) {
-		memcpy(dst, src, 16);
-		return;
-	}
-	const float newR = 0.5f * (d + dst[3] + src[3]);
-	const float t    = (d > 1e-5f) ? ((newR - dst[3]) / d) : 0.0f;
-	dst[0] += dx * t;
-	dst[1] += dy * t;
-	dst[2] += dz * t;
-	dst[3]  = newR;
-}
-
-} // namespace
 
 bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu, bool isLowEndIgpu)
 {

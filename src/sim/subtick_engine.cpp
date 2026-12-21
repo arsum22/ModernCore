@@ -932,7 +932,7 @@ void SyncLocalRootsPreRender(bool hasVeh, bool syncPed, bool dirtyVehOnly)
 bool CheckTeleportOrAreaStreamGrace(int64_t nowQpc)
 {
 	__try {
-		const int32_t area = *reinterpret_cast<const int32_t *>(0x00B72914u);
+		const int32_t area = *reinterpret_cast<const int32_t *>(gta::kCurrArea);
 		if (const uint8_t *ped = GetLocalPlayerPed()) {
 			const float *mat = *reinterpret_cast<const float *const *>(ped + 0x14);
 			const float *p   = (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000u) ? (mat + 12) : reinterpret_cast<const float *>(ped + 0x04);
@@ -947,7 +947,11 @@ bool CheckTeleportOrAreaStreamGrace(int64_t nowQpc)
 			g_lastCurrArea = area; g_hasLastPedPos = true;
 		}
 		if (nowQpc >= g_streamGraceUntilQpc) return false;
-		return (*reinterpret_cast<const int32_t *>(0x008E4CB8u) > 0) || ((g_streamGraceUntilQpc - nowQpc) > (g_qpcFreq * 1200LL) / 1000LL);
+		if (*reinterpret_cast<const int32_t *>(gta::kNumModelsRequested) <= 0) {
+			g_streamGraceUntilQpc = 0;
+			return false;
+		}
+		return true;
 	} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 

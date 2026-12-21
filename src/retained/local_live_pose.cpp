@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained/local_live_pose.h"
 #include "retained/motion_tracker.h"
+#include "retained/rw_quat_math.h"
 
 #include "core/config.h"
 #include "core/debug_session.h"
 #include "core/gta_addrs.h"
+#include "core/util_inline.h"
 #include "input/camera_1000hz.h"
 #include "sim/subtick_engine.h"
 
@@ -23,8 +25,6 @@ float PoseMaxDistSqInternal(int64_t dtQpc, int64_t qpcFreq, float baseDist);
 bool InterpRigidPoseFieldsInternal(const float aPos[3], const float aQ[4], const float aSc[3], bool aFlip,
                                    const float bPos[3], const float bQ[4], const float bSc[3], bool bFlip,
                                    float t, float outPos[3], float outQ[4], float outSc[3], bool &outFlip, float maxDistSq);
-void QuatMulConjBInternal(const float a[4], const float b[4], float out[4]);
-void MulRwMatrixInternal(const rw::RwMatrix &a, const rw::RwMatrix &b, rw::RwMatrix &o);
 bool MatchLocalPedPointInternal(const float (*capBonePos)[3], uint32_t boneCount, bool hasPrevRoot, const float prevRoot[3],
                                 const float worldPos[3], bool hasPrev, const float prevWorld[3], uint8_t &outBoneIdx);
 namespace {
@@ -105,7 +105,6 @@ inline void SeqlockWriteEnd(uint32_t s) noexcept
 	g_seq.store(s + 2u, std::memory_order_release);
 }
 
-inline int64_t QpcNow() { LARGE_INTEGER li{}; QueryPerformanceCounter(&li); return li.QuadPart; }
 inline int64_t GetQpcFreq()
 {
 	int64_t f = g_qpcFreq.load(std::memory_order_acquire);
@@ -261,8 +260,7 @@ inline bool InterpRigidPose(const RigidPose &a, const RigidPose &b, float t, Rig
 	return ok;
 }
 
-inline void QuatMulConjB(const float a[4], const float b[4], float out[4]) { QuatMulConjBInternal(a, b, out); }
-inline void MulRwMatrix(const rw::RwMatrix &a, const rw::RwMatrix &b, rw::RwMatrix &o) { MulRwMatrixInternal(a, b, o); }
+inline void MulRwMatrix(const rw::RwMatrix &a, const rw::RwMatrix &b, rw::RwMatrix &o) { MulRwMatrixSse2(a, b, o); }
 
 inline void StoreBoneTransposed3x4(const rw::RwMatrix &m, float *dst)
 {

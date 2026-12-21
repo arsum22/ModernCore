@@ -435,15 +435,9 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 	const bool silent          = args ? args->silent : false;
 	delete args;
 
-	// Wait up to 900 ms for the armed 1-frame dump to finish writing (manual reports only).
-	if (!silent) {
-		for (int i = 0; i < 30; ++i) {
-			if (!IsSimDumpActive())
-				break;
-			Sleep(30);
-		}
-		Sleep(60); // brief settle for dump file flush
-	}
+	// Event-driven wait up to 900 ms for any armed 1-frame dump to finish flushing & closing.
+	if (!silent)
+		DebugDumpWaitComplete(900u);
 
 	const char *gameTag       = DetectGameTagLocal();
 	const char *kindTag       = ClassifyReportKind(descUtf8, false);
@@ -761,9 +755,6 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 		args = *static_cast<CrashUploadArgs *>(param);
 		delete static_cast<CrashUploadArgs *>(param);
 	}
-	if (args.fromNextBoot)
-		Sleep(1500); // Ensure DllMain / Windows Loader Lock has fully exited before WinHTTP.
-
 	char pendingPath[MAX_PATH] = {};
 	BuildPendingCrashPath(pendingPath, sizeof(pendingPath));
 	const std::string_view summary(args.summary);

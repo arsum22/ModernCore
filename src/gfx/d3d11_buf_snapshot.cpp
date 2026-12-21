@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "d3d_util.h"
 #include "../core/log.h"
 
 #include <algorithm>
@@ -66,17 +67,6 @@ namespace {
 
 constexpr uint32_t kMaxShadowBufBytes = 16u * 1024u * 1024u;
 constexpr uint32_t kMaxFanTris        = 16384u;
-
-D3D11_PRIMITIVE_TOPOLOGY MapTopology(D3DPRIMITIVETYPE pt)
-{
-	switch (pt) {
-	case D3DPT_POINTLIST:     return D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
-	case D3DPT_LINELIST:      return D3D11_PRIMITIVE_TOPOLOGY_LINELIST;
-	case D3DPT_LINESTRIP:     return D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP;
-	case D3DPT_TRIANGLESTRIP: return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
-	default:                  return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-	}
-}
 
 void MergeValidSpan(std::vector<BufValidSpan> &spans, uint32_t s, uint32_t e)
 {

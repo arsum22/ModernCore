@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
+#include "retained_frustum.h"
 #include "d3d11_shaders.h"
 #include "mapped_upload.h"
 #include "../core/log.h"
@@ -39,16 +40,7 @@ void MergeBoundSpheresSk(float dst[4], const float src[4])
 	dst[3]  = newR;
 }
 
-bool SphereInFrustumSk(const float s[4], const float planes[6][4])
-{
-	if (s[3] <= 0.0f) return true;
-	const float r = s[3] + 0.5f;
-	for (int i = 0; i < 6; ++i) {
-		if (planes[i][0] * s[0] + planes[i][1] * s[1] + planes[i][2] * s[2] + planes[i][3] < -r)
-			return false;
-	}
-	return true;
-}
+// Local skinned frustum uses shared SSE2 RetainedFrustum::ContainsOrUnbounded.
 
 } // namespace
 
@@ -344,13 +336,14 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 	bool curIsSingle = false;
 	float bf[4] = {};
 
+	const RetainedFrustum frustum(cb.frustumPlanes);
 	for (const SkinnedInstRun &r : runs) {
 		if (r.indexCount == 0 || r.instanceCount == 0) {
 			if (m_traceSkin) m_skinTrace.rejected += r.instanceCount;
 			continue;
 		}
 		const bool useLocalLive = hasLiveLocalPed && (r.isLocalPed != 0u);
-		if (!useLocalLive && !SphereInFrustumSk(r.boundSphere, cb.frustumPlanes)) {
+		if (!useLocalLive && !frustum.ContainsOrUnbounded(r.boundSphere)) {
 			if (m_traceSkin) m_skinTrace.culled += r.instanceCount;
 			continue;
 		}

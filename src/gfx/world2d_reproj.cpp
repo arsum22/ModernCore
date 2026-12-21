@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "world2d_reproj.h"
 #include "d3d11_cmd_stream.h"
+#include "d3d_util.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../input/camera_1000hz.h"
@@ -19,21 +20,6 @@ constexpr float kClusterWidth = 480.0f, kClusterHeight = 260.0f;
 void ExtractCamPos(const D3DMATRIX &v, float out[3])
 {
 	mc::input::ExtractViewCamPos(v, out);
-}
-
-D3DMATRIX MulMat4(const D3DMATRIX &a, const D3DMATRIX &b)
-{
-	D3DMATRIX o{};
-	const float *fa = &a._11, *fb = &b._11;
-	float *fo = &o._11;
-	for (int r = 0; r < 4; ++r) {
-		for (int c = 0; c < 4; ++c) {
-			float s = 0.0f;
-			for (int k = 0; k < 4; ++k) s += fa[r * 4 + k] * fb[k * 4 + c];
-			fo[r * 4 + c] = s;
-		}
-	}
-	return o;
 }
 
 bool ProjectVertex2D(const uint8_t *vPtr, bool isRhw, const D3DMATRIX &wvp,

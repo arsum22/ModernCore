@@ -194,18 +194,14 @@ static void *AllocateFrameStorage(size_t bytes)
 #include "../src/gfx/d3d11_cmd_buffer.cpp"
 #undef realloc
 #undef malloc
-#define ColorToFloat4 ColorToFloat4Stream
 #include "../src/gfx/d3d11_cmd_stream.cpp"
-#undef ColorToFloat4
 #include "../src/gfx/d3d11_exec_init.cpp"
 #include "../src/gfx/d3d11_exec_bind.cpp"
 #include "../src/gfx/d3d11_exec_retained.cpp"
 #include "../src/gfx/d3d11_hud_cache.cpp"
 #define kMaxFanTris kMaxFanTrisSnap
-#define MapTopology MapTopologySnap
 #include "../src/gfx/d3d11_buf_snapshot.cpp"
 #undef kMaxFanTris
-#undef MapTopology
 #include "../src/gfx/d3d11_replay_cl.cpp"
 
 namespace {

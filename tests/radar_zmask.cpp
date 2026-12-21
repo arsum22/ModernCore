@@ -141,18 +141,14 @@ void HbaoPass::UpdateReplayClCbs(ID3D11DeviceContext *, float, bool, uint32_t *)
 #include "../src/gfx/d3d11_shaders.cpp"
 #include "../src/gfx/d3d11_shader_transpile.cpp"
 #include "../src/gfx/d3d11_cmd_buffer.cpp"
-#define ColorToFloat4 ColorToFloat4Stream
 #include "../src/gfx/d3d11_cmd_stream.cpp"
-#undef ColorToFloat4
 #include "../src/gfx/d3d11_exec_init.cpp"
 #include "../src/gfx/d3d11_exec_bind.cpp"
 #include "../src/gfx/d3d11_exec_retained.cpp"
 #include "../src/gfx/d3d11_hud_cache.cpp"
 #define kMaxFanTris kMaxFanTrisSnap
-#define MapTopology MapTopologySnap
 #include "../src/gfx/d3d11_buf_snapshot.cpp"
 #undef kMaxFanTris
-#undef MapTopology
 #include "../src/gfx/d3d11_replay_cl.cpp"
 // Deterministic in-game cursor state on desktops and headless CI.
 #define GetCursorInfo(info) ((info)->flags = 0u, TRUE)

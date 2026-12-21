@@ -59,6 +59,7 @@ inline constexpr size_t kReportDumpBytes = 64u * 1024u;
 size_t TakeReportFrameDump(uint32_t ticket, char *tail, size_t capacity);
 bool IsSimDumpActive();
 bool IsRenderDumpActive();
+void DebugDumpWaitComplete(uint32_t timeoutMs);
 
 // Called at start/end of Sim frame (PresentInternal) and RenderThread execution (Execute).
 void DebugDumpOnSimFrameStart(uint64_t frameId, uint32_t cmdSeq, bool menuActive, bool focused,

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "motion_tracker.h"
+#include "rw_quat_math.h"
 #include "local_live_pose.h"
 #include "ped_attach_lock.h"
 #include "../input/camera_1000hz.h"
@@ -25,71 +26,10 @@ void Vec3Norm(float v[3])
 	if (l > 1e-6f) { const float inv = 1.0f / l; v[0] *= inv; v[1] *= inv; v[2] *= inv; }
 }
 
-void BasisToQuatMt(const float c0[3], const float c1[3], const float c2[3], float q[4])
-{
-	const float m00 = c0[0], m01 = c1[0], m02 = c2[0];
-	const float m10 = c0[1], m11 = c1[1], m12 = c2[1];
-	const float m20 = c0[2], m21 = c1[2], m22 = c2[2];
-	const float tr = m00 + m11 + m22;
-	if (tr > 0.0f) {
-		const float s = sqrtf(tr + 1.0f) * 2.0f;
-		q[3] = 0.25f * s; q[0] = (m21 - m12) / s; q[1] = (m02 - m20) / s; q[2] = (m10 - m01) / s;
-	} else if (m00 > m11 && m00 > m22) {
-		const float s = sqrtf(1.0f + m00 - m11 - m22) * 2.0f;
-		q[3] = (m21 - m12) / s; q[0] = 0.25f * s; q[1] = (m01 + m10) / s; q[2] = (m02 + m20) / s;
-	} else if (m11 > m22) {
-		const float s = sqrtf(1.0f + m11 - m00 - m22) * 2.0f;
-		q[3] = (m02 - m20) / s; q[0] = (m01 + m10) / s; q[1] = 0.25f * s; q[2] = (m12 + m21) / s;
-	} else {
-		const float s = sqrtf(1.0f + m22 - m00 - m11) * 2.0f;
-		q[3] = (m10 - m01) / s; q[0] = (m02 + m20) / s; q[1] = (m12 + m21) / s; q[2] = 0.25f * s;
-	}
-	const float n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-	if (n > 1e-6f) { const float inv = 1.0f / n; q[0] *= inv; q[1] *= inv; q[2] *= inv; q[3] *= inv; }
-	else { q[0] = q[1] = q[2] = 0.0f; q[3] = 1.0f; }
-}
-
-void QuatMulConjB(const float a[4], const float b[4], float out[4])
-{
-	// a * conj(b), where conj(b) = (-bx, -by, -bz, bw)
-	const float bx = -b[0], by = -b[1], bz = -b[2], bw = b[3];
-	out[0] = a[3] * bx + a[0] * bw + a[1] * bz - a[2] * by;
-	out[1] = a[3] * by - a[0] * bz + a[1] * bw + a[2] * bx;
-	out[2] = a[3] * bz + a[0] * by - a[1] * bx + a[2] * bw;
-	out[3] = a[3] * bw - a[0] * bx - a[1] * by - a[2] * bz;
-	if (out[3] < 0.0f) { out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3]; }
-	const float n = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]);
-	if (n > 1e-6f) { const float inv = 1.0f / n; out[0] *= inv; out[1] *= inv; out[2] *= inv; out[3] *= inv; }
-	else { out[0] = out[1] = out[2] = 0.0f; out[3] = 1.0f; }
-}
-
-void QuatMulMt(const float a[4], const float b[4], float out[4])
-{
-	out[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-	out[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-	out[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-	out[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
-	if (out[3] < 0.0f) { out[0] = -out[0]; out[1] = -out[1]; out[2] = -out[2]; out[3] = -out[3]; }
-	const float n = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]);
-	if (n > 1e-6f) { const float inv = 1.0f / n; out[0] *= inv; out[1] *= inv; out[2] *= inv; out[3] *= inv; }
-	else { out[0] = out[1] = out[2] = 0.0f; out[3] = 1.0f; }
-}
-
-void QuatRotVecMt(const float q[4], const float v[3], float out[3])
-{
-	const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
-	const float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
-	const float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
-	out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
-	out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
-	out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
-}
-
-void QuatMulConjAMt(const float a[4], const float b[4], float out[4])
-{
-	const float ca[4] = { -a[0], -a[1], -a[2], a[3] };
-	QuatMulMt(ca, b, out);
-}
+inline void BasisToQuatMt(const float c0[3], const float c1[3], const float c2[3], float q[4]) { BasisToQuat(c0, c1, c2, q); }
+inline void QuatMulMt(const float a[4], const float b[4], float out[4]) { QuatMul(a, b, out); }
+inline void QuatRotVecMt(const float q[4], const float v[3], float out[3]) { QuatRotVec(q, v, out); }
+inline void QuatMulConjAMt(const float a[4], const float b[4], float out[4]) { QuatMulConjA(a, b, out); }
 
 inline void OrthonormalizeBasisMt(float c0[3], float c1[3], float c2[3], bool &outFlipped)
 {
