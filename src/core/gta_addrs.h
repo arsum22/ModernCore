@@ -91,6 +91,8 @@ constexpr uintptr_t kObjectPoolPtr             = 0x00B7449Cu;
 constexpr uintptr_t kTheCamera                 = 0x00B6F028u;
 constexpr uintptr_t kCamClampRot               = 0x008CCC78u;
 constexpr uintptr_t kCamClampTrans             = 0x008CCC7Cu;
+constexpr uintptr_t kCamTargetSmoothFcompSite  = 0x005273F1u; // fcomp dword ptr [0x00858CC4] (0.2f = 4ms reset threshold)
+constexpr uintptr_t kCamTargetSmoothStockThresh = 0x00858CC4u;
 constexpr uintptr_t kMouseAccelVert            = 0x00B6EC18u;
 constexpr uintptr_t kMouseAccelHorz            = 0x00B6EC1Cu;
 constexpr uintptr_t kMousePointerXInvert       = 0x00BA6744u;

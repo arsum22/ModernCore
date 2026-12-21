@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "camera_1000hz.h"
+#include "cam_target_smooth_patch.h"
 #include "camera_mode.h"
 #include "raw_input_thread.h"
 #include "../core/local_live_pose_iface.h"
@@ -284,6 +285,7 @@ bool Camera1000Hz::Install()
 	const float zero = 0.0f;
 	PatchBytes(gta::kCamClampRot,   nullptr, &zero, 4);
 	PatchBytes(gta::kCamClampTrans, nullptr, &zero, 4);
+	InstallCamTargetSmoothFix();
 
 	m_yPatchedToX = false;
 	const uint8_t *scan = reinterpret_cast<const uint8_t *>(0x00522240u);
@@ -314,6 +316,7 @@ bool Camera1000Hz::Install()
 
 void Camera1000Hz::Shutdown()
 {
+	RestoreCamTargetSmoothFix();
 	m_installed = false;
 	m_cacheGen.fetch_add(1u, std::memory_order_release);
 }
@@ -942,7 +945,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	BuildViewMatrix(pos, right, up, at, outView);
 	if (!IsFiniteMat4(outView) || !isfinite(yaw) || !isfinite(pitch) || !isfinite(roll)) return false;
 	if (useSub && (IsVehicleTarget(sub.mode) || sub.vehicleAttached)) m_rtVehiclePubQpc = sub.publishQpc;
-	outSubTickAlpha = s.snapped ? 1.0f : alpha; outRadarDYaw = WrapPi(yaw - s.currYaw);
+	outSubTickAlpha = s.snapped ? 1.0f : (std::min)(alpha, 1.0f); outRadarDYaw = WrapPi(yaw - s.currYaw);
 	if (s.hasTarget && !s.isFirstPerson && !s.snapped && IsAimingYawLockMode(useSub ? sub.mode : s.mode)) {
 		const float aimDYaw = (useSub && mc::retained::HasLocalLivePose()) ? WrapPi(yaw - cCurrYaw) : outRadarDYaw;
 		m_rtLocalAim[0] = dbgTgt[0]; m_rtLocalAim[1] = dbgTgt[1];

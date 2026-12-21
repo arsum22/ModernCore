@@ -18,6 +18,7 @@
 #include "../core/rw_types.h"
 #include "../core/samp_detect.h"
 #include "../input/camera_1000hz.h"
+#include "../input/cam_target_smooth_patch.h"
 #include "../input/raw_input_thread.h"
 #include "../core/local_live_pose_iface.h"
 
@@ -1302,6 +1303,7 @@ bool InstallSubtickEngine()
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {}
 	BindVehicleStreamingStep();
+	mc::input::InstallCamTargetSmoothFix();
 	InstallGpEventGuard(); const bool okIdle = InstallIdleHook(); g_installed = okIdle;
 	LogInfo("SubtickEngine: installed (idle=%d guards=%d/%u duck=%d gp=%d hiRes=%d)",
 	        okIdle ? 1 : 0, nGuards, static_cast<unsigned>(sizeof(g_guards) / sizeof(g_guards[0])),
@@ -1311,6 +1313,7 @@ bool InstallSubtickEngine()
 
 void ShutdownSubtickEngine()
 {
+	mc::input::RestoreCamTargetSmoothFix();
 	if (g_streamStep.observe) SetStreamObserver(false);
 	g_streamStep = {};
 	mc::retained::ResetLocalLivePose();
