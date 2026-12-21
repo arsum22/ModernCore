@@ -665,13 +665,24 @@ void RetainedGpuRenderer::DrawIm3DRuns(const RetainedFrameEnv &env, const Compil
 	const uint32_t nRuns = static_cast<uint32_t>(batch.runs.size());
 	for (uint32_t i = 0; i < nRuns; ++i) {
 		const Im3DMergedRun &r = batch.runs[i];
-		ID3D11PixelShader *wantPs = ((r.flags & 8u) == 0u && m_shaders.psIm3DOpaque)
+		const bool zWriteOff = (r.ds == m_dsReadOnly || r.ds == m_dsOff);
+		// With ZWrite=0 and SrcAlpha/InvSrcAlpha or SrcAlpha/One blending, alpha==0 is already a no-op.
+		// Using psIm3DOpaque ([earlydepthstencil], no discard) is bit-identical while keeping hardware
+		// Early-Z active for heavy particle/steam overdraw (GitHub #190).
+		const bool redundantAlphaTest = (r.flags & 8u) != 0u && r.alphaRef <= 0.0f && zWriteOff &&
+			(r.bs == m_bsAlpha || r.bs == m_bsAdditive);
+		ID3D11PixelShader *wantPs = (((r.flags & 8u) == 0u || redundantAlphaTest) && m_shaders.psIm3DOpaque)
 			? m_shaders.psIm3DOpaque : m_shaders.psIm3D;
 		if (wantPs != curPs) { curPs = wantPs; m_ctx->PSSetShader(curPs, nullptr, 0); }
 		if (r.bs != curBs) { curBs = r.bs; m_ctx->OMSetBlendState(curBs, bf, 0xFFFFFFFFu); }
 		if (r.ds != curDs) { curDs = r.ds; m_ctx->OMSetDepthStencilState(curDs, 0); }
 		if (r.rs != curRs) { curRs = r.rs; m_ctx->RSSetState(curRs); }
-		ID3D11SamplerState *wantSmp = ((r.flags & 32u) && m_smpClamp) ? m_smpClamp : worldSmp;
+		// Camera-facing alpha/additive billboards (particles, steam, smoke, splashes: ZWrite=0, non-shadow)
+		// gain nothing from 16x anisotropic filtering, which multiplies TMU cost on heavy overdraw (#190).
+		const bool isParticleBillboard = zWriteOff && (r.flags & 128u) == 0u &&
+			(r.bs == m_bsAlpha || r.bs == m_bsAdditive || r.bs == m_bsAddOne);
+		ID3D11SamplerState *wantSmp = ((r.flags & 32u) && m_smpClamp) ? m_smpClamp
+			: ((isParticleBillboard && m_smpTrilinear) ? m_smpTrilinear : worldSmp);
 		if (wantSmp != curSmp) { curSmp = wantSmp; m_ctx->PSSetSamplers(0, 1, &curSmp); }
 		if ((r.flags & 1u) && r.srv != curSrv) {
 			curSrv = r.srv;
