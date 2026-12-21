@@ -574,6 +574,7 @@ public:
 	                               uint32_t vramMb, bool adapterHasOutputs, LUID *outDispLuid);
 	bool Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridCheckFn hybridCheckFn = nullptr, void *hybridCheckUser = nullptr);
 	void Shutdown();
+	bool CanBuildWorldMips() const { return m_retainedReady && m_retained.CanBuildMippedCopy(); }
 	void ExecuteIsolatedOffscreen(const FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv);
 	bool Execute(const FrameCmdBuffer &buf, bool isReplay = false,
 	             const D3DMATRIX *liveViewOverride = nullptr,

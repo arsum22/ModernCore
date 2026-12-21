@@ -120,6 +120,19 @@ int main()
 
 	int failures = 0;
 	const auto check = [&](bool ok, const char *what) { if (!ok) { printf("FAIL %s\n", what); ++failures; } };
+	check(D11Texture9::IsColorWorldMipFormat(D3DFMT_DXT1) && D11Texture9::IsColorWorldMipFormat(D3DFMT_X8R8G8B8), "color formats accepted");
+	check(!D11Texture9::IsColorWorldMipFormat(D3DFMT_V8U8) && !D11Texture9::IsColorWorldMipFormat(D3DFMT_A16B16G16R16F) &&
+	      !D11Texture9::IsColorWorldMipFormat(D3DFMT_L8) && !D11Texture9::IsColorWorldMipFormat(D3DFMT_A8), "non-color formats rejected");
+	if (!s.exec->CanBuildWorldMips()) {
+		mc::g_cfg.worldMips = true;
+		s.Draw(0.0f, true, false);
+		Sleep(150);
+		s.Draw(0.0f, true, false);
+		check(!s.tex->m_worldMips.srv && D11Texture9::s_worldMipBytes.load() == 0u, "compact/virtual GPU must not build world mips");
+		s.exec->Shutdown();
+		printf("world_mips: %s (compact/virtual GPU, %d)\n", failures ? "FAILED" : "PASSED", failures);
+		return failures != 0;
+	}
 	double bareMean = 0.0, mipMean = 0.0;
 	mc::g_cfg.worldMips = false;
 	const double bare = s.Shimmer(true, false, &bareMean), flat = s.Shimmer(false, false);
@@ -147,9 +160,6 @@ int main()
 	check(s.tex->m_worldMips.srv != nullptr, "not rebuilt for new content");
 	s.tex->DropWorldMips(true);
 	check(D11Texture9::s_worldMipBytes.load() == 0u, "bytes left after release");
-	check(D11Texture9::IsColorWorldMipFormat(D3DFMT_DXT1) && D11Texture9::IsColorWorldMipFormat(D3DFMT_X8R8G8B8), "color formats accepted");
-	check(!D11Texture9::IsColorWorldMipFormat(D3DFMT_V8U8) && !D11Texture9::IsColorWorldMipFormat(D3DFMT_A16B16G16R16F) &&
-	      !D11Texture9::IsColorWorldMipFormat(D3DFMT_L8) && !D11Texture9::IsColorWorldMipFormat(D3DFMT_A8), "non-color formats rejected");
 	s.exec->Shutdown();
 	printf("world_mips: %s (%d)\n", failures ? "FAILED" : "PASSED", failures);
 	return failures != 0;
