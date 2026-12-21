@@ -759,15 +759,51 @@ bool TryCaptureSkinnedSeh(rw::RpAtomic *atomic)
 	}
 }
 
+// A stale prelight stream we decline to rebuild is what leaves GTA's COLOR0 scan without a write
+// base, so both ways of declining get one line each instead of silence.
+void ReportPrelightSkip(PrelightSkip reason, uintptr_t cb0, uintptr_t cb1,
+                        uint32_t entrySize, uint32_t expectSize, uint32_t entrySerial, uint32_t meshSerial)
+{
+	static bool seenCallbacks = false, seenEntry = false; // [SimThread]
+	bool &seen = (reason == PrelightSkip::ForeignCallbacks) ? seenCallbacks : seenEntry;
+	if (seen) return;
+	seen = true;
+	if (reason == PrelightSkip::ForeignCallbacks)
+		LogWarn("Prelight: instance pipeline is not stock (0x%08X/0x%08X), stale prelight stays with its owner",
+		        static_cast<unsigned>(cb0), static_cast<unsigned>(cb1));
+	else
+		LogWarn("Prelight: repEntry is not the stock D3D9 entry (size %u vs %u, serial %u vs %u), stale prelight stays",
+		        static_cast<unsigned>(entrySize), static_cast<unsigned>(expectSize),
+		        static_cast<unsigned>(entrySerial), static_cast<unsigned>(meshSerial));
+}
+
 void ValidatePrelightInstanceSeh(const void *node, const rw::RpGeometry &geom)
 {
+	PrelightSkip reason = PrelightSkip::NothingStale;
+	uintptr_t cb0 = 0u, cb1 = 0u;
+	uint32_t entrySize = 0u, expectSize = 0u, entrySerial = 0u, meshSerial = 0u;
 	__try {
 		const auto *callbacks = *reinterpret_cast<const uintptr_t *const *>(static_cast<const uint8_t *>(node) + 0x14);
-		if (!InvalidateStalePrelight(geom, callbacks)) return;
+		if (callbacks) { cb0 = callbacks[0]; cb1 = callbacks[1]; }
+		reason = ClassifyStalePrelight(geom, callbacks);
+		if (reason == PrelightSkip::Rebuilt) {
+			InvalidateStalePrelight(geom, callbacks);
+		} else if (reason == PrelightSkip::ForeignEntry) {
+			const auto *entry = static_cast<const rw::D3D9GeometryEntry *>(geom.repEntry);
+			entrySize    = entry->size;
+			entrySerial  = entry->serialNumber;
+			expectSize   = 0x40u + 0x24u * geom.mesh->numMeshes;
+			meshSerial   = geom.mesh->serialNum;
+		}
 	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 		if (++g_sehFaults == 3) SentinelStepDown("Invalid native prelight entries -> L2 passthrough");
 		return;
 	}
+	if (reason == PrelightSkip::ForeignCallbacks || reason == PrelightSkip::ForeignEntry) {
+		ReportPrelightSkip(reason, cb0, cb1, entrySize, expectSize, entrySerial, meshSerial);
+		return;
+	}
+	if (reason != PrelightSkip::Rebuilt) return;
 	static bool reported = false; // [SimThread]
 	if (!reported) {
 		reported = true;
