@@ -757,6 +757,7 @@ private:
 	bool                      m_emittedRetainedThisFrame = false;
 	bool                      m_inRwFlush                = false;
 	bool                      m_mainHasStencil           = true;
+	bool                      m_depthViewBlocked         = false; // driver refused the depth views once
 	uint32_t                  m_curPassthroughMotionId   = 0u;
 	struct SkinnedArenaSlice { uint64_t cmdSeq = 0; uint32_t off = 0; uint32_t float4Count = 0; };
 	std::vector<SkinnedArenaSlice> m_skinnedArenaSlices;
