@@ -24,6 +24,11 @@ char g_prevLogPath[MAX_PATH] = {};
 char g_statePath[MAX_PATH]   = {};
 char g_crashPath[MAX_PATH]   = {};
 char g_pendingPath[MAX_PATH] = {};
+wchar_t g_dirW[MAX_PATH]       = {};
+wchar_t g_modPathW[MAX_PATH]   = {};
+wchar_t g_iniPathW[MAX_PATH]   = {};
+wchar_t g_logPathW[MAX_PATH]   = {};
+wchar_t g_prevLogPathW[MAX_PATH] = {};
 std::atomic<uint32_t> g_maxFpsAtomic{ 0u };
 
 uint32_t DetectDefaultSimHz()
@@ -385,6 +390,16 @@ bool IniNeedsRewrite(bool wantEnglish)
 
 void InitPaths(void *hModule)
 {
+	// Resolve via UTF-16 W-API first so Cyrillic/Unicode game folders work on any Windows locale (#20).
+	g_modPathW[0] = L'\0';
+	g_dirW[0]     = L'\0';
+	if (GetModuleFileNameW(static_cast<HMODULE>(hModule), g_modPathW, MAX_PATH) > 0u) {
+		wcscpy_s(g_dirW, MAX_PATH, g_modPathW);
+		if (wchar_t *wslash = wcsrchr(g_dirW, L'\\'))
+			*wslash = L'\0';
+		_snwprintf_s(g_iniPathW, _countof(g_iniPathW), _TRUNCATE, L"%s\\ModernCore.ini", g_dirW);
+		_snwprintf_s(g_logPathW, _countof(g_logPathW), _TRUNCATE, L"%s\\ModernCore.log", g_dirW);
+	}
 	GetModuleFileNameA(static_cast<HMODULE>(hModule), g_modPath, MAX_PATH);
 	strcpy_s(g_dir, sizeof(g_dir), g_modPath);
 	if (char *slash = strrchr(g_dir, '\\'))
@@ -397,9 +412,23 @@ void InitPaths(void *hModule)
 	// Keep transient state, previous-session log snapshot, and crash marker strictly in %TEMP%
 	// (keyed by game folder hash so multiple GTA installs never collide, and game folder stays clean).
 	uint32_t dirHash = 2166136261u;
-	for (const char *p = g_dir; *p; ++p) {
-		dirHash ^= static_cast<uint8_t>(tolower(static_cast<unsigned char>(*p)));
-		dirHash *= 16777619u;
+	if (g_dirW[0] != L'\0') {
+		for (const wchar_t *p = g_dirW; *p; ++p) {
+			const wchar_t ch = (*p >= L'A' && *p <= L'Z') ? static_cast<wchar_t>(*p + 32) : *p;
+			dirHash ^= static_cast<uint32_t>(ch);
+			dirHash *= 16777619u;
+		}
+	} else {
+		for (const char *p = g_dir; *p; ++p) {
+			dirHash ^= static_cast<uint8_t>(tolower(static_cast<unsigned char>(*p)));
+			dirHash *= 16777619u;
+		}
+	}
+	wchar_t tmpDirW[MAX_PATH] = {};
+	if (GetTempPathW(MAX_PATH, tmpDirW) > 0u) {
+		_snwprintf_s(g_prevLogPathW, _countof(g_prevLogPathW), _TRUNCATE, L"%sModernCore_%08X_prev.log", tmpDirW, dirHash);
+	} else if (g_dirW[0] != L'\0') {
+		_snwprintf_s(g_prevLogPathW, _countof(g_prevLogPathW), _TRUNCATE, L"%s\\ModernCore_prev.log", g_dirW);
 	}
 	char tmpDir[MAX_PATH] = {};
 	if (GetTempPathA(sizeof(tmpDir), tmpDir) > 0) {
@@ -432,6 +461,10 @@ const char *PrevLogPath()      { return g_prevLogPath; }
 const char *StatePath()        { return g_statePath; }
 const char *CrashLogPath()     { return g_crashPath; }
 const char *PendingCrashPath() { return g_pendingPath; }
+const wchar_t *PluginDirW()    { return g_dirW; }
+const wchar_t *IniPathW()      { return g_iniPathW; }
+const wchar_t *LogPathW()      { return g_logPathW; }
+const wchar_t *PrevLogPathW()  { return g_prevLogPathW; }
 
 bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, unsigned long &out)
 {

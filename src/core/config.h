@@ -58,6 +58,10 @@ const char *PrevLogPath();
 const char *StatePath();
 const char *CrashLogPath();
 const char *PendingCrashPath();
+const wchar_t *PluginDirW();
+const wchar_t *IniPathW();
+const wchar_t *LogPathW();
+const wchar_t *PrevLogPathW();
 
 void LoadConfig();
 void SaveConfig();

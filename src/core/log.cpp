@@ -432,10 +432,20 @@ void LogInit()
 		return;
 	AcquireSRWLockExclusive(&g_logLock);
 	// Preserve previous session's log (including any appended crash trace) in %TEMP% before truncating.
-	if (GetFileAttributesA(LogPath()) != INVALID_FILE_ATTRIBUTES && PrevLogPath()[0] != '\0')
-		CopyFileA(LogPath(), PrevLogPath(), FALSE);
-	g_logFile = CreateFileA(LogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-	                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	// Prefer UTF-16 W-API paths when initialized so Cyrillic/Unicode paths work on any Windows locale (#20).
+	const wchar_t *logW  = LogPathW();
+	const wchar_t *prevW = PrevLogPathW();
+	if (logW && logW[0] != L'\0') {
+		if (GetFileAttributesW(logW) != INVALID_FILE_ATTRIBUTES && prevW && prevW[0] != L'\0')
+			CopyFileW(logW, prevW, FALSE);
+		g_logFile = CreateFileW(logW, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+		                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	} else {
+		if (GetFileAttributesA(LogPath()) != INVALID_FILE_ATTRIBUTES && PrevLogPath()[0] != '\0')
+			CopyFileA(LogPath(), PrevLogPath(), FALSE);
+		g_logFile = CreateFileA(LogPath(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+		                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	}
 	if (g_logFile != INVALID_HANDLE_VALUE) {
 		static const char kBanner[] =
 			"========================================================================\r\n"
