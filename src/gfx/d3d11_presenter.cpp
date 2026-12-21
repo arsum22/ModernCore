@@ -200,6 +200,7 @@ void D3D11Presenter::Shutdown()
 	ReleaseBackbuffer();
 	m_rbStaging.Clear();
 	if (m_swapChain) {
+		RestoreHwFseGamma();
 		BOOL fs = FALSE;
 		if (SUCCEEDED(m_swapChain->GetFullscreenState(&fs, nullptr)) && fs) m_swapChain->SetFullscreenState(FALSE, nullptr);
 		m_swapChain->Release(); m_swapChain = nullptr;
@@ -760,6 +761,7 @@ bool D3D11Presenter::RecreateDeviceAfterLoss(UINT width, UINT height)
 
 void D3D11Presenter::NoteSwapChainLoss(const char *source, HRESULT hr)
 {
+	RestoreHwFseGamma();
 	const HRESULT reason = m_dev ? m_dev->GetDeviceRemovedReason() : hr;
 	if (FAILED(reason)) {
 		HandleDeviceLoss(source, hr, reason);
@@ -790,7 +792,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	// When colorSrv == nullptr, Execute() already rendered directly into m_bbRtv (zero 1080p CopyResource!).
 	if (colorSrv) {
 		if (ID3D11ShaderResourceView *resSrv = m_exec.LastResolvedMainSrv()) colorSrv = resSrv;
-		const bool gammaActive = m_gammaState.IsActive();
+		const bool gammaActive = NeedsShaderGamma();
 		if (gammaActive) SyncGammaLutOnRenderThread();
 		bool copied = false;
 		if (m_bbTex && colorSrv == m_replayColorSrv && m_replayColorTex && m_replayMatchSwap) {
@@ -976,6 +978,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 			m_cachedFocused = m_hwnd && m_focusState.IsEffectiveFocused(
 				IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
 			m_lastFocused.store(m_cachedFocused, std::memory_order_relaxed);
+			m_exec.SetWindowFocused(m_cachedFocused);
 		}
 	}
 	// Release previous pinned replay slot before executing the fresh Sim frame.
@@ -1072,7 +1075,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 			srcRes->Release();
 		}
 	}
-	const bool simCanDirectBb = visible && !lockStepDownsample && !m_gammaState.IsActive() && simMatchSwap && m_bbRtv && m_bbTex;
+	const bool simCanDirectBb = visible && !lockStepDownsample && !NeedsShaderGamma() && simMatchSwap && m_bbRtv && m_bbTex;
 	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
 	const auto liveFn = m_liveViewFn.load(std::memory_order_acquire);
 	const bool willRefreshSim = canPinReplay && wantInterp && liveFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
@@ -1240,6 +1243,7 @@ void D3D11Presenter::ThreadLoop()
 				m_cachedFocused = m_hwnd && m_focusState.IsEffectiveFocused(
 					IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
 				m_lastFocused.store(m_cachedFocused, std::memory_order_relaxed);
+				m_exec.SetWindowFocused(m_cachedFocused);
 			}
 			if (m_cachedFocused) {
 				// Drain first-time streaming texture uploads in <=1.5 ms slices between live Replay frames

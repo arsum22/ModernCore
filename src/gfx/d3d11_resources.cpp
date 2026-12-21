@@ -680,13 +680,23 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 	// Skip pointless 1-8 MB memset(0) when ReadbackSurfaceToCpu or a full-rect write is about to overwrite the entire CPU buffer.
 	const bool wantZero = !willReadback && (!isFullRect || isReadOnly);
 	bool ready = EnsureCpuBuf(wantZero);
+	if (!ready && m_dev)
+		ready = m_dev->ReclaimSurfaceCpuWriteAccess(this, /*needNewAlloc=*/true, wantZero);
 	// Read-only GPU copies detach at successful completion. Full dynamic discards need no old pixels.
 	if (ready && !isReadOnly && !m_cpuBuf.ensureWritable(!replace)) {
 		// The upload owns its snapshot. Only wait on a CPU write when detaching it failed.
 		ready = false;
-		if (!willReadback && m_dev && HasInflightUploads()) {
-			m_dev->DrainStaticTexUploads();
-			ready = m_cpuBuf.ensureWritable(!replace);
+		if (m_dev) {
+			if (!willReadback && HasInflightUploads()) {
+				m_dev->DrainStaticTexUploads();
+				ready = m_cpuBuf.ensureWritable(!replace);
+			}
+			// SubmitTextureUpload retains SharedBlock in m_curCmd/m_offscreenCmd without HasInflightUploads();
+			// draining the presenter and flushing pending command uploads drops refs to 1 with zero allocation (#170).
+			if (!ready) {
+				m_dev->ReclaimSurfaceCpuWriteAccess(this, /*needNewAlloc=*/false, false);
+				ready = m_cpuBuf.ensureWritable(!replace);
+			}
 		}
 	}
 	if (!ready) {
@@ -717,7 +727,9 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 	m_hasLockRect  = !isFullRect;
 	if (pRect) m_lockRect = *pRect;
 	if (!isFullRect) m_hasPartialLock = true;
-	if (!isFullRect || m_uploadedOnce)
+	// Large single-level A8R8G8B8 MANAGED surfaces (e.g. Amazing/CEF 2560x1440 UI) are updated repeatedly;
+	// keeping the CPU backing avoids evicting after lock #1 and triggering 14 MB LockRect(Restore) churn (#170).
+	if (!isFullRect || m_uploadedOnce || (singleLvlRgba && m_cpuBuf.size() >= 256u * 1024u))
 		m_keepCpuBuf = true; // Sub-rect / repeated updaters (CEF, ID3DXFont, AmazingPainter) retain CPU backing without GPU readback.
 
 	pLockedRect->Pitch = m_cpuPitch;

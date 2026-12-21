@@ -34,7 +34,8 @@ uint32_t D3D11Presenter::ComputeGpuPaceDepth(uint32_t cap, float fps) const
 	const float rGpu = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
 	const bool hasCef = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
-	return GpuPaceDepthPolicy::Step(cap, fps, effGpu, hasCef, m_exec.LastSimDirectBb(), IsVirtualGpu(),
+	const bool effDirectBb = m_exec.LastSimDirectBb() || NeedsShaderGamma();
+	return GpuPaceDepthPolicy::Step(cap, fps, effGpu, hasCef, effDirectBb, IsVirtualGpu(),
 	                                m_paceDepthState, m_paceHoldFrames, m_wsdCooldownFrames);
 }
 
@@ -266,7 +267,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 			doRepTs = true;
 		}
 	}
-	const bool tryDirectBb = !m_gammaState.IsActive() && m_replayMatchSwap && m_bbRtv && m_bbTex;
+	const bool tryDirectBb = !NeedsShaderGamma() && m_replayMatchSwap && m_bbRtv && m_bbTex;
 	if (tryDirectBb && IsVirtualGpu() && m_ctx1)
 		m_ctx1->DiscardView(m_bbRtv);
 	const bool onBb = m_exec.Execute(m_cmdBufs[m_replaySlot], true, &liveView,
@@ -328,7 +329,7 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	HRESULT hr = m_swapChain->Present(syncInt, flags);
 	if (hr == DXGI_ERROR_INVALID_CALL) {
 		const bool isFs = m_isExclusiveFs.load(std::memory_order_acquire);
-		if (isFs) m_fseSyncDue.store(true, std::memory_order_release);
+		if (isFs || flags == 0u) m_fseSyncDue.store(true, std::memory_order_release);
 		if (flags & DXGI_PRESENT_ALLOW_TEARING) ArmNoTearWindow();
 		Diag().dxgiErr.fetch_add(1u, std::memory_order_relaxed);
 		static uint32_t s_presWarn = 0u;
@@ -342,6 +343,8 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 			flags = syncInt = 0u;
 			retried = true;
 			hr = m_swapChain->Present(syncInt, flags);
+			if (hr == DXGI_ERROR_INVALID_CALL)
+				m_fseSyncDue.store(true, std::memory_order_release);
 		}
 	}
 	if (m_isExclusiveFs.load(std::memory_order_acquire)) {
@@ -890,6 +893,7 @@ bool D3D11Presenter::RecreateSwapChainMain()
 	}
 	// Keep Present blocked until the render thread has actually parked.
 	m_needSwapRecreate.store(false, std::memory_order_release);
+	RestoreHwFseGamma();
 	if (m_swapChain) {
 		BOOL fs = FALSE;
 		if (SUCCEEDED(m_swapChain->GetFullscreenState(&fs, nullptr)) && fs) m_swapChain->SetFullscreenState(FALSE, nullptr);
@@ -967,7 +971,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 			// Stage 1 in Borderless Flip: re-assert exact full-monitor borderless rect + force ResizeBuffers to re-promote DWM Independent Flip.
 			HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 			MONITORINFO mi{ sizeof(mi) };
-			if (hMon && GetMonitorInfoA(hMon, &mi) && (GetWindowLongA(m_hwnd, GWL_STYLE) & WS_CAPTION) == 0) {
+			WINDOWINFO wiStg1{}; wiStg1.cbSize = sizeof(wiStg1);
+			if (hMon && GetMonitorInfoA(hMon, &mi) && GetWindowInfo(m_hwnd, &wiStg1) && (wiStg1.dwStyle & WS_CAPTION) == 0u) {
 				const int monW = static_cast<int>((std::max)(64L, mi.rcMonitor.right - mi.rcMonitor.left));
 				const int monH = static_cast<int>((std::max)(64L, mi.rcMonitor.bottom - mi.rcMonitor.top));
 				RECT wr{};
@@ -1031,26 +1036,16 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		m_fseCrossAdapterLogged = false;
 	}
 	const bool extDrop = m_fseExternalDrop.exchange(false, std::memory_order_acq_rel);
-	if (extDrop && want && focused && !forceExit) {
-		const uint64_t backoffMs = m_fseDropState.OnExternalDrop(nowMs);
-		m_fseRetryAfterMs = nowMs + backoffMs;
-		m_fseLastCheckMs  = nowMs;
-		m_fseOverlayActive.store(true, std::memory_order_release);
-		m_fseSyncDue.store(false, std::memory_order_release);
-		LogInfo("D3D11Presenter: external overlay dropped FSE while focused -> yielding to Borderless Flip for %llu ms",
-		        static_cast<unsigned long long>(backoffMs));
-		return;
-	}
 	if (!focused || forceExit || !wantRaw) {
 		m_fseDropState.Reset();
 		m_fseOverlayActive.store(false, std::memory_order_release);
-	} else if (curFs0) {
+	} else if (curFs0 && !extDrop) {
 		m_fseDropState.OnStableTick(nowMs, true);
 		m_fseOverlayActive.store(false, std::memory_order_release);
 	}
 	if (!forceCheck && !due && !extDrop && want == curFs0)
 		return;
-	if (ShouldThrottleFseEnter(want, curFs0, forceCheck, cfgToggledOn, nowMs, m_fseRetryAfterMs)) {
+	if (!extDrop && ShouldThrottleFseEnter(want, curFs0, forceCheck, cfgToggledOn, nowMs, m_fseRetryAfterMs)) {
 		m_fseOverlayActive.store(m_fseDropState.IsCoolingDown(nowMs), std::memory_order_release);
 		return;
 	}
@@ -1058,18 +1053,21 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	m_fseSyncDue.store(false, std::memory_order_release);
 
 	// Repair Amazing Online stripped GWL_STYLE (0x14000000 without WS_POPUP/WS_MINIMIZEBOX) before FSE entry.
-	if (want && !curFs0 && !userWin && !IsIconic(m_hwnd)) {
-		const uint32_t curSt = static_cast<uint32_t>(GetWindowLongA(m_hwnd, GWL_STYLE));
-		const uint32_t fixSt = SanitizeBorderlessWindowStyle(curSt, false, false);
-		if (fixSt != curSt) {
-			SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
-			HMONITOR hMonPre = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
-			MONITORINFO miPre{ sizeof(miPre) };
-			if (hMonPre && GetMonitorInfoA(hMonPre, &miPre)) {
-				const int monW = static_cast<int>((std::max)(64L, miPre.rcMonitor.right - miPre.rcMonitor.left));
-				const int monH = static_cast<int>((std::max)(64L, miPre.rcMonitor.bottom - miPre.rcMonitor.top));
-				SetWindowPos(m_hwnd, HWND_NOTOPMOST, miPre.rcMonitor.left, miPre.rcMonitor.top, monW, monH,
-				             SWP_FRAMECHANGED | SWP_NOACTIVATE);
+	if (want && !curFs0 && !extDrop && !userWin && !IsIconic(m_hwnd)) {
+		WINDOWINFO wiPre{}; wiPre.cbSize = sizeof(wiPre);
+		if (GetWindowInfo(m_hwnd, &wiPre)) {
+			const uint32_t curSt = static_cast<uint32_t>(wiPre.dwStyle);
+			const uint32_t fixSt = SanitizeBorderlessWindowStyle(curSt, false, false);
+			if (fixSt != curSt) {
+				SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+				HMONITOR hMonPre = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
+				MONITORINFO miPre{ sizeof(miPre) };
+				if (hMonPre && GetMonitorInfoA(hMonPre, &miPre)) {
+					const int monW = static_cast<int>((std::max)(64L, miPre.rcMonitor.right - miPre.rcMonitor.left));
+					const int monH = static_cast<int>((std::max)(64L, miPre.rcMonitor.bottom - miPre.rcMonitor.top));
+					SetWindowPos(m_hwnd, HWND_NOTOPMOST, miPre.rcMonitor.left, miPre.rcMonitor.top, monW, monH,
+					             SWP_FRAMECHANGED | SWP_NOACTIVATE);
+				}
 			}
 		}
 	}
@@ -1091,13 +1089,42 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	const FseSyncAction fseAct = WindowFocusState::DecideFseAction(want, effWasFse, curFs != FALSE);
 	if (fseAct != FseSyncAction::kNone) {
 		if (fseAct == FseSyncAction::kYieldExternalOverlay) {
-			const uint64_t backoffMs = m_fseDropState.OnExternalDrop(nowMs);
-			m_isExclusiveFs.store(false, std::memory_order_release);
-			ArmNoTearWindow();
-			m_fseRetryAfterMs = nowMs + backoffMs;
-			m_fseOverlayActive.store(true, std::memory_order_release);
-			LogInfo("D3D11Presenter: external overlay dropped FSE while focused -> yielding to Borderless Flip for %llu ms",
-			        static_cast<unsigned long long>(backoffMs));
+			RestoreHwFseGamma();
+			// DXGI requires ResizeBuffers() after an external overlay/app drops FSE; skipping it causes 6 s of Present INVALID_CALL (#170).
+			const UINT noModeFlags = m_swapChainFlags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+			UINT exitW = m_swapW, exitH = m_swapH;
+			const auto ex = ExitExclusive(
+				*m_swapChain, false, SwapBufferCount(), exitW, exitH,
+				m_swapChainFlags, noModeFlags, [&](UINT &rw, UINT &rh) {
+					RECT cr{};
+					if (m_hwnd && !IsIconic(m_hwnd) && GetClientRect(m_hwnd, &cr)) {
+						const int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+						if (cw >= 64 && ch >= 64) { rw = static_cast<UINT>(cw); rh = static_cast<UINT>(ch); }
+					}
+				});
+			if (ex.DeviceLost()) {
+				NoteSwapChainLoss("YieldFSE", ex.LossHr());
+			} else if (ex.ModeInProgress()) {
+				m_fseExternalDrop.store(true, std::memory_order_release);
+				m_fseSyncDue.store(true, std::memory_order_release);
+				LogWarn("D3D11Presenter: YieldFSE deferred (DXGI_STATUS_MODE_CHANGE_IN_PROGRESS)");
+			} else {
+				if (ex.Succeeded()) {
+					m_swapW = exitW; m_swapH = exitH; m_swapChainFlags = ex.flags;
+				} else {
+					m_needSwapRecreate.store(true, std::memory_order_release);
+					m_fseSyncDue.store(true, std::memory_order_release);
+				}
+				const uint64_t backoffMs = m_fseDropState.OnExternalDrop(nowMs);
+				m_isExclusiveFs.store(false, std::memory_order_release);
+				ArmNoTearWindow();
+				m_fseRetryAfterMs = nowMs + backoffMs;
+				m_fseOverlayActive.store(true, std::memory_order_release);
+				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, false, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
+				DebugSessionRecordResetEvent(m_swapW, m_swapH, true, false, static_cast<uint32_t>(ex.resize), "YieldFSE");
+				LogInfo("D3D11Presenter: external overlay dropped FSE while focused -> yielding to Borderless Flip for %llu ms (rb=0x%08X)",
+				        static_cast<unsigned long long>(backoffMs), static_cast<unsigned>(ex.resize));
+			}
 		} else if (fseAct == FseSyncAction::kEnterFse) {
 			RefreshDisplayHz();
 			HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1142,18 +1169,20 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 					m_displayRefreshHz = (matchedMd.RefreshRate.Numerator + matchedMd.RefreshRate.Denominator / 2u) / matchedMd.RefreshRate.Denominator;
 			}
 			const auto entry = EnterExclusive(*m_swapChain, out, SwapBufferCount(), targetW, targetH, m_swapChainFlags);
-			if (out) out->Release();
 			if (entry.Active()) {
 				m_swapW = targetW; m_swapH = targetH;
 				if (!isNativeRes) { enteredNonNativeFse = true; fseTargetW = m_swapW; fseTargetH = m_swapH; }
 				m_isExclusiveFs.store(true, std::memory_order_release); m_noTearFrames.store(0, std::memory_order_release);
+				SyncHwFseGamma(out);
 				m_fseDropState.OnFseEntered(nowMs); m_fseOverlayActive.store(false, std::memory_order_release);
 				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, true, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
 				DebugSessionRecordResetEvent(m_swapW, m_swapH, false, true, static_cast<uint32_t>(entry.resize), "EnterFSE");
+				WINDOWINFO wiLog{}; wiLog.cbSize = sizeof(wiLog);
+				const bool hasWiLog = (GetWindowInfo(m_hwnd, &wiLog) != FALSE);
 				LogInfo("D3D11Presenter: True Exclusive Fullscreen ACTIVE (%ux%u@%uHz, native=%d, rb=0x%08X, flags=0x%X, st=0x%08lX, ex=0x%08lX)",
 				        m_swapW, m_swapH, m_displayRefreshHz, isNativeRes ? 1 : 0, static_cast<unsigned>(entry.resize), m_swapChainFlags,
-				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_STYLE)),
-				        static_cast<unsigned long>(GetWindowLongA(m_hwnd, GWL_EXSTYLE)));
+				        static_cast<unsigned long>(hasWiLog ? wiLog.dwStyle : 0u),
+				        static_cast<unsigned long>(hasWiLog ? wiLog.dwExStyle : 0u));
 			} else {
 				const uint64_t backoffMs = m_fseDropState.OnReentryFailed(nowMs);
 				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + backoffMs;
@@ -1166,7 +1195,9 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				        static_cast<unsigned>(entry.mode), static_cast<unsigned>(entry.resize),
 				        entry.NeedsRecreate() ? 1 : 0, static_cast<unsigned long long>(backoffMs));
 			}
+			if (out) out->Release();
 		} else {
+			RestoreHwFseGamma();
 			m_fseDropState.Reset(); m_fseOverlayActive.store(false, std::memory_order_release);
 			const UINT noModeFlags = m_swapChainFlags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 			UINT exitW = m_swapW, exitH = m_swapH;
@@ -1208,14 +1239,24 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	if (enteredNonNativeFse && fseTargetW >= 64u && fseTargetH >= 64u)
 		SetWindowPos(m_hwnd, HWND_TOPMOST, fseMonX, fseMonY, static_cast<int>(fseTargetW), static_cast<int>(fseTargetH), SWP_NOACTIVATE | SWP_FRAMECHANGED);
 	if (exitedFse && !IsIconic(m_hwnd)) {
-		if (!userWin) {
-			const uint32_t curSt = static_cast<uint32_t>(GetWindowLongA(m_hwnd, GWL_STYLE));
-			const uint32_t fixSt = SanitizeBorderlessWindowStyle(curSt, false, false);
-			if (fixSt != curSt) SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+		WINDOWINFO wiEx{}; wiEx.cbSize = sizeof(wiEx);
+		if (GetWindowInfo(m_hwnd, &wiEx)) {
+			DWORD curSt = wiEx.dwStyle;
+			if (!userWin) {
+				const uint32_t fixSt = SanitizeBorderlessWindowStyle(static_cast<uint32_t>(curSt), false, false);
+				if (fixSt != curSt) {
+					SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+					curSt = fixSt;
+				}
+			}
+			const LONG exSt = static_cast<LONG>(wiEx.dwExStyle);
+			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
+				SetWindowLongA(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+			if ((exSt & WS_EX_TOPMOST) != 0)
+				SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+			if (!focused && (curSt & WS_CAPTION) == 0u)
+				ShowWindow(m_hwnd, SW_MINIMIZE);
 		}
-		const LONG exSt = GetWindowLongA(m_hwnd, GWL_EXSTYLE); if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
-		if ((exSt & WS_EX_TOPMOST) != 0) SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-		if (!focused && (GetWindowLongA(m_hwnd, GWL_STYLE) & WS_CAPTION) == 0) ShowWindow(m_hwnd, SW_MINIMIZE);
 	}
 }
 
@@ -1276,9 +1317,82 @@ bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirec
 	return true;
 }
 
+namespace {
+std::atomic<D3D11Presenter *> g_activeHwGammaPres{ nullptr };
+void RestoreGlobalHwGammaAtExit()
+{
+	if (auto *p = g_activeHwGammaPres.exchange(nullptr, std::memory_order_acq_rel))
+		p->RestoreHwFseGamma();
+}
+} // namespace
+
+void D3D11Presenter::SyncHwFseGamma(IDXGIOutput *explicitOut)
+{
+	if (!m_isExclusiveFs.load(std::memory_order_acquire) || m_crossAdapterDisplay || IsVirtualGpu() || !m_swapChain) {
+		RestoreHwFseGamma();
+		return;
+	}
+	if (!m_gammaState.IsActive()) {
+		RestoreHwFseGamma();
+		return;
+	}
+	IDXGIOutput *out = explicitOut;
+	if (out) out->AddRef();
+	else if (FAILED(m_swapChain->GetContainingOutput(&out)) || !out) return;
+
+	DXGI_GAMMA_CONTROL_CAPABILITIES caps{};
+	D3DGAMMARAMP ramp{};
+	m_gammaState.CopyRamp(ramp);
+	DXGI_GAMMA_CONTROL ctrl{};
+	bool applied = false;
+	if (SUCCEEDED(out->GetGammaControlCapabilities(&caps)) && BuildDxgiGammaControl(ramp, caps, ctrl)) {
+		AcquireSRWLockExclusive(&m_hwGammaLock);
+		if (!m_hwGammaHasSaved || m_hwGammaOut != out) {
+			if (m_hwGammaHasSaved && m_hwGammaOut) {
+				m_hwGammaOut->SetGammaControl(&m_hwGammaSaved);
+				m_hwGammaOut->Release();
+				m_hwGammaOut = nullptr;
+				m_hwGammaHasSaved = false;
+			}
+			if (SUCCEEDED(out->GetGammaControl(&m_hwGammaSaved))) {
+				m_hwGammaOut = out;
+				m_hwGammaOut->AddRef();
+				m_hwGammaHasSaved = true;
+			}
+		}
+		if (m_hwGammaHasSaved && SUCCEEDED(out->SetGammaControl(&ctrl))) {
+			applied = true;
+			static std::atomic<bool> s_atexitReg{ false };
+			if (!s_atexitReg.exchange(true, std::memory_order_acq_rel))
+				atexit(RestoreGlobalHwGammaAtExit);
+			g_activeHwGammaPres.store(this, std::memory_order_release);
+		}
+		ReleaseSRWLockExclusive(&m_hwGammaLock);
+	}
+	out->Release();
+	m_hwFseGammaActive.store(applied, std::memory_order_release);
+}
+
+void D3D11Presenter::RestoreHwFseGamma()
+{
+	m_hwFseGammaActive.store(false, std::memory_order_release);
+	AcquireSRWLockExclusive(&m_hwGammaLock);
+	if (m_hwGammaHasSaved && m_hwGammaOut) {
+		m_hwGammaOut->SetGammaControl(&m_hwGammaSaved);
+		m_hwGammaOut->Release();
+		m_hwGammaOut = nullptr;
+		m_hwGammaHasSaved = false;
+	}
+	D3D11Presenter *expected = this;
+	g_activeHwGammaPres.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+	ReleaseSRWLockExclusive(&m_hwGammaLock);
+}
+
 void D3D11Presenter::SetGammaRamp(const D3DGAMMARAMP &ramp)
 {
 	m_gammaState.SetRamp(ramp);
+	if (m_isExclusiveFs.load(std::memory_order_acquire))
+		SyncHwFseGamma();
 }
 
 void D3D11Presenter::SyncGammaLutOnRenderThread()

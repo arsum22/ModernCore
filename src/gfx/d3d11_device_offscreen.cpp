@@ -248,7 +248,9 @@ void ProxyD3D11Device9::PlaceUserWindow()
 
 	const UINT clientW = (m_userWinW >= 320u) ? m_userWinW : (std::max)(640u, m_pp.BackBufferWidth);
 	const UINT clientH = (m_userWinH >= 240u) ? m_userWinH : (std::max)(480u, m_pp.BackBufferHeight);
-	if (m_userWindowPlaced && !collapsed && (GetWindowLongA(m_hwnd, GWL_STYLE) & WS_THICKFRAME) == 0 &&
+	WINDOWINFO wiCur{}; wiCur.cbSize = sizeof(wiCur);
+	const bool hasWiCur = (GetWindowInfo(m_hwnd, &wiCur) != FALSE);
+	if (m_userWindowPlaced && !collapsed && hasWiCur && (wiCur.dwStyle & WS_THICKFRAME) == 0u &&
 	    curW == clientW && curH == clientH) {
 		return; // Already placed cleanly; keep the user's dragged position.
 	}
@@ -257,7 +259,7 @@ void ProxyD3D11Device9::PlaceUserWindow()
 	if (!GetMonitorInfoA(MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST), &mi))
 		return;
 	LONG style         = static_cast<LONG>(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE | WS_CLIPSIBLINGS);
-	const LONG exStyle = (GetWindowLongA(m_hwnd, GWL_EXSTYLE) & ~(WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) | WS_EX_APPWINDOW;
+	const LONG exStyle = (static_cast<LONG>(hasWiCur ? wiCur.dwExStyle : 0u) & ~(WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) | WS_EX_APPWINDOW;
 	RECT wr{ 0, 0, static_cast<LONG>(clientW), static_cast<LONG>(clientH) };
 	AdjustWindowRectEx(&wr, static_cast<DWORD>(style), FALSE, static_cast<DWORD>(exStyle));
 	int ww = wr.right - wr.left;
@@ -380,8 +382,10 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 		}
 	}
 
-	LONG style   = GetWindowLongA(m_hwnd, GWL_STYLE);
-	LONG exStyle = GetWindowLongA(m_hwnd, GWL_EXSTYLE);
+	WINDOWINFO wiMode{}; wiMode.cbSize = sizeof(wiMode);
+	const bool hasWiMode = (GetWindowInfo(m_hwnd, &wiMode) != FALSE);
+	LONG style   = static_cast<LONG>(hasWiMode ? wiMode.dwStyle : 0u);
+	LONG exStyle = static_cast<LONG>(hasWiMode ? wiMode.dwExStyle : 0u);
 	if (borderless) {
 		style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_SYSMENU);
 		style |= WS_POPUP | WS_MINIMIZEBOX | WS_VISIBLE;

@@ -594,6 +594,7 @@ public:
 	void GetGpuBreakdownMs(float outMs[5]) const;
 	bool IsVirtualGpu() const { return m_isVirtualGpu; } bool IsHybridGpu() const { return m_isHybridGpu.load(std::memory_order_relaxed); } bool IsDiscreteGpu() const { return m_isDiscreteGpu; } bool IsLowEndIgpu() const { return m_isLowEndIgpu; }
 	void SetHybridGpu(bool hybrid) { m_isHybridGpu.store(hybrid, std::memory_order_relaxed); }
+	void SetWindowFocused(bool focused) { m_retained.SetWindowFocused(focused); }
 	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
 	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; }
 	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; }
@@ -1118,8 +1119,8 @@ private:
 inline uint8_t ComputeAdaptiveAnisoTarget(uint8_t curTier, float emaMs, bool isDiscreteGpu, uint32_t vramMb)
 {
 	if (isDiscreteGpu && vramMb >= 3072u) { if (curTier >= 2u && emaMs > 10.0f) return 1u; if (curTier == 1u && emaMs < 7.0f) return 2u; return (curTier == 0u) ? 1u : curTier; }
-	// 2 GB entry-level discrete GPUs (e.g. GT 1030 / GTX 750 Ti): step down from 8x/16x AF above 4.5 ms to keep 1080p fillrate smooth.
-	if (isDiscreteGpu && vramMb >= 2048u) { if (curTier == 2u && emaMs > 4.5f) return 1u; if (curTier == 1u && emaMs > 8.5f) return 0u; if (curTier == 0u && emaMs < 6.0f) return 1u; if (curTier == 1u && emaMs < 3.0f) return 2u; return curTier; }
+	// 2 GB entry-level discrete GPUs (e.g. GT 1030 1967 MB / GTX 750 Ti): step down from 8x/16x AF above 4.5 ms to keep 1080p fillrate smooth.
+	if (isDiscreteGpu && vramMb >= 1792u) { if (curTier == 2u && emaMs > 4.5f) return 1u; if (curTier == 1u && emaMs > 8.5f) return 0u; if (curTier == 0u && emaMs < 6.0f) return 1u; if (curTier == 1u && emaMs < 3.0f) return 2u; return curTier; }
 	if (isDiscreteGpu) { if (curTier == 2u && emaMs > 5.0f) return 1u; if (curTier == 1u && emaMs > 10.0f) return 0u; if (curTier == 0u && emaMs < 7.0f) return 1u; if (curTier == 1u && emaMs < 3.5f) return 2u; return curTier; }
 	if (emaMs > 5.0f) return 0u; if (curTier == 2u && emaMs > 3.5f) return 1u; if (curTier == 0u && emaMs < 3.5f) return 1u; if (curTier == 1u && emaMs < 2.0f) return 2u; return curTier;
 }

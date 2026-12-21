@@ -210,6 +210,11 @@ void SentinelBootBegin()
 	        g_env.hasMoonLoader, g_env.hasOBS, target);
 	if (GetModuleHandleA("FramerateVigilante.SA.dll") != nullptr || FileExistsInExeDir("FramerateVigilante.SA.dll"))
 		LogInfo("Env: FramerateVigilante.SA.dll detected (calls VirtualProtect per tick; ModernCore already handles FPS physics)");
+	if (GetModuleHandleA("crashes.asi") != nullptr || FileExistsInExeDir("crashes.asi")) {
+		LogInfo("Env: CrashesAsi=1 (post-spawn hooks detected; vehicle shadows chained via call sites)");
+		if (g_env.hasFLA)
+			LogWarn("Env: crashes.asi + fastman92limitAdjuster co-loaded (crashes.asi hardcodes 0x00A9B0C8 lighting table)");
+	}
 }
 
 void SentinelSetPhase(const char *phase)

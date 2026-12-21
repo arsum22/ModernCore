@@ -96,7 +96,7 @@ public:
 	void            Drain();
 	void            DrainStaticUploadsSync();
 	uint32_t        NotifyActivated()   { const uint32_t seq = m_focusState.OnActivateApp(true); m_focusInvalidated.store(true, std::memory_order_release); return seq; }
-	uint32_t        NotifyDeactivated() { const uint32_t seq = m_focusState.OnActivateApp(false); ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); return seq; }
+	uint32_t        NotifyDeactivated() { const uint32_t seq = m_focusState.OnActivateApp(false); RestoreHwFseGamma(); ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); return seq; }
 	void            NotifyRestored()    { ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }
 	const WindowFocusState &FocusState() const { return m_focusState; }
 	bool            IsAppActive() const { return m_focusState.IsAppActive(); }
@@ -124,6 +124,8 @@ public:
 	void            SetCursorVisible(bool vis);
 	void            SetGammaRamp(const D3DGAMMARAMP &ramp);
 	bool            IsGammaActive() const { return m_gammaState.IsActive(); }
+	bool            NeedsShaderGamma() const { return m_gammaState.IsActive() && !m_hwFseGammaActive.load(std::memory_order_acquire); }
+	void            RestoreHwFseGamma();
 	void            GetGpuBreakdownMs(float outMs[5]) const { m_exec.GetGpuBreakdownMs(outMs); }
 	void            GetReplayDiagStats(ReplayDiagStats &out);
 	bool            IsVirtualGpu() const { return m_exec.IsVirtualGpu(); }
@@ -314,6 +316,12 @@ private:
 	std::atomic<bool>         m_cursorCheckDue{ false };
 
 	SwapchainGammaState       m_gammaState{};
+	SRWLOCK                   m_hwGammaLock      = SRWLOCK_INIT;
+	IDXGIOutput              *m_hwGammaOut       = nullptr;
+	DXGI_GAMMA_CONTROL        m_hwGammaSaved{};
+	bool                      m_hwGammaHasSaved  = false;
+	std::atomic<bool>         m_hwFseGammaActive{ false };
+	void                      SyncHwFseGamma(IDXGIOutput *explicitOut = nullptr);
 	std::atomic<UINT>         m_gameW{ 0u }, m_gameH{ 0u };
 
 	// Decoupled 1000+ Hz RenderThread replay state (owned strictly by [RenderThread])

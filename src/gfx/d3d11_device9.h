@@ -397,6 +397,8 @@ public:
 	bool                 IsRetainedReady() const { return m_presenter.IsRetainedReady(); }
 	FrameDrawStats       LastFrameDrawStats() const { return m_lastStats; }
 	void                 DrainStaticTexUploads() { m_presenter.DrainStaticUploadsSync(); }
+	bool                 ReclaimSurfaceCpuWriteAccess(D11Surface9 *surf, bool needNewAlloc, bool wantZero = false);
+	bool                 ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bool needNewAlloc, bool wantZero, bool allowFlushMainCmd);
 	void                 GetDebugSimPhaseQpc(int64_t &prevPresEnd, int64_t &begScene, int64_t &endScene, float &waitSlotMs) const {
 		prevPresEnd = m_dbgPrevPresEndQpc; begScene = m_dbgBeginSceneQpc; endScene = m_dbgEndSceneQpc; waitSlotMs = m_dbgLastWaitSlotMs;
 	}
@@ -707,6 +709,7 @@ private:
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
 	void                     *m_lastPluginPresent  = nullptr;
+	void                     *m_lastPluginReset    = nullptr;
 	void                     *m_lastPluginEndScene = nullptr;
 	DeviceDispatch            m_resetDispatch{}, m_presentDispatch{}; // [SimThread]
 	uint32_t                  m_endSceneInternalSeq = 0;

@@ -262,6 +262,7 @@ public:
 	void BeginFrame(uint32_t frameSeq, bool isReplay, float subTickAlpha = 1.0f, bool hasLiveView = false);
 	void InvalidateCache();
 	void InvalidateHiZ() { m_hiZValid = false; m_hiZBuiltThisFrame = false; m_hiZDepthSrv = nullptr; }
+	void SetWindowFocused(bool focused) { m_windowFocused = focused; }
 	void SetRtIsMsaa(bool v) { m_rtIsMsaa = v; }
 
 	void ExecuteBatch(const RetainedFrameEnv &env, const RetainedDrawSubmit *items, uint32_t count,
@@ -722,6 +723,7 @@ private:
 	uint8_t                     m_anisoTier    = 2u;
 	bool                        m_isLowEndIgpu = false;
 	bool                        m_rtIsMsaa     = false;
+	bool                        m_windowFocused = true;
 	ID3D11SamplerState *ActiveWorldSampler() const {
 		if ((m_useDefaultSrvRing || m_anisoTier == 0u) && m_smpTrilinear) return m_smpTrilinear;
 		if (m_anisoTier == 1u && m_smpAniso4) return m_smpAniso4;
@@ -881,6 +883,7 @@ private:
 	bool          m_cullParkLogged  = false;
 	float         m_hiZCullEmaPct   = 50.0f;
 	uint32_t      m_hiZCullSamples  = 0u, m_hiZSkipRem = 0u, m_hiZLastProbeDr = 0u;
+	uint32_t      m_hiZFrameCounter = 0u, m_hiZSkipLatchedFrame = 0u;
 	bool          m_hiZProbePending = false;
 	bool          ShouldRunTwoPhaseHiZ(uint32_t drawCount, bool &inOutSnapNow);
 	void          NoteHiZCullMapFailure();

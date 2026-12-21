@@ -1084,7 +1084,10 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->VSSetShader(m_shaders.vsBlit, nullptr, 0);
 	const bool useGamma = applyGamma && m_shaders.psBlitGamma && m_gammaLutSrv;
 	if (useGamma && IsDebugSessionActive()) DebugSessionRecordBlitGamma();
-	m_ctx->PSSetShader(useGamma ? m_shaders.psBlitGamma : m_shaders.psBlit, nullptr, 0);
+	ID3D11PixelShader *presentPs = useGamma
+		? m_shaders.psBlitGamma
+		: (m_shaders.psBlitOpaque ? m_shaders.psBlitOpaque : m_shaders.psBlit);
+	m_ctx->PSSetShader(presentPs, nullptr, 0);
 	ID3D11ShaderResourceView *srvs[2] = { srcSrv, m_gammaLutSrv };
 	ID3D11SamplerState *smps[2] = { (pointSample && m_blitPointSmp) ? m_blitPointSmp : m_blitSmp, m_blitSmp };
 	m_ctx->PSSetShaderResources(0, useGamma ? 2u : 1u, srvs);

@@ -84,7 +84,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	if (h == 0) h = 1;
 
 	// Arizona RP CEF publishes browser HUD via D3D9Ex legacy KMT shared handles.
-	if (pShared && *pShared) {
+	// Per D3D9 non-Ex spec, creating a new shared resource (pShared && !*pShared) is invalid:
+	// returning D3DERR_INVALIDCALL prevents OBS d3d9_shtex_init from activating a null handle (#173).
+	if (pShared) {
+		if (!*pShared) return D3DERR_INVALIDCALL;
 		ID3D11Texture2D *sharedTex = nullptr;
 		const HRESULT openHr = dev->OpenSharedResource(*pShared, IID_PPV_ARGS(&sharedTex));
 		if (loss.Observe(dev, openHr)) return D3DERR_DEVICELOST;
@@ -190,6 +193,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
+	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev || m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
@@ -244,10 +248,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD usage, DWORD fvf,
-                                                                D3DPOOL pool, IDirect3DVertexBuffer9 **pp, HANDLE *)
+                                                                D3DPOOL pool, IDirect3DVertexBuffer9 **pp, HANDLE *pShared)
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
+	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev) return D3DERR_DEVICELOST;
 
@@ -269,10 +274,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD 
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD usage, D3DFORMAT fmt,
-                                                               D3DPOOL pool, IDirect3DIndexBuffer9 **pp, HANDLE *)
+                                                               D3DPOOL pool, IDirect3DIndexBuffer9 **pp, HANDLE *pShared)
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
+	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev) return D3DERR_DEVICELOST;
 
@@ -295,10 +301,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD u
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt,
                                                                 D3DMULTISAMPLE_TYPE msType, DWORD msQual, BOOL,
-                                                                IDirect3DSurface9 **pp, HANDLE *)
+                                                                IDirect3DSurface9 **pp, HANDLE *pShared)
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
+	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev || m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
@@ -340,10 +347,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT fmt,
                                                                        D3DMULTISAMPLE_TYPE msType, DWORD msQual, BOOL,
-                                                                       IDirect3DSurface9 **pp, HANDLE *)
+                                                                       IDirect3DSurface9 **pp, HANDLE *pShared)
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
+	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev || m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
@@ -377,9 +385,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateOffscreenPlainSurface(UINT w, UINT h, D3DFORMAT fmt,
-                                                                         D3DPOOL pool, IDirect3DSurface9 **pp, HANDLE *)
+                                                                         D3DPOOL pool, IDirect3DSurface9 **pp, HANDLE *pShared)
 {
 	if (!pp) return D3DERR_INVALIDCALL;
+	*pp = nullptr;
+	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, 0, pool, D3DMULTISAMPLE_NONE, 0, (std::max)(1u, w), (std::max)(1u, h) };
 	const FormatInfo fi = GetFormatInfo(fmt, false, sd.Width, sd.Height);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
@@ -1168,11 +1178,17 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	RecordLifecycle(LifecycleEvent::F8Readback, surf->Desc().Width, surf->Desc().Height);
 
 	auto &out = cpuDestination ? *cpuDestination : *surf;
-	if (!out.EnsureCpuBuf()) return false;
+	if (!out.EnsureCpuBuf() && !ReclaimSurfaceCpuWriteAccessLocked(&out, true, false, !frontBuffer))
+		return false;
 	// The GPU supplies the full image. Keep any queued CPU snapshot untouched, also on failure.
 	RawByteBuf replacement;
-	const bool detach = out.CpuBuf().isShared();
-	if (detach && !replacement.allocate(out.CpuBuf().size(), false)) return false;
+	bool detach = out.CpuBuf().isShared();
+	if (detach && !replacement.allocate(out.CpuBuf().size(), false)) {
+		// Under 32-bit VA pressure, drain the queued upload snapshot so readback can write in-place (#170).
+		ReclaimSurfaceCpuWriteAccessLocked(&out, false, false, !frontBuffer);
+		detach = out.CpuBuf().isShared();
+		if (detach && !replacement.allocate(out.CpuBuf().size(), false)) return false;
+	}
 	auto *pixels = detach ? replacement.data() : out.CpuBuf().data();
 	const uint32_t w = surf->Desc().Width;
 	const uint32_t h = surf->Desc().Height;
