@@ -9,6 +9,7 @@
 #include "../core/debug_session.h"
 #include "../core/issue_reporter.h"
 #include "../core/log.h"
+#include "../core/local_live_pose_iface.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
 #include "../core/subtick_state.h"
@@ -1079,6 +1080,8 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	if (!willRefreshSim) m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
+	if (!willRefreshSim && wantInterp && wi.allowReplay && g_cfg.decoupledTick && liveFn)
+		mc::retained::BeginRtLocalLivePoseFrame(evalQpc, m_cmdBufs[wi.slot].FrameSeq());
 	const bool hasLive = !willRefreshSim && wantInterp && wi.allowReplay && g_cfg.decoupledTick && liveFn &&
 	                     liveFn(liveView, subTickAlpha, projScale, radarDYaw, evalQpc, wi.frameId);
 	// Texture creation runs concurrently with camera preparation on the render thread.

@@ -53,6 +53,7 @@ void LogInfo(const char *, ...) {}
 
 namespace mc::retained {
 bool HasLocalLivePose() { return false; }
+bool HasLocalLivePoseForFrame(uint32_t) { return false; }
 bool EvalLocalVehLiveDeltaForPoint(uint32_t, const float *, int64_t, float *) { return false; }
 bool EvalLocalPedLiveDeltaForPoint(uint32_t, uint32_t, const float *, int64_t, float *) { return false; }
 MotionTracker::MotionTracker() = default;

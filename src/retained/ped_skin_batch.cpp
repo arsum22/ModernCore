@@ -965,7 +965,7 @@ void PedSkinBatcher::Flush(mc::gfx::ProxyD3D11Device9 *dev)
 	ResetFrame();
 }
 
-void PedSkinBatcher::ClearLocalPedExitCarry(mc::gfx::ProxyD3D11Device9 *dev)
+void PedSkinBatcher::HandoffLocalPedExitCarry(mc::gfx::ProxyD3D11Device9 *dev, const LiveRigidDelta *deltas, uint32_t count)
 {
 	if (!dev || m_framePatchId != dev->CurrentFrameId() || m_framePatchJobs.empty()) return;
 	for (const auto &pj : m_framePatchJobs) {
@@ -975,10 +975,17 @@ void PedSkinBatcher::ClearLocalPedExitCarry(mc::gfx::ProxyD3D11Device9 *dev)
 			for (auto &pd : it->second.prevDeltas) pd.hasPrev = 0u;
 		}
 		float *raw = m_frameDeltas.data() + pj.deltaDataOff;
+		const bool applyExit = (deltas != nullptr && count >= pj.boneCount);
 		for (uint32_t b = 0; b < pj.boneCount; ++b) {
 			float *dst = raw + static_cast<size_t>(b) * 12u;
-			dst[4] = dst[5] = dst[6] = 0.0f;
-			dst[8] = dst[9] = dst[10] = 0.0f; dst[11] = 1.0f;
+			if (applyExit) {
+				dst[0] = deltas[b].pivot[0];     dst[1] = deltas[b].pivot[1];     dst[2] = deltas[b].pivot[2];     dst[3] = 0.0f;
+				dst[4] = deltas[b].deltaPos[0];  dst[5] = deltas[b].deltaPos[1];  dst[6] = deltas[b].deltaPos[2];  dst[7] = 0.0f;
+				dst[8] = deltas[b].deltaQuat[0]; dst[9] = deltas[b].deltaQuat[1]; dst[10] = deltas[b].deltaQuat[2]; dst[11] = deltas[b].deltaQuat[3];
+			} else {
+				dst[4] = dst[5] = dst[6] = 0.0f;
+				dst[8] = dst[9] = dst[10] = 0.0f; dst[11] = 1.0f;
+			}
 		}
 		dev->PatchSubmittedSkinnedDeltas(pj.sliceIdx, pj.deltaBoneOff * 3u, raw, pj.boneCount * 3u);
 	}

@@ -83,6 +83,7 @@ Camera1000Hz &Camera1000Hz::Instance() { static Camera1000Hz s; return s; }
 
 namespace retained {
 bool HasLocalLivePose() { return false; }
+bool HasLocalLivePoseForFrame(uint32_t) { return false; }
 bool EvalLocalVehLiveDeltaForPoint(uint32_t, const float *, int64_t, float *) { return false; }
 bool EvalLocalPedLiveDeltaForPoint(uint32_t, uint32_t, const float *, int64_t, float *) { return false; }
 } // namespace retained

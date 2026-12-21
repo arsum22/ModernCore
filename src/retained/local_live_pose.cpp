@@ -506,7 +506,7 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 		g_active.store(false, std::memory_order_relaxed);
 		g_reg.hasCapBones = false; g_reg.hasLastRoot = false; g_reg.hasPrevCapRoot = false; g_preSyncedPedArticPending = false;
 	}
-	const bool wantPrePub = !changed && !g_preSyncedPed && !g_preRenderRejected && mc::sim::IsSubtickEngineActive() && !mc::sim::IsSubtickExiting() && g_active.load(std::memory_order_relaxed);
+	const bool wantPrePub = !changed && !g_preSyncedPed && !g_preRenderRejected && mc::sim::IsSubtickEngineActive() && !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed);
 	const bool wantArtic  = !changed && g_preSyncedPedArticPending && g_snap.boneCount == boneCount;
 	RigidPose nodes[kMaxLocalLiveBones];
 	RigidPose rootPose{};
@@ -547,7 +547,7 @@ void BeginLocalLiveMotionFrame(const rw::RwFrame *localVehRoot)
 	g_mreg.vehRoot = localVehRoot; g_mreg.attachCount = 0; g_mreg.vehCount = 0; g_mreg.hasCapVeh = false; g_reg.hasCapBones = false;
 	RefreshLocalVehOccupants(localVehRoot);
 	if (localVehRoot) { __try { g_mreg.hasCapVeh = SampleFramePose(localVehRoot, g_mreg.capVeh); } __except (EXCEPTION_EXECUTE_HANDLER) { g_mreg.hasCapVeh = false; } }
-	if (!g_preSyncedVeh && !g_preRenderRejected && g_mreg.hasCapVeh && mc::sim::IsSubtickEngineActive() && !mc::sim::IsSubtickExiting() && g_active.load(std::memory_order_relaxed)) {
+	if (!g_preSyncedVeh && !g_preRenderRejected && g_mreg.hasCapVeh && mc::sim::IsSubtickEngineActive() && !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed)) {
 		int64_t pubQpc = 0, perQpc = 0; ResolvePrePubTime(pubQpc, perQpc);
 		const uint32_t s = SeqlockWriteBegin();
 		AdvanceVehSnapLocked(g_mreg.capVeh, pubQpc, perQpc, perQpc > 0);
@@ -715,7 +715,7 @@ void PublishLocalLivePose(int64_t periodQpc, bool isSubtick, int64_t overridePub
 void PublishLocalVehPosePreRender(int64_t periodQpc, int64_t pubQpc, bool forceSnap)
 {
 	EnsureQpcFreq();
-	if (periodQpc <= 0 || pubQpc <= 0 || !mc::sim::IsSubtickEngineActive() || mc::sim::IsSubtickExiting() ||
+	if (periodQpc <= 0 || pubQpc <= 0 || !mc::sim::IsSubtickEngineActive() || IsLocalLivePosePendingExit() ||
 	    !g_active.load(std::memory_order_relaxed) || !g_mreg.hasCapVeh || !g_mreg.vehRoot || g_mreg.vehCount == 0u)
 		return;
 	RigidPose tmpVeh{}; bool okVeh = false;
@@ -734,7 +734,7 @@ void SetLocalPreRenderRejected(bool rejected) { g_preRenderRejected = rejected; 
 void PublishLocalPedRootPreRender(int64_t periodQpc, int64_t pubQpc, bool forceSnap)
 {
 	const int64_t qpcFreq = GetQpcFreq();
-	if (periodQpc <= 0 || pubQpc <= 0 || !mc::sim::IsSubtickEngineActive() || mc::sim::IsSubtickExiting() ||
+	if (periodQpc <= 0 || pubQpc <= 0 || !mc::sim::IsSubtickEngineActive() || IsLocalLivePosePendingExit() ||
 	    !g_active.load(std::memory_order_relaxed) || !g_reg.clump || g_reg.boneCount == 0u ||
 	    g_reg.boneCount > kMaxLocalLiveBones || !g_reg.hasLastRoot || g_snap.boneCount != g_reg.boneCount)
 		return;
@@ -744,7 +744,8 @@ void PublishLocalPedRootPreRender(int64_t periodQpc, int64_t pubQpc, bool forceS
 	} __except (EXCEPTION_EXECUTE_HANDLER) { okRoot = false; }
 	if (!okRoot || newRoot.flipped != g_reg.lastRoot.flipped) return;
 	const float dpx = newRoot.pos[0] - g_reg.lastRoot.pos[0], dpy = newRoot.pos[1] - g_reg.lastRoot.pos[1], dpz = newRoot.pos[2] - g_reg.lastRoot.pos[2];
-	const float rootMaxD2 = PoseMaxDistSqInternal((g_snap.publishQpc > 0 && pubQpc > g_snap.publishQpc) ? (std::max)(pubQpc - g_snap.publishQpc, periodQpc) : periodQpc, qpcFreq, 4.0f);
+	const float minDist = g_mreg.vehRoot ? 12.0f : 4.0f;
+	const float rootMaxD2 = PoseMaxDistSqInternal((g_snap.publishQpc > 0 && pubQpc > g_snap.publishQpc) ? (std::max)(pubQpc - g_snap.publishQpc, periodQpc) : periodQpc, qpcFreq, minDist);
 	if (!forceSnap && dpx * dpx + dpy * dpy + dpz * dpz > rootMaxD2) return;
 	float dQ[4]{}; QuatMulConjB(newRoot.quat, g_reg.lastRoot.quat, dQ);
 	RigidPose tmpNodes[kMaxLocalLiveBones]{};
@@ -769,6 +770,43 @@ void DeactivateLocalLivePose()
 	g_snap.publishQpc = 0; g_snap.vehPublishQpc = 0; g_snap.vehPeriodQpc = 0;
 	g_snap.hasPrev = false; g_snap.hasPrevVeh = false; g_snap.pedMaxD2 = 16.0f; g_snap.vehMaxD2 = 16.0f;
 	SeqlockWriteEnd(s);
+}
+
+bool EvalLocalPedExitBoneDeltas(int64_t evalQpc, LiveRigidDelta *outDeltas, uint32_t maxBones, uint32_t &outCount)
+{
+	outCount = 0u;
+	const int64_t qpcFreq = GetQpcFreq();
+	if (!outDeltas || !g_active.load(std::memory_order_acquire) || !g_reg.hasCapBones ||
+	    g_reg.boneCount == 0u || g_reg.boneCount > maxBones || g_snap.boneCount != g_reg.boneCount ||
+	    g_snap.publishQpc <= 0 || g_snap.periodQpc <= 0)
+		return false;
+	const int64_t nowQpc = (evalQpc > 0) ? evalQpc : QpcNow();
+	if ((nowQpc - g_snap.publishQpc) >= (qpcFreq / 4LL))
+		return false;
+	const float alpha = MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - g_snap.publishQpc) / static_cast<double>(g_snap.periodQpc)));
+	const float maxD2 = (std::max)(g_snap.pedMaxD2, g_snap.vehMaxD2);
+	const uint32_t nBones = g_reg.boneCount;
+	for (uint32_t b = 0u; b < nBones; ++b) {
+		RigidPose disp{};
+		if (g_snap.hasPrev) InterpRigidPose(g_snap.prevNode[b], g_snap.currNode[b], alpha, disp, maxD2);
+		else disp = g_snap.currNode[b];
+		const RigidPose &cap = g_reg.capBones[b];
+		LiveRigidDelta &d = outDeltas[b];
+		d.pivot[0] = cap.pos[0]; d.pivot[1] = cap.pos[1]; d.pivot[2] = cap.pos[2];
+		const float dx = disp.pos[0] - cap.pos[0], dy = disp.pos[1] - cap.pos[1], dz = disp.pos[2] - cap.pos[2];
+		float bq[4]{};
+		QuatMulConjB(disp.quat, cap.quat, bq);
+		const float bd2 = dx * dx + dy * dy + dz * dz;
+		if (disp.flipped == cap.flipped && bd2 <= maxD2 && bq[3] >= 0.258f) {
+			d.deltaPos[0] = dx; d.deltaPos[1] = dy; d.deltaPos[2] = dz;
+			memcpy(d.deltaQuat, bq, 16u);
+		} else {
+			d.deltaPos[0] = d.deltaPos[1] = d.deltaPos[2] = 0.0f;
+			d.deltaQuat[0] = d.deltaQuat[1] = d.deltaQuat[2] = 0.0f; d.deltaQuat[3] = 1.0f;
+		}
+	}
+	outCount = nBones;
+	return true;
 }
 
 void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq)
@@ -866,6 +904,14 @@ bool HasLocalLivePose()
 {
 	return (mc::sim::IsSubtickEngineActive() || g_exitFrameSeq.load(std::memory_order_acquire) != 0u) &&
 	       g_active.load(std::memory_order_acquire);
+}
+bool HasLocalLivePoseForFrame(uint32_t frameSeq)
+{
+	return HasLocalLivePose() && (frameSeq == 0u || IsFrameSeqLiveAllowed(frameSeq));
+}
+bool IsLocalLivePosePendingExit()
+{
+	return g_exitFrameSeq.load(std::memory_order_acquire) != 0u;
 }
 void BeginRtLocalLivePoseFrame(int64_t evalQpc, uint32_t frameSeq)
 {

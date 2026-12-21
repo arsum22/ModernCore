@@ -66,12 +66,15 @@ void PublishLocalLivePose(int64_t periodQpc, bool isSubtick, int64_t overridePub
 void PublishLocalVehPosePreRender(int64_t periodQpc, int64_t pubQpc, bool forceSnap = false);
 void PublishLocalPedRootPreRender(int64_t periodQpc, int64_t pubQpc, bool forceSnap = false);
 void SetLocalPreRenderRejected(bool rejected);
+bool EvalLocalPedExitBoneDeltas(int64_t evalQpc, LiveRigidDelta *outDeltas, uint32_t maxBones, uint32_t &outCount);
 void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq = 0u);
 void DeactivateLocalLivePose();
 void ResetLocalLivePose();
 
 // RenderThread lock-free seqlock queries
 bool HasLocalLivePose();
+bool HasLocalLivePoseForFrame(uint32_t frameSeq);
+bool IsLocalLivePosePendingExit();
 void BeginRtLocalLivePoseFrame(int64_t evalQpc = 0, uint32_t frameSeq = 0u);
 void LatchRtLocalLivePose(int64_t nowQpc);
 bool RtVehicleHistoryReset(int64_t nowQpc, int64_t pubQpc);

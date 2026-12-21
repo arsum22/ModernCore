@@ -85,6 +85,7 @@ Camera1000Hz &Camera1000Hz::Instance() { static Camera1000Hz s; return s; }
 
 namespace retained {
 bool HasLocalLivePose() { return false; }
+bool HasLocalLivePoseForFrame(uint32_t) { return false; }
 void BeginRtLocalLivePoseFrame(int64_t, uint32_t) {}
 bool ReadLocalAttachLiveDeltas(uint32_t, LiveAttachBatch &, int64_t) { return false; }
 bool ReadLocalVehicleLiveDelta(uint32_t, uint32_t[kMaxLocalMotionSlots], uint32_t &, LiveRigidDelta &, int64_t) { return false; }

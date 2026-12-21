@@ -930,7 +930,7 @@ void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *ctx, const D3DMATRIX &liv
 {
 	if (!ctx || !m_cbDelta || !m_active)
 		return;
-	const bool hasLive = (frameSeq != 0u) && mc::retained::HasLocalLivePose();
+	const bool hasLive = (frameSeq != 0u) && mc::retained::HasLocalLivePoseForFrame(frameSeq);
 	int64_t evalQpc = 0;
 	if (hasLive) {
 		evalQpc = mc::input::Camera1000Hz::Instance().LastRtEvalQpc();

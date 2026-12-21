@@ -393,6 +393,7 @@ private:
 	int8_t                m_rawParityYSign        = 0; // +1 normal, -1 negated Y (e.g. mousefix.asi)
 	bool                  m_camStillIgnored       = false;
 	bool                  m_lastSubWasPreRender   = false;
+	bool                  m_subSeededFromSim      = false;
 	uint32_t              m_subPrevTimeMs         = 0;
 	int64_t               m_preRenderGapEmaQpc    = 0;
 	int64_t               m_qpcFreq               = 10000000LL;

@@ -139,7 +139,7 @@ void RetainedGpuRenderer::UploadMotionDeltas(const GpuMotionDelta *deltas, uint3
 	m_motionHasLiveOverrides = false;
 	// On origIdle() (isReplay==false), patch local weapon/vehicle slots ONLY when Camera is also on the live timeline!
 	// When liveViewOverride==nullptr (e.g. MaxFps <= SimHz / downsample), camera+world+ped+weapon are already 1:1 synced.
-	if (!m_prepSkipDraw && m_curHasLiveView && mc::retained::HasLocalLivePose())
+	if (!m_prepSkipDraw && m_curHasLiveView && mc::retained::HasLocalLivePoseForFrame(m_curFrameSeq))
 		ApplyLiveLocalMotionOverrides();
 }
 
@@ -154,11 +154,11 @@ bool RetainedGpuRenderer::GetMotionDelta(uint32_t motionId, GpuMotionDelta &out)
 void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctxOverride, uint32_t frameSeqOverride)
 {
 	ID3D11DeviceContext *ctx = ctxOverride ? ctxOverride : m_ctx;
-	if (!ctx || m_motionCpuBase.size() <= 1u || !mc::retained::HasLocalLivePose())
+	const uint32_t fSeq = (frameSeqOverride != 0u) ? frameSeqOverride : m_curFrameSeq;
+	if (!ctx || m_motionCpuBase.size() <= 1u || !mc::retained::HasLocalLivePoseForFrame(fSeq))
 		return;
 	ID3D11Buffer *buf = m_motionBuf[m_ringIdx];
 	if (!buf) return;
-	const uint32_t fSeq = (frameSeqOverride != 0u) ? frameSeqOverride : m_curFrameSeq;
 
 	int64_t evalQpc = mc::input::Camera1000Hz::Instance().LastRtEvalQpc();
 	if (evalQpc <= 0) {

@@ -304,7 +304,7 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 	bool hasLiveLocalPed = false;
 	if (anyLocalPedRun && m_curHasLiveView &&
 	    m_localPedBoneBuf && m_localPedBoneSrv && m_localPedDrawBuf && m_localPedDrawSrv &&
-	    mc::retained::HasLocalLivePose()) {
+	    mc::retained::HasLocalLivePoseForFrame(m_curFrameSeq)) {
 		if (m_recordingReplayCl) {
 			// ReplayCL recording: never Map() dynamic buffers on deferred context; UpdateReplayClFrameCbs uploads on immCtx!
 			hasLiveLocalPed = true;

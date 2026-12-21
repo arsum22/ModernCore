@@ -9,6 +9,7 @@
 #include "../core/frame_spikes.h"
 #include "../core/issue_reporter.h"
 #include "../core/log.h"
+#include "../core/local_live_pose_iface.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
 
@@ -237,6 +238,8 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 		return false;
 	}
 	const auto liveFn = m_liveViewFn.load(std::memory_order_acquire);
+	if (g_cfg.cameraInterp && liveFn && m_replaySlot >= 0)
+		mc::retained::BeginRtLocalLivePoseFrame(replaySchedule.lastEvalQpc, m_cmdBufs[m_replaySlot].FrameSeq());
 	const bool hasLive = g_cfg.cameraInterp && liveFn &&
 	                     liveFn(liveView, subTickAlpha, projScale, radarDYaw, replaySchedule.lastEvalQpc, m_replayFrameId);
 	if (!hasLive) {

@@ -712,7 +712,9 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 			? static_cast<float>(static_cast<double>(subSleepQpc) * 1000.0 / static_cast<double>(m_qpcFreq))
 			: 0.0f;
 		m_lastTickQpc = now;
-		m_nextTickQpc = now;
+		// Keep next tick target one full period ahead while subtick owns pacing so the first frame
+		// after subtick exits never triggers a 3-5 frame unpaced 0-sleep catch-up burst.
+		m_nextTickQpc = (subActive && hz > 0u && m_targetPeriodQpc > 0) ? (now + m_targetPeriodQpc) : now;
 		++m_fpsTicks;
 		const int64_t winElapsed = now - m_fpsWindowQpc;
 		if (winElapsed >= m_qpcFreq / 2LL) {

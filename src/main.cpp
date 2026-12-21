@@ -81,10 +81,15 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			const int64_t subPerQpc = cam.LastSubPeriodQpc();
 			if (mc::sim::ConsumeSubtickExit()) {
 				// Atomic Subtick -> origIdle exit handoff (e.g. opening SA-MP chat or exiting PedTick at 250 km/h):
-				// seed MotionTracker with the exact displayed 100+Hz pose BEFORE PatchHandoffUPrev & SubmitSlot,
-				// and defer live-pose deactivation until RenderThread advances to CurrentFrameSeq()!
+				// seed MotionTracker AND local ped skinned bones with the exact displayed 100+Hz pose BEFORE
+				// PatchHandoffUPrev & SubmitSlot, and defer live-pose deactivation until CurrentFrameSeq()!
+				mc::retained::LiveRigidDelta exitPedDeltas[mc::retained::kMaxLocalLiveBones]{};
+				uint32_t exitPedBoneCnt = 0u;
+				const bool hasExitPed = mc::retained::EvalLocalPedExitBoneDeltas(
+					simPubQpc, exitPedDeltas, mc::retained::kMaxLocalLiveBones, exitPedBoneCnt);
 				mc::retained::HandoffLocalLivePoseOnExit(simPubQpc, g_activeDev->CurrentFrameSeq());
-				mc::retained::PedSkinBatcher::Instance().ClearLocalPedExitCarry(g_activeDev);
+				mc::retained::PedSkinBatcher::Instance().HandoffLocalPedExitCarry(
+					g_activeDev, hasExitPed ? exitPedDeltas : nullptr, exitPedBoneCnt);
 				mc::sim::FinishSubtickExit();
 			} else {
 				mc::retained::SyncLocalLivePoseFrameSeq(g_activeDev->CurrentFrameSeq(), simPubQpc, subPerQpc, cam.LastSimSnapped());

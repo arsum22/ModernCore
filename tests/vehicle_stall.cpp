@@ -364,6 +364,69 @@ bool CheckSnapFallbackLocksPedAndVeh(Fixture f)
 	return !veh && !ped && !bone;
 }
 
+bool CheckPedExitBoneDeltaHandoff()
+{
+	DeactivateLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	g_rtSnapValid = false;
+	RigidPose prev{}; prev.pos[0] = 10.0f; prev.quat[3] = prev.scale[0] = prev.scale[1] = prev.scale[2] = 1.0f;
+	RigidPose curr = prev; curr.pos[0] = 10.40f;
+	RigidPose cap  = prev; cap.pos[0]  = 10.46f;
+	g_reg.boneCount = g_snap.boneCount = 1u;
+	g_reg.hasCapBones = true; g_reg.capBones[0] = cap;
+	g_snap.prevNode[0] = prev; g_snap.currNode[0] = curr;
+	g_snap.hasPrev = true; g_snap.publishQpc = kPub; g_snap.periodQpc = kPeriod;
+	g_snap.pedMaxD2 = 16.0f; g_snap.vehMaxD2 = 16.0f;
+
+	// At mid-tick (alpha=0.5), displayed ped bone is 10.20m while captured bone is 10.46m -> delta = -0.26m!
+	LiveRigidDelta out[4]{}; uint32_t cnt = 0u;
+	const bool ok = EvalLocalPedExitBoneDeltas(kPub + kPeriod / 2, out, 4u, cnt);
+	// Also verify HasLocalLivePoseForFrame(frameSeq) gates ReplayCL cleanly on exitFrameSeq.
+	HandoffLocalLivePoseOnExit(kPub + kPeriod / 2, 25u);
+	mc::sim::g_subtickActive.store(false, std::memory_order_release);
+	const bool beforeExit = HasLocalLivePoseForFrame(24u);
+	const bool atExit     = HasLocalLivePoseForFrame(25u);
+	const bool pending    = IsLocalLivePosePendingExit();
+	DeactivateLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	return ok && cnt == 1u &&
+	       fabsf(out[0].pivot[0] - 10.46f) < 0.0001f &&
+	       fabsf(out[0].deltaPos[0] - (-0.26f)) < 0.001f &&
+	       beforeExit && !atExit && pending;
+}
+
+bool CheckCpuBoundPedLatchNoFlap()
+{
+	constexpr int64_t kFreq = 1000000LL; // 1 us/tick
+	mc::sim::CpuBoundPedLatch latch{};
+	int64_t t = 0;
+	// 20 fast frames (7.5 ms): must stay OFF.
+	for (int i = 0; i < 20; ++i, t += 10000)
+		if (latch.Update(t, kFreq, 7500, 100u, 100u, 100.0f, false)) return false;
+	// 3 slow frames (22 ms): must engage ON even while lagged measHz is still 98 Hz.
+	bool engaged = false;
+	for (int i = 0; i < 3; ++i, t += 22000)
+		engaged = latch.Update(t, kFreq, 22000, 100u, 100u, 98.0f, false);
+	if (!engaged) return false;
+	// Simulate 43 Hz spikes repeating every 2.24s (0.6s slow + 1.64s fast at 100 Hz) for 5 laps: ZERO exits!
+	for (int lap = 0; lap < 5; ++lap) {
+		for (int i = 0; i < 27; ++i, t += 22000) {
+			// Lagged measHz briefly reporting 92 Hz mid-stall must NEVER abort modePedTick!
+			if (!latch.Update(t, kFreq, 22000, 100u, 100u, 92.0f, false)) return false;
+		}
+		for (int i = 0; i < 164; ++i, t += 10000) {
+			if (!latch.Update(t, kFreq, 7500, 100u, 100u, 100.0f, false)) return false;
+		}
+	}
+	// Sustained clean 100 Hz for 3.0s (> 2.5s hold + >= 30 fast frames): must exit cleanly!
+	bool stillOn = true;
+	for (int i = 0; i < 300; ++i, t += 10000)
+		stillOn = latch.Update(t, kFreq, 7500, 100u, 100u, 100.0f, false);
+	return !stillOn;
+}
+
 }
 
 int main()
@@ -397,6 +460,8 @@ int main()
 	errors += !CheckDormantEntrySeeding();
 	errors += !CheckDeferredExitHandoff();
 	errors += !CheckSnapFallbackLocksPedAndVeh(Fixture{});
+	errors += !CheckPedExitBoneDeltaHandoff();
+	errors += !CheckCpuBoundPedLatchNoFlap();
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }

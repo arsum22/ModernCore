@@ -181,9 +181,10 @@ uint32_t              g_lastActiveMode = 0;
 std::atomic<uint32_t> g_lastTargetSimHz{ 0u }, g_lastRenderSubmitHz{ 0u };
 int64_t g_nextSimQpc = 0, g_nextRenderQpc = 0, g_lastTickQpc = 0, g_lastTimerUpdateQpc = 0, g_subtickPaceSleepQpc = 0;
 int64_t g_lastVehSyncQpc = 0, g_lastFullIdleDurQpc = 0, g_emaSubDurQpc = 0, g_streamGraceUntilQpc = 0, g_lastPedPosQpc = 0, g_lastAudioServiceQpc = 0;
-bool g_cpuBoundPed = false, g_slowIdleLatch = false, g_hasLastPedPos = false;
+bool g_hasLastPedPos = false;
+CpuBoundPedLatch g_cpuPedLatch{};
 float g_lastPedPos[3] = {}; int32_t g_lastCurrArea = -1;
-uint8_t g_slowIdleStreak = 0u, g_fastIdleStreak = 0u, g_heavySubProbe = 0u;
+uint8_t g_heavySubProbe = 0u;
 int g_simTicksSinceRender = 0;
 float g_fxAccumDt = 0.0f;
 double g_timerFracMs = 0.0, g_timerNonClipFracMs = 0.0, g_timerPauseFracMs = 0.0;
@@ -244,7 +245,7 @@ void ResetTimerCarry() { g_timerFracMs = g_timerNonClipFracMs = g_timerPauseFrac
 
 void ResetClocks()
 {
-	g_nextSimQpc = g_nextRenderQpc = g_lastTickQpc = g_lastFullIdleDurQpc = g_emaSubDurQpc = g_lastAudioServiceQpc = 0;
+	g_nextSimQpc = g_nextRenderQpc = g_lastTickQpc = g_emaSubDurQpc = g_lastAudioServiceQpc = 0;
 	g_simTicksSinceRender = 0; g_heavySubProbe = 0u;
 	ResetTimerCarry(); ResetDuckLatch();
 	g_duckCdLastQpc = 0; g_fxAccumDt = 0.0f; g_lastSyncedSnap.valid = false; SubtickScrollReset(); SubtickGpEventReset();
@@ -576,7 +577,10 @@ void __cdecl GuardPreRenderWater()
 	if (auto f = reinterpret_cast<VoidFn>(g_guards[5].origTarget)) f();
 	// Publish camera, local/contact veh & ped root at the exact same (pubQpc, perQpc) before Scene3D; skip ped while swimming.
 	const uint32_t tSimHz = g_lastTargetSimHz.load(std::memory_order_relaxed);
-	if (g_subtickActive.load(std::memory_order_relaxed) && !g_subtickExiting.load(std::memory_order_relaxed) && !g_subtickDownsample.load(std::memory_order_relaxed) && tSimHz > 0u && mc::retained::HasLocalLivePose()) {
+	// Keep publishing during the exit origIdle(N) so frame N-1 never starves for 20-40ms before Present(N);
+	// only skip if a prior exit frameSeq is still pending on RenderThread (blocks immediate N->N+1 race).
+	if (g_subtickActive.load(std::memory_order_relaxed) && !g_subtickDownsample.load(std::memory_order_relaxed) && tSimHz > 0u &&
+	    mc::retained::HasLocalLivePose() && !mc::retained::IsLocalLivePosePendingExit()) {
 		const int64_t per = (std::max)((g_qpcFreq * kMinSafeSimUs) / 1000000LL, g_qpcFreq / static_cast<int64_t>(tSimHz));
 		const int64_t preT0 = QpcNow();
 		const bool hasVeh = (GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr);
@@ -944,7 +948,7 @@ bool CheckTeleportOrAreaStreamGrace(int64_t nowQpc)
 				const float dx = p[0] - g_lastPedPos[0], dy = p[1] - g_lastPedPos[1], dz = p[2] - g_lastPedPos[2];
 				const float maxTpD = (std::clamp)(250.0f * ((g_lastPedPosQpc > 0 && nowQpc > g_lastPedPosQpc && g_qpcFreq > 0) ? static_cast<float>(static_cast<double>(nowQpc - g_lastPedPosQpc) / static_cast<double>(g_qpcFreq)) : 0.0f), 15.0f, 65.0f);
 				if ((dx * dx + dy * dy + dz * dz) > maxTpD * maxTpD || area != g_lastCurrArea) {
-					g_streamGraceUntilQpc = nowQpc + (g_qpcFreq * 1500LL) / 1000LL; g_slowIdleLatch = false; g_slowIdleStreak = 0u; g_cpuBoundPed = false;
+					g_streamGraceUntilQpc = nowQpc + (g_qpcFreq * 1500LL) / 1000LL; g_cpuPedLatch.Reset();
 				}
 			}
 			g_lastPedPos[0] = p[0]; g_lastPedPos[1] = p[1]; g_lastPedPos[2] = p[2]; g_lastPedPosQpc = nowQpc;
@@ -1075,23 +1079,14 @@ void __cdecl HookedIdle(void *param)
 	const bool vehicle = GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr;
 	const uint32_t effPedHz = (vehicle || IsLocalPedSwimmingOnFoot()) ? (std::min)(pedTickHz, 100u) : pedTickHz;
 	const float measHz = DecoupledLoop::Instance().MeasuredSimHz();
-	if (effPedHz > 0u) {
-		const float refHz = static_cast<float>((std::min)(effPedHz, effBaseHz));
-		if (measHz > 1.0f && measHz < refHz * 0.85f) g_cpuBoundPed = true;
-		else if (measHz >= refHz * 0.95f) g_cpuBoundPed = false;
-	} else { g_cpuBoundPed = false; }
-	if (g_lastFullIdleDurQpc > (g_qpcFreq * 12LL) / 1000LL) {
-		g_fastIdleStreak = 0u; if (g_slowIdleStreak < 255u && ++g_slowIdleStreak >= 3u) g_slowIdleLatch = true;
-	} else if (g_lastFullIdleDurQpc > 0 && g_lastFullIdleDurQpc < (g_qpcFreq * 9500LL) / 1000000LL) {
-		g_slowIdleStreak = 0u; if (g_fastIdleStreak < 255u && ++g_fastIdleStreak >= 15u) g_slowIdleLatch = false;
-	}
 	const bool streamGrace = CheckTeleportOrAreaStreamGrace(now0);
 	const bool canSubDown  = wantDown && !streamGrace && CanRunSubtickNow(false);
 	const bool canSubPed   = !streamGrace && CanRunSubtickNow(true);
-	if (!canSubPed) { g_slowIdleLatch = false; g_slowIdleStreak = 0u; g_cpuBoundPed = false; }
+	if (!canSubPed) g_cpuPedLatch.Reset();
+	const bool cpuBoundPed = canSubPed && g_cpuPedLatch.Update(
+		now0, g_qpcFreq, g_lastFullIdleDurQpc, effBaseHz, effPedHz, measHz, WasWorldBudgetClampedRecently());
 	const bool forcedLowTick = (effPedHz > 0u) && (simHz > 0u) && (simHz < effPedHz);
-	const bool wantSubForCpu = (measHz > 1.0f) ? (measHz < static_cast<float>(effPedHz) * 0.90f) : (effPedHz >= effBaseHz);
-	const bool worldSlow = forcedLowTick || (effPedHz > effBaseHz) || (wantSubForCpu && (g_cpuBoundPed || WasWorldBudgetClampedRecently() || g_slowIdleLatch));
+	const bool worldSlow = forcedLowTick || (effPedHz > effBaseHz) || cpuBoundPed;
 	const bool modeDown    = wantDown && canSubDown;
 	const bool modePedTick = !modeDown && g_cfg.cameraInterp && (param != nullptr) && (effPedHz > 0u) && worldSlow && canSubPed;
 	// A 100/100 drive still has a render list and a script drain, even with zero intermediate ticks.
@@ -1101,7 +1096,11 @@ void __cdecl HookedIdle(void *param)
 		const bool wasActive = g_subtickActive.load(std::memory_order_acquire);
 		if (wasActive) g_subtickExiting.store(true, std::memory_order_release);
 		g_subtickDownsample.store(false, std::memory_order_release); g_subtickClampDuck.store(false, std::memory_order_release);
-		g_lastActiveMode = 0; ResetClocks(); RunWorldIdle(origIdle, param, batch); SubtickScrollObserveSlot(false);
+		g_lastActiveMode = 0; ResetClocks();
+		const int64_t tIdle0 = QpcNow();
+		RunWorldIdle(origIdle, param, batch);
+		g_lastFullIdleDurQpc = QpcNow() - tIdle0;
+		SubtickScrollObserveSlot(false);
 		if (g_subtickExiting.exchange(false, std::memory_order_acq_rel) || !wasActive) {
 			g_subtickActive.store(false, std::memory_order_release);
 			if (wasActive) mc::retained::DeactivateLocalLivePose();

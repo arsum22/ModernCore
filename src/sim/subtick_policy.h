@@ -163,4 +163,59 @@ inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 	}
 }
 
+// Single hysteretic state machine deciding when CPU-bound scenes engage PedTick subticking
+// (targetSimHz <= effBaseHz). Prevents every-second HUD/mode flapping and mid-stall aborts
+// from lagged 500 ms MeasuredSimHz windows by combining per-frame full-idle duration with a
+// minimum dwell hold after each slow observation.
+struct CpuBoundPedLatch {
+	bool    active       = false;
+	uint8_t slowStreak   = 0u;
+	uint8_t fastStreak   = 0u;
+	int64_t holdUntilQpc = 0;
+
+	void Reset()
+	{
+		active       = false;
+		slowStreak   = 0u;
+		fastStreak   = 0u;
+		holdUntilQpc = 0;
+	}
+
+	bool Update(int64_t nowQpc, int64_t qpcFreq, int64_t lastFullIdleDurQpc,
+	            uint32_t effBaseHz, uint32_t effPedHz, float measHz, bool budgetClamped)
+	{
+		if (effPedHz == 0u || effBaseHz == 0u || qpcFreq <= 0) {
+			Reset();
+			return false;
+		}
+		const int64_t basePer = qpcFreq / static_cast<int64_t>(effBaseHz);
+		const int64_t slowThr = (basePer * 6LL) / 5LL;   // 1.20 * basePeriod (12.0 ms @ 100 Hz)
+		const int64_t fastThr = (basePer * 19LL) / 20LL; // 0.95 * basePeriod (9.5 ms @ 100 Hz)
+		const float   refHz   = static_cast<float>((std::min)(effPedHz, effBaseHz));
+		const bool    durSlow = (lastFullIdleDurQpc > slowThr);
+		const bool    durFast = (lastFullIdleDurQpc > 0 && lastFullIdleDurQpc < fastThr);
+		const bool    hzSlow  = (measHz > 1.0f && measHz < refHz * 0.85f);
+		const bool    hzOk    = (measHz <= 1.0f || measHz >= refHz * 0.95f);
+
+		if (durSlow) {
+			fastStreak = 0u;
+			if (slowStreak < 255u) ++slowStreak;
+		} else if (durFast) {
+			slowStreak = 0u;
+			if (fastStreak < 255u) ++fastStreak;
+		}
+
+		const bool slowSignal = (slowStreak >= 3u) || hzSlow || budgetClamped;
+		if (slowSignal || (active && durSlow)) {
+			active       = true;
+			fastStreak   = 0u;
+			holdUntilQpc = nowQpc + (qpcFreq * 2500LL) / 1000LL; // 2.5 s hold prevents periodic lap flapping
+		} else if (active && nowQpc >= holdUntilQpc && fastStreak >= 30u && hzOk) {
+			active     = false;
+			slowStreak = 0u;
+		}
+		return active;
+	}
+};
+
 } // namespace mc::sim

@@ -694,7 +694,16 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	// C0-continuous mouse-predicted decomposition: only non-mouse residual interpolates across alpha.
 	float predDYaw = 0.0f, predDPitch = 0.0f;
 	const bool rawMoved = (abs(rawDxTick) + ((m_prevSnap.pitchClampDir != 0 && abs(rawDxTick) < 2) ? 0 : abs(rawDyTick))) >= 2;
-	const bool camMovedAng = (fabsf(actualDYaw) > 1e-4f || fabsf(actualDPitch) > 1e-4f); if (camMovedAng) m_padMouseBlocked.store(false, std::memory_order_relaxed);
+	bool camMovedAng = (fabsf(actualDYaw) > 1e-4f || fabsf(actualDPitch) > 1e-4f);
+	if (camMovedAng) m_padMouseBlocked.store(false, std::memory_order_relaxed);
+	if (camMovedAng && !m_prevSnap.mouseIgnored && rawMoved && RawInputThread::Instance().IsRunning()) {
+		const float pY = static_cast<float>(consumedDx) * prevScaleYaw * prevFovScale * prevMouseGain;
+		const float pP = ((m_prevSnap.pitchClampDir > 0 && consumedDy > 0) || (m_prevSnap.pitchClampDir < 0 && consumedDy < 0))
+			? 0.0f : (static_cast<float>(consumedDy) * prevScalePitch * prevFovScale * prevMouseGainPitch);
+		const bool yOk = (fabsf(pY) > 0.003f) ? ((actualDYaw * pY > 0.0f) && (fabsf(actualDYaw) >= 0.15f * fabsf(pY))) : (fabsf(actualDYaw) > 1e-4f);
+		const bool pOk = (fabsf(pP) > 0.003f) ? ((actualDPitch * pP > 0.0f) && (fabsf(actualDPitch) >= 0.15f * fabsf(pP))) : (fabsf(actualDPitch) > 1e-4f);
+		if (!yOk && !pOk && (fabsf(pY) > 0.003f || fabsf(pP) > 0.003f)) camMovedAng = false;
+	}
 	const bool allowCamStillIgnore = !probe.inTransition && !m_prevInTransition && (prevMouseGain >= 0.05f);
 	const bool explLock = m_uiCursorActive.load(std::memory_order_relaxed) || m_padMouseBlocked.load(std::memory_order_relaxed) || mc::IsGtaInputLocked();
 	if (explLock || camMovedAng || next.snapped || !allowCamStillIgnore) m_camStillIgnored = false;
@@ -848,7 +857,10 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	const bool useSub = subReady && ((sub.mode == s.mode) || ((sub.mode == 4 || sub.mode == 53) && (s.mode == 4 || s.mode == 53)));
 	m_rtLastSnapped = s.snapped || (useSub && sub.snapped); m_rtLastSnapFallback = s.snapped; float uCam = u;
 	if (useSub) {
-		const float subA = MapSmoothAlpha(static_cast<float>(static_cast<double>(nowQpc - sub.publishQpc) / static_cast<double>(sub.periodQpc)));
+		const float rawSubA = static_cast<float>(static_cast<double>(nowQpc - sub.publishQpc) / static_cast<double>(sub.periodQpc));
+		// Match MapSmoothAlphaPose (clamped at 1.0) so camera target, orbit, and non-mouse rotation
+		// never extrapolate past a clamped LocalLivePose ped/vehicle (1000Hz live mouse stays uncapped!).
+		const float subA = (rawSubA <= 0.0f) ? 0.0f : ((rawSubA >= 1.0f) ? 1.0f : rawSubA);
 		uCam = 1.0f - subA;
 	}
 	const float   cCurrYaw  = useSub ? sub.currYaw        : s.currYaw,        cCurrPit  = useSub ? sub.currPitch      : s.currPitch,      cCurrRoll = useSub ? sub.currRoll       : s.currRoll;
