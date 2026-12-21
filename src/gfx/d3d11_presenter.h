@@ -16,9 +16,9 @@
 
 #include <atomic>
 #include <d3d11.h>
-#include <deque>
 #include <dxgi1_5.h>
 #include <stdint.h>
+#include <vector>
 #include <windows.h>
 
 namespace mc::gfx {
@@ -42,10 +42,10 @@ public:
 	bool Init(HWND hwnd, UINT width, UINT height);
 	void Shutdown();
 
-	void          SetLiveViewProvider(LiveViewFn fn) { m_liveViewFn = fn; }
+	void          SetLiveViewProvider(LiveViewFn fn) { m_liveViewFn.store(fn, std::memory_order_release); }
 	void          SetOverlayCallbacks(OverlayRenderFn renderFn, OverlayShutFn shutFn) {
-		m_overlayFn = renderFn;
-		m_overlayShutFn = shutFn;
+		m_overlayFn.store(renderFn, std::memory_order_release);
+		m_overlayShutFn.store(shutFn, std::memory_order_release);
 	}
 	float         MeasuredRenderFps() const { return m_measuredRenderFps.load(std::memory_order_relaxed); }
 	float         TakeMaxFrameDtMs() {
@@ -269,7 +269,31 @@ private:
 		bool             ownsData = true;
 	};
 	SRWLOCK                     m_staticUpLock = SRWLOCK_INIT;
-	std::deque<StaticTexUpload> m_staticUpQ;
+	std::vector<StaticTexUpload> m_staticUpBuf;
+	size_t                      m_staticUpHead  = 0;
+	size_t                      m_staticUpCount = 0;
+	void PushStaticUploadLocked(const StaticTexUpload &op)
+	{
+		if (m_staticUpBuf.empty()) m_staticUpBuf.resize(64u);
+		if (m_staticUpCount == m_staticUpBuf.size()) {
+			const size_t oldCap = m_staticUpBuf.size();
+			std::vector<StaticTexUpload> grown(oldCap * 2u);
+			for (size_t i = 0; i < m_staticUpCount; ++i)
+				grown[i] = m_staticUpBuf[(m_staticUpHead + i) % oldCap];
+			m_staticUpBuf.swap(grown);
+			m_staticUpHead = 0;
+		}
+		m_staticUpBuf[(m_staticUpHead + m_staticUpCount) % m_staticUpBuf.size()] = op;
+		++m_staticUpCount;
+	}
+	bool PopStaticUploadLocked(StaticTexUpload &out)
+	{
+		if (m_staticUpCount == 0u) return false;
+		out = m_staticUpBuf[m_staticUpHead];
+		m_staticUpHead = (m_staticUpHead + 1u) % m_staticUpBuf.size();
+		--m_staticUpCount;
+		return true;
+	}
 	std::atomic<bool>           m_hasStaticUploads{false};
 	std::atomic<size_t>         m_staticUpBytes{0};
 
@@ -289,9 +313,9 @@ private:
 	std::atomic<UINT>         m_gameW{ 0u }, m_gameH{ 0u };
 
 	// Decoupled 1000+ Hz RenderThread replay state (owned strictly by [RenderThread])
-	LiveViewFn                m_liveViewFn     = nullptr;
-	OverlayRenderFn           m_overlayFn      = nullptr;
-	OverlayShutFn             m_overlayShutFn  = nullptr;
+	std::atomic<LiveViewFn>      m_liveViewFn{ nullptr };    // [Atomic: Main/Sim->Render]
+	std::atomic<OverlayRenderFn> m_overlayFn{ nullptr };     // [Atomic: Main/Sim->Render]
+	std::atomic<OverlayShutFn>   m_overlayShutFn{ nullptr }; // [Atomic: Main/Sim->Render]
 	int                       m_replaySlot     = -1;
 	std::atomic<int>          m_replaySlotAtomic{ -1 };
 	uint64_t                  m_replayFrameId  = 0;

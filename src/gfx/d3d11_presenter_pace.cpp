@@ -236,8 +236,9 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 		DebugSessionRecordReplaySkip(7u);
 		return false;
 	}
-	const bool hasLive = g_cfg.cameraInterp && m_liveViewFn &&
-	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, replaySchedule.lastEvalQpc, m_replayFrameId);
+	const auto liveFn = m_liveViewFn.load(std::memory_order_acquire);
+	const bool hasLive = g_cfg.cameraInterp && liveFn &&
+	                     liveFn(liveView, subTickAlpha, projScale, radarDYaw, replaySchedule.lastEvalQpc, m_replayFrameId);
 	if (!hasLive) {
 		DebugSessionRecordReplaySkip(4u);
 		if (sleepIfIdle) WaitForSingleObject(m_evWake, 8);
@@ -669,7 +670,7 @@ bool D3D11Presenter::EnqueueStaticTexUpload(D11Surface9 *owner, ID3D11Texture2D 
 	owner->AddRefPrivate();
 	StaticTexUpload op{ owner, tex, bufPtr, sharedBlk, subres, x, y, w, h, rowPitch, bytes, isBC, ownsData };
 	AcquireSRWLockExclusive(&m_staticUpLock);
-	m_staticUpQ.push_back(op);
+	PushStaticUploadLocked(op);
 	m_staticUpBytes.fetch_add(bytes, std::memory_order_relaxed);
 	m_hasStaticUploads.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_staticUpLock);
@@ -695,7 +696,7 @@ bool D3D11Presenter::EnqueueStaticTexUploadConverted(D11Surface9 *owner, ID3D11T
 	owner->AddRefPrivate();
 	StaticTexUpload op{ owner, tex, copy, nullptr, subres, x, y, w, h, rowPitch, bytes, false, true };
 	AcquireSRWLockExclusive(&m_staticUpLock);
-	m_staticUpQ.push_back(op);
+	PushStaticUploadLocked(op);
 	m_staticUpBytes.fetch_add(bytes, std::memory_order_relaxed);
 	m_hasStaticUploads.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_staticUpLock);
@@ -714,14 +715,12 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 	for (;;) {
 		StaticTexUpload op{};
 		AcquireSRWLockExclusive(&m_staticUpLock);
-		if (m_staticUpQ.empty()) {
+		if (!PopStaticUploadLocked(op)) {
 			m_hasStaticUploads.store(false, std::memory_order_release);
 			ReleaseSRWLockExclusive(&m_staticUpLock);
 			return;
 		}
-		op = m_staticUpQ.front();
-		m_staticUpQ.pop_front();
-		if (m_staticUpQ.empty())
+		if (m_staticUpCount == 0u)
 			m_hasStaticUploads.store(false, std::memory_order_release);
 		ReleaseSRWLockExclusive(&m_staticUpLock);
 
@@ -758,13 +757,20 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 
 void D3D11Presenter::DiscardStaticTexUploads()
 {
-	std::deque<StaticTexUpload> local;
+	std::vector<StaticTexUpload> local;
+	size_t head = 0, count = 0;
 	AcquireSRWLockExclusive(&m_staticUpLock);
-	local.swap(m_staticUpQ);
+	local.swap(m_staticUpBuf);
+	head  = m_staticUpHead;
+	count = m_staticUpCount;
+	m_staticUpHead  = 0;
+	m_staticUpCount = 0;
 	m_hasStaticUploads.store(false, std::memory_order_release);
 	m_staticUpBytes.store(0, std::memory_order_relaxed);
 	ReleaseSRWLockExclusive(&m_staticUpLock);
-	for (auto &op : local) {
+	const size_t cap = local.size();
+	for (size_t i = 0; i < count && cap > 0u; ++i) {
+		auto &op = local[(head + i) % cap];
 		if (op.ownsData) delete[] op.data;
 		else { if (op.sharedBlk) op.sharedBlk->Release(); if (op.owner) op.owner->ReleaseInflightUpload(); }
 		if (op.owner) op.owner->ReleasePrivate();
@@ -1240,7 +1246,8 @@ void D3D11Presenter::ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTa
 
 bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirectBb, bool endGpuQ)
 {
-	if (!m_liveViewFn || !wi.mainRtv || !wi.colorSrv)
+	const auto liveFn = m_liveViewFn.load(std::memory_order_acquire);
+	if (!liveFn || !wi.mainRtv || !wi.colorSrv)
 		return false;
 	LARGE_INTEGER tFresh{};
 	QueryPerformanceCounter(&tFresh);
@@ -1251,7 +1258,7 @@ bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirec
 	m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX freshView{};
 	float freshAlpha = 1.0f, freshProj = 1.0f, freshRadar = 0.0f;
-	if (!m_liveViewFn(freshView, freshAlpha, freshProj, freshRadar, evalQpc, wi.frameId))
+	if (!liveFn(freshView, freshAlpha, freshProj, freshRadar, evalQpc, wi.frameId))
 		return false;
 	const bool repDirect = m_exec.Execute(m_cmdBufs[wi.slot], true, &freshView, wi.mainRtv,
 	                                      simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,

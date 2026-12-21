@@ -980,8 +980,13 @@ HMODULE LoadSystemD3D9(LoadLibraryAFn loaderFn)
 	return loaderFn ? loaderFn(sysD3d9) : LoadLibraryA(sysD3d9);
 }
 
-DWORD WINAPI PreloadSystemD3D9Proc(LPVOID)
+static std::atomic<bool> g_needSystemD3D9Preload{ false };
+static std::atomic<bool> g_preloadD3D9Dispatched{ false };
+
+void MaybePreloadSystemD3D9OutsideLoaderLock()
 {
+	if (!g_needSystemD3D9Preload.load(std::memory_order_relaxed)) return;
+	if (g_preloadD3D9Dispatched.exchange(true, std::memory_order_acq_rel)) return;
 	if (!g_d3d9Hooked.load(std::memory_order_acquire) && !g_d3d9Incompatible.load(std::memory_order_acquire)) {
 		HMODULE hmSys = FindLoadedSystemModule(L"d3d9.dll");
 		const bool preloaded = (hmSys == nullptr);
@@ -991,11 +996,11 @@ DWORD WINAPI PreloadSystemD3D9Proc(LPVOID)
 			TryHookD3D9(hmSys, true);
 		}
 	}
-	return 0;
 }
 
 HMODULE WINAPI hkIatLoadLibraryA(LPCSTR path)
 {
+	MaybePreloadSystemD3D9OutsideLoaderLock();
 	if (path && !g_d3d9Incompatible.load(std::memory_order_acquire) && IsD3D9PathA(path)) {
 		if (HMODULE hmSys = LoadSystemD3D9(g_origIatLoadLibraryA)) {
 			if (!g_loggedRedirect.exchange(true, std::memory_order_acq_rel))
@@ -1014,6 +1019,7 @@ HMODULE WINAPI hkIatLoadLibraryA(LPCSTR path)
 
 FARPROC WINAPI hkIatGetProcAddress(HMODULE mod, LPCSTR proc)
 {
+	MaybePreloadSystemD3D9OutsideLoaderLock();
 	if (!g_d3d9Incompatible.load(std::memory_order_acquire) && proc &&
 	    (reinterpret_cast<uintptr_t>(proc) >> 16) != 0 && strcmp(proc, "Direct3DCreate9") == 0) {
 		if (IsSystemModulePath(mod)) {
@@ -1124,8 +1130,8 @@ bool InstallD3D9Bridge()
 	if (HMODULE existingSys = FindLoadedSystemModule(L"d3d9.dll")) {
 		TryHookD3D9(existingSys, true);
 	} else if (HasLocalD3D9Dll() || GetModuleHandleA("d3d9.dll") != nullptr) {
-		HANDLE th = CreateThread(nullptr, 0, &PreloadSystemD3D9Proc, nullptr, 0, nullptr);
-		if (th) CloseHandle(th);
+		// Defer system d3d9.dll preload to first IAT LoadLibraryA/GetProcAddress call (never CreateThread in DllMain).
+		g_needSystemD3D9Preload.store(true, std::memory_order_release);
 	}
 	LogInfo("D3D9Bridge armed (iat=%d/%d ldr=%d d3d9=%d)",
 	        g_origIatLoadLibraryA ? 1 : 0, g_origIatGetProcAddr ? 1 : 0,

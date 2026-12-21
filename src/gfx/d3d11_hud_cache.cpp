@@ -707,9 +707,12 @@ void D3D11Executor::UploadIndexedFanIndices(const uint8_t *iSrc, uint32_t tris, 
 		using IdxT = decltype(tag);
 		const auto *s = reinterpret_cast<const IdxT *>(iSrc);
 		IdxT stackTri[512 * 3];
-		std::vector<IdxT> heapTri;
 		IdxT *dst = stackTri;
-		if (tris > 512u) { heapTri.resize(tris * 3u); dst = heapTri.data(); }
+		if (tris > 512u) {
+			const size_t needWords = (static_cast<size_t>(tris) * 3u * sizeof(IdxT) + 3u) / 4u;
+			if (m_fanIdxScratch.size() < needWords) m_fanIdxScratch.resize(needWords);
+			dst = reinterpret_cast<IdxT *>(m_fanIdxScratch.data());
+		}
 		for (uint32_t t = 0; t < tris; ++t) {
 			dst[t * 3 + 0] = s[0]; dst[t * 3 + 1] = s[t + 1]; dst[t * 3 + 2] = s[t + 2];
 		}

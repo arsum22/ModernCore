@@ -243,10 +243,30 @@ void NativeUiRenderer::DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout 
 	const float padY  = floorf(14.0f * s);
 	const float textW = tipW - padX * 2.0f;
 
-	std::vector<std::string> titleLines, bodyLines, warnLines;
-	WrapTextLines(2, title, textW, titleLines);
-	WrapTextLines(1, commandBody, textW, bodyLines);
-	if (showPedWarn) WrapTextLines(1, warnBuf, textW, warnLines);
+	const char *effCmd = (chatCommandName && chatCommandName[0]) ? chatCommandName : "mc";
+	const bool tipCacheHit = (m_tipCache.row == row && m_tipCache.lang == lang &&
+	                          m_tipCache.showWarn == showPedWarn &&
+	                          (!showPedWarn || (m_tipCache.pedHz == g_cfg.pedTickHz && m_tipCache.worldHz == worldHz)) &&
+	                          fabsf(m_tipCache.textW - textW) < 0.5f &&
+	                          fabsf(m_tipCache.fontScale - m_fontScale) < 1e-3f &&
+	                          strcmp(m_tipCache.cmdName, effCmd) == 0);
+	if (!tipCacheHit) {
+		m_tipCache.row       = row;
+		m_tipCache.lang      = lang;
+		m_tipCache.showWarn  = showPedWarn;
+		m_tipCache.pedHz     = g_cfg.pedTickHz;
+		m_tipCache.worldHz   = worldHz;
+		m_tipCache.textW     = textW;
+		m_tipCache.fontScale = m_fontScale;
+		strcpy_s(m_tipCache.cmdName, effCmd);
+		WrapTextLines(2, title, textW, m_tipCache.titleLines);
+		WrapTextLines(1, commandBody, textW, m_tipCache.bodyLines);
+		m_tipCache.warnLines.clear();
+		if (showPedWarn) WrapTextLines(1, warnBuf, textW, m_tipCache.warnLines);
+	}
+	const auto &titleLines = m_tipCache.titleLines;
+	const auto &bodyLines  = m_tipCache.bodyLines;
+	const auto &warnLines  = m_tipCache.warnLines;
 
 	const float titleStep = floorf(LineH(2) * 1.15f);
 	const float bodyStep  = floorf(LineH(1) * 1.26f);

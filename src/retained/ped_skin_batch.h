@@ -25,6 +25,7 @@ struct CachedSkinnedGeometry {
 	uint32_t                          totalIndices = 0;
 	uint16_t                          meshSerial   = 0;
 	uint32_t                          numBones     = 0;
+	uint64_t                          lastUsedFid  = 0;
 	bool                              hasNormals   = false;
 	std::vector<rw::RwMatrix>         invBind;
 	std::vector<CachedSkinnedSubmesh> submeshes;
@@ -117,8 +118,8 @@ private:
 		bool                anyMoved;
 	};
 	struct GeomFastSlot {
-		const rw::RpGeometry        *geom = nullptr;
-		const CachedSkinnedGeometry *cg   = nullptr;
+		const rw::RpGeometry  *geom = nullptr;
+		CachedSkinnedGeometry *cg   = nullptr;
 	};
 	static constexpr uint32_t kGeomFastMask = 63u;
 

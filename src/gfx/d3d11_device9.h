@@ -606,6 +606,7 @@ private:
 	AsyncUploadQueue<AsyncUploadOp> m_asyncUploads;
 	SRWLOCK                   m_evictLock = SRWLOCK_INIT; // Lock order #3 (leaf lock; safe from RenderThread dtors).
 	std::vector<uint64_t>     m_pendingEvicts;
+	std::vector<uint64_t>     m_evictScratch;
 	std::atomic<uint32_t>     m_extTexCacheGen{ 1u };
 	bool                      m_needPodSync     = true;
 	bool                      m_retainedRsDirty = true;

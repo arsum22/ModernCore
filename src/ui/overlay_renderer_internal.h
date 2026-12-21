@@ -169,6 +169,21 @@ private:
 	char                      m_hudLine[128]     = {};
 	char                      m_hudDbgLine1[128] = {};
 	char                      m_hudDbgLine2[128] = {};
+
+	struct TooltipWrapCache {
+		int32_t  row        = -1;
+		uint8_t  lang       = 0xFFu;
+		bool     showWarn   = false;
+		uint32_t pedHz      = 0u;
+		uint32_t worldHz    = 0u;
+		float    textW      = 0.0f;
+		float    fontScale  = 0.0f;
+		char     cmdName[32] = {};
+		std::vector<std::string> titleLines;
+		std::vector<std::string> bodyLines;
+		std::vector<std::string> warnLines;
+	};
+	TooltipWrapCache          m_tipCache{};
 	ULONGLONG                 m_lastHudTick      = 0u;
 	bool                      m_lastDebugHud     = false;
 	bool                      m_lastTgHovered    = false;

@@ -44,7 +44,8 @@ bool RawInputThread::Start(HWND gameHwnd)
 	LARGE_INTEGER fq{};
 	QueryPerformanceFrequency(&fq);
 	m_qpcFreq = fq.QuadPart;
-	if (InterlockedCompareExchange(&m_running, 1, 0) != 0)
+	bool expected = false;
+	if (!m_running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
 		return true;
 
 	if (!g_origGetRawInputData) {
@@ -52,7 +53,7 @@ bool RawInputThread::Start(HWND gameHwnd)
 		if (!hUser32 || !PatchExportJump5(hUser32, "GetRawInputData",
 		                                  reinterpret_cast<void *>(&hkGetRawInputData),
 		                                  reinterpret_cast<void **>(&g_origGetRawInputData))) {
-			InterlockedExchange(&m_running, 0);
+			m_running.store(false, std::memory_order_release);
 			LogWarn("RawInputThread: user32!GetRawInputData hook failed -> sub-tick camera disabled");
 			return false;
 		}
@@ -63,7 +64,7 @@ bool RawInputThread::Start(HWND gameHwnd)
 
 void RawInputThread::Stop()
 {
-	InterlockedExchange(&m_running, 0);
+	m_running.store(false, std::memory_order_release);
 }
 
 bool RawInputThread::IsGameFocused() const

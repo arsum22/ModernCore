@@ -295,9 +295,9 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 					m_boundVsFrameCb = nullptr; m_curCustVsRingFirst = firstC; m_curCustVsRingCount = cntC;
 					m_curCustVsUb4Mask = ub4Mask; didAllocNewCb = true;
 				} else if (!prepSkip) {
-					float vsCb[256 * 4]; memcpy(vsCb, m_vsConstF, sizeof(vsCb));
-					for (const auto &ic : c.inlineConsts) if (ic.regIndex < 256u) memcpy(&vsCb[ic.regIndex * 4u], ic.val, 16);
-					UpdateCB(m_ctx, m_cbShaderVs, vsCb, sizeof(vsCb), isReplay ? &m_curRepMapCnt : nullptr);
+					memcpy(m_tmpVsCb, m_vsConstF, sizeof(m_tmpVsCb));
+					for (const auto &ic : c.inlineConsts) if (ic.regIndex < 256u) memcpy(&m_tmpVsCb[ic.regIndex * 4u], ic.val, 16);
+					UpdateCB(m_ctx, m_cbShaderVs, m_tmpVsCb, sizeof(m_tmpVsCb), isReplay ? &m_curRepMapCnt : nullptr);
 					m_ctx->VSSetConstantBuffers(0, 1, &m_cbShaderVs);
 					m_boundVsRingFirst = 0xFFFFFFFFu; m_boundVsRingCount = 0u; m_boundVsFrameCb = nullptr;
 					if (!isReplay && !m_preserveReplayActive) { m_curCustVsRingFirst = 0xFFFFFFFFu; m_curCustVsRingCount = 0u; }
@@ -718,9 +718,9 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 					}
 					m_curCustPsRingFirst = firstC; m_curCustPsRingCount = cntC; didAllocNewCb = true;
 				} else if (!prepSkip) {
-					float psCb[256 * 4]; memcpy(psCb, m_psConstF, sizeof(psCb));
-					for (const auto &ic : pc.inlineConsts) if (ic.regIndex < 256u) memcpy(&psCb[ic.regIndex * 4u], ic.val, 16);
-					UpdateCB(m_ctx, m_cbShaderPs, psCb, sizeof(psCb), isReplay ? &m_curRepMapCnt : nullptr);
+					memcpy(m_tmpPsCb, m_psConstF, sizeof(m_tmpPsCb));
+					for (const auto &ic : pc.inlineConsts) if (ic.regIndex < 256u) memcpy(&m_tmpPsCb[ic.regIndex * 4u], ic.val, 16);
+					UpdateCB(m_ctx, m_cbShaderPs, m_tmpPsCb, sizeof(m_tmpPsCb), isReplay ? &m_curRepMapCnt : nullptr);
 					m_ctx->PSSetConstantBuffers(0, 1, &m_cbShaderPs); m_boundPsRingFirst = 0xFFFFFFFFu; m_boundPsRingCount = 0u;
 					if (!isReplay && !m_preserveReplayActive) { m_curCustPsRingFirst = 0xFFFFFFFFu; m_curCustPsRingCount = 0u; }
 				}

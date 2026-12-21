@@ -970,7 +970,7 @@ void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *ctx, const D3DMATRIX &liv
 		}
 	}
 
-	float deltas[512u * 4u];
+	float *deltas = m_deltaBuf;
 	for (uint32_t i = 0u; i < 512u; ++i) {
 		deltas[i * 4u + 0u] = 0.0f;
 		deltas[i * 4u + 1u] = 0.0f;
@@ -1024,7 +1024,7 @@ void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *ctx, const D3DMATRIX &liv
 
 	D3D11_MAPPED_SUBRESOURCE ms{};
 	if (SUCCEEDED(ctx->Map(m_cbDelta, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-		if (ms.pData) { if (outMaps) ++(*outMaps); memcpy(ms.pData, deltas, sizeof(deltas)); m_deltaDirty = false; }
+		if (ms.pData) { if (outMaps) ++(*outMaps); memcpy(ms.pData, m_deltaBuf, sizeof(m_deltaBuf)); m_deltaDirty = false; }
 		ctx->Unmap(m_cbDelta, 0);
 	}
 }

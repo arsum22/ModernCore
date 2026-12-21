@@ -797,7 +797,12 @@ private:
 
 	PodExecState              m_simStartPod{};
 	PodExecState              m_simEndPod{};
+	PodExecState              m_savedIsoEndPod{};
 	bool                      m_hasSimPod      = false;
+	float                     m_tmpVsCb[256 * 4] = {};
+	float                     m_tmpPsCb[256 * 4] = {};
+	std::vector<Im3DDrawSubmit> m_patchedImDraws;
+	std::vector<uint32_t>       m_fanIdxScratch;
 	void CapturePodState(PodExecState &out) const;
 	void RestorePodState(const PodExecState &in, bool skipConstF = false);
 

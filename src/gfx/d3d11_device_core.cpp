@@ -952,12 +952,12 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	// Emit deferred texture evictions at frame START so newly freed Texture2DArray slices never
 	// collide with draws recorded earlier in the same frame.
 	{
-		std::vector<uint64_t> evicts;
+		m_evictScratch.clear();
 		AcquireSRWLockExclusive(&m_evictLock);
 		if (!m_pendingEvicts.empty())
-			evicts.swap(m_pendingEvicts);
+			m_evictScratch.swap(m_pendingEvicts);
 		ReleaseSRWLockExclusive(&m_evictLock);
-		for (uint64_t k : evicts)
+		for (uint64_t k : m_evictScratch)
 			m_curCmd->Emit(CmdOp::RetainedEvictTex, CmdRetainedEvictTex{ k });
 	}
 	EmitTargets();

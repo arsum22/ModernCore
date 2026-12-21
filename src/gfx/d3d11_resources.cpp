@@ -145,21 +145,36 @@ void DeferredReleaseQueue::Enqueue(IUnknown *obj, uint64_t retireFrame)
 
 void DeferredReleaseQueue::FlushUpTo(uint64_t completedFrame, size_t maxRelease)
 {
-	std::vector<IUnknown *> ready;
-	AcquireSRWLockExclusive(&m_lock);
-	ready.reserve((std::min)(m_entries.size(), maxRelease ? maxRelease : m_entries.size()));
-	size_t write = 0;
-	for (size_t i = 0; i < m_entries.size(); ++i) {
-		if (m_entries[i].retireFrame <= completedFrame && (maxRelease == 0 || ready.size() < maxRelease))
-			ready.push_back(m_entries[i].obj);
-		else
-			m_entries[write++] = m_entries[i];
+	size_t released = 0;
+	for (;;) {
+		IUnknown *ready[64];
+		size_t batchCount = 0;
+		const size_t limit = (maxRelease > 0u && maxRelease - released < _countof(ready))
+			? (maxRelease - released) : _countof(ready);
+		if (limit == 0u) break;
+		bool moreReady = false;
+		AcquireSRWLockExclusive(&m_lock);
+		size_t write = 0;
+		for (size_t i = 0; i < m_entries.size(); ++i) {
+			if (m_entries[i].retireFrame <= completedFrame) {
+				if (batchCount < limit) {
+					ready[batchCount++] = m_entries[i].obj;
+				} else {
+					moreReady = true;
+					m_entries[write++] = m_entries[i];
+				}
+			} else {
+				m_entries[write++] = m_entries[i];
+			}
+		}
+		m_entries.resize(write);
+		ReleaseSRWLockExclusive(&m_lock);
+		for (size_t i = 0; i < batchCount; ++i)
+			ready[i]->Release();
+		released += batchCount;
+		if (!moreReady || batchCount == 0u || (maxRelease > 0u && released >= maxRelease))
+			break;
 	}
-	m_entries.resize(write);
-	ReleaseSRWLockExclusive(&m_lock);
-
-	for (IUnknown *o : ready)
-		o->Release();
 }
 
 void DeferredReleaseQueue::FlushAll()
@@ -512,27 +527,37 @@ void ProxyD3D11Device9::RecyclePooledTex(const Tex2DPoolKey &key, ID3D11Texture2
 		return;
 	}
 	const uint64_t retire = m_frameId.load(std::memory_order_relaxed) + 5ull;
-	std::vector<Tex2DPoolEntry> evicted;
-	AcquireSRWLockExclusive(&m_texPoolLock);
-	while (!m_tex2dPool.empty() &&
-	       (m_tex2dPool.size() >= kTex2DPoolMaxEntries || m_texPoolBytes + est > kTex2DPoolMaxBytes)) {
-		// Evict oldest-retire entry (lowest retireFrame).
-		size_t best = 0;
-		for (size_t i = 1; i < m_tex2dPool.size(); ++i) {
-			if (m_tex2dPool[i].retireFrame < m_tex2dPool[best].retireFrame) best = i;
+	Tex2DPoolEntry evicted[16];
+	size_t evictCount = 0;
+	for (;;) {
+		evictCount = 0;
+		bool inserted = false;
+		AcquireSRWLockExclusive(&m_texPoolLock);
+		while (!m_tex2dPool.empty() && evictCount < _countof(evicted) &&
+		       (m_tex2dPool.size() >= kTex2DPoolMaxEntries || m_texPoolBytes + est > kTex2DPoolMaxBytes)) {
+			// Evict oldest-retire entry (lowest retireFrame).
+			size_t best = 0;
+			for (size_t i = 1; i < m_tex2dPool.size(); ++i) {
+				if (m_tex2dPool[i].retireFrame < m_tex2dPool[best].retireFrame) best = i;
+			}
+			evicted[evictCount++] = m_tex2dPool[best];
+			m_texPoolBytes = (m_texPoolBytes >= m_tex2dPool[best].estBytes) ? (m_texPoolBytes - m_tex2dPool[best].estBytes) : 0;
+			m_tex2dPool[best] = m_tex2dPool.back();
+			m_tex2dPool.pop_back();
 		}
-		evicted.push_back(m_tex2dPool[best]);
-		m_texPoolBytes = (m_texPoolBytes >= m_tex2dPool[best].estBytes) ? (m_texPoolBytes - m_tex2dPool[best].estBytes) : 0;
-		m_tex2dPool[best] = m_tex2dPool.back();
-		m_tex2dPool.pop_back();
-	}
-	m_tex2dPool.push_back({ key, tex, srv, srvMip0, retire, est });
-	m_texPoolBytes += est;
-	ReleaseSRWLockExclusive(&m_texPoolLock);
-	for (const auto &e : evicted) {
-		DeferRelease(e.srvMip0);
-		DeferRelease(e.srv);
-		DeferRelease(e.tex);
+		if (m_tex2dPool.empty() ||
+		    (m_tex2dPool.size() < kTex2DPoolMaxEntries && m_texPoolBytes + est <= kTex2DPoolMaxBytes)) {
+			m_tex2dPool.push_back({ key, tex, srv, srvMip0, retire, est });
+			m_texPoolBytes += est;
+			inserted = true;
+		}
+		ReleaseSRWLockExclusive(&m_texPoolLock);
+		for (size_t i = 0; i < evictCount; ++i) {
+			DeferRelease(evicted[i].srvMip0);
+			DeferRelease(evicted[i].srv);
+			DeferRelease(evicted[i].tex);
+		}
+		if (inserted) break;
 	}
 }
 

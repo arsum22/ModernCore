@@ -296,8 +296,10 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 
 	// O(1) direct-mapped fast path (hits ~99% of active ped skins without unordered_map bucket chasing).
 	auto &fs = m_geomFast[(reinterpret_cast<uintptr_t>(geom) >> 4u) & kGeomFastMask];
-	if (geom->lockedSinceLastInst == 0 && fs.geom == geom && fs.cg && fs.cg->meshSerial == geom->mesh->serialNum)
+	if (geom->lockedSinceLastInst == 0 && fs.geom == geom && fs.cg && fs.cg->meshSerial == geom->mesh->serialNum) {
+		fs.cg->lastUsedFid = curFid;
 		return fs.cg;
+	}
 
 	if (geom->lockedSinceLastInst != 0) {
 		if (HasPending())
@@ -310,6 +312,7 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 	auto it = m_cache.find(geom);
 	if (it != m_cache.end()) {
 		if (it->second.meshSerial == geom->mesh->serialNum) {
+			it->second.lastUsedFid = curFid;
 			fs.geom = geom; fs.cg = &it->second;
 			return &it->second;
 		}
@@ -452,12 +455,31 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 	const uint32_t totalIdx = static_cast<uint32_t>(m_scratchIndices.size());
 	if (totalIdx == 0) return nullptr;
 
+	auto tryEvictLru = [&]() -> bool {
+		// Evict oldest unused geometry (>32 frames old) to reclaim skinned VB/IB pool space without touching live draws.
+		const rw::RpGeometry *oldest = nullptr;
+		uint64_t oldestFid = UINT64_MAX;
+		for (const auto &kv : m_cache) {
+			if (curFid > kv.second.lastUsedFid + 32u && kv.second.lastUsedFid < oldestFid) {
+				oldestFid = kv.second.lastUsedFid;
+				oldest = kv.first;
+			}
+		}
+		if (!oldest) return false;
+		EvictGeometry(oldest);
+		return true;
+	};
 	uint32_t baseV = 0, firstI = 0;
-	if (!AllocSpan(m_vbFree, nVerts, baseV)) return nullptr;
-	if (!AllocSpan(m_ibFree, totalIdx, firstI)) {
-		FreeSpan(m_vbFree, baseV, nVerts);
-		return nullptr;
+	while (!AllocSpan(m_vbFree, nVerts, baseV)) {
+		if (!tryEvictLru()) return nullptr;
 	}
+	while (!AllocSpan(m_ibFree, totalIdx, firstI)) {
+		if (!tryEvictLru()) {
+			FreeSpan(m_vbFree, baseV, nVerts);
+			return nullptr;
+		}
+	}
+	entry.lastUsedFid = curFid;
 
 	entry.baseVertex   = baseV;
 	entry.firstIndex   = firstI;

@@ -454,8 +454,8 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		mc::SentinelBootBegin();
 
 		if (mc::SentinelLevel() == mc::DegradeLevel::kL1PassiveSafe) {
-			mc::IssueReportUploadPendingCrashAsync();
-			mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-L1]", mc::SentinelBootReason());
+			// Never spawn worker threads from DllMain (OS Loader Lock). Log L1 reason synchronously.
+			mc::LogWarn("Sentinel L1 passive-safe active: %s", mc::SentinelBootReason());
 		} else {
 			mc::InstallSupersededPluginGuard();
 			mc::gfx::SetDeviceReadyCallback(&OnMainDeviceReady);

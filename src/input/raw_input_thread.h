@@ -36,7 +36,7 @@ public:
 	bool     IsOsCursorVisible() const;
 	bool     IsAnyCursorVisible() const;
 	bool     IsGameFocused() const;
-	bool     IsRunning() const { return m_running != 0; }
+	bool     IsRunning() const { return m_running.load(std::memory_order_acquire); }
 	uint32_t TakePacketCount() { return static_cast<uint32_t>(InterlockedExchange(&m_packetCount, 0)); }
 
 	void     ObserveRawInputPacket(const RAWINPUT *ri);
@@ -50,9 +50,9 @@ private:
 	RawInputThread() = default;
 	~RawInputThread() { Stop(); }
 
-	HWND          m_gameHwnd     = nullptr;
-	CursorVisFn   m_d3dCursorFn  = nullptr;
-	volatile long m_running      = 0;
+	HWND              m_gameHwnd     = nullptr;
+	CursorVisFn       m_d3dCursorFn  = nullptr;
+	std::atomic<bool> m_running{ false }; // [Atomic: Sim->RawInput/Render] acquire pairs with m_gameHwnd/m_qpcFreq init
 
 	// Lock-free atomic accumulators written by dinput8's RawInput thread, read/drained by [SimThread]/[RenderThread].
 	volatile long   m_simDx        = 0;

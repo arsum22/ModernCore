@@ -191,6 +191,7 @@ private:
 	D3DMATRIX     m_prevSimProj{};
 	float         m_simCamPos[3]    = {};
 	float         m_prevCamPos[3]   = {};
+	float         m_deltaBuf[512u * 4u] = {};
 	uint32_t      m_vpW             = 0;
 	uint32_t      m_vpH             = 0;
 	MoonLayers    m_moonLayers{}; // [RenderThread] Valid only for the current sim command buffer.

@@ -484,7 +484,9 @@ void LogDiagnosticProcessExit() noexcept
 
 void LogShutdown()
 {
-	AcquireSRWLockExclusive(&g_logLock);
+	// Non-blocking in case DLL_PROCESS_DETACH runs under loader lock while another thread held g_logLock.
+	if (!TryAcquireSRWLockExclusive(&g_logLock))
+		return;
 	if (g_logFile != INVALID_HANDLE_VALUE) {
 		CloseHandle(g_logFile);
 		g_logFile = INVALID_HANDLE_VALUE;

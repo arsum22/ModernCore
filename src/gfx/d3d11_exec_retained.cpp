@@ -163,7 +163,7 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 				}
 			}
 			const Im3DDrawSubmit *effDraws = imDraws;
-			std::vector<Im3DDrawSubmit> patchedImDraws;
+			m_patchedImDraws.clear();
 			if (!isReplay && m_smallOffEvCnt > 0u && imDraws) {
 				for (uint32_t di = 0; di < c.drawCount; ++di) {
 					if (!imDraws[di].srv) continue;
@@ -179,11 +179,11 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 					}
 					sRes->Release();
 					if (repSrv && repSrv != imDraws[di].srv) {
-						if (patchedImDraws.empty()) patchedImDraws.assign(imDraws, imDraws + c.drawCount);
-						patchedImDraws[di].srv = repSrv;
+						if (m_patchedImDraws.empty()) m_patchedImDraws.assign(imDraws, imDraws + c.drawCount);
+						m_patchedImDraws[di].srv = repSrv;
 					}
 				}
-				if (!patchedImDraws.empty()) effDraws = patchedImDraws.data();
+				if (!m_patchedImDraws.empty()) effDraws = m_patchedImDraws.data();
 			}
 			RetainedFrameEnv env = c.env;
 			m_retained.SetNextBatchRawEnv(c.env, liveViewOverride != nullptr);
@@ -213,6 +213,12 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 			const bool aggressive = (freeVa != 0u && freeVa < kLowVaCritThresholdMB);
 			// Upload scratch is not referenced by replay. Drop its high-water dimensions under VA pressure.
 			ReleaseTexUploadStaging();
+			std::vector<std::vector<uint8_t>>().swap(m_shadowCpuPool);
+			if (!m_cbRingCpuShadow && !m_prepSkipDraw) {
+				std::vector<uint8_t>().swap(m_cbRingCpu);
+				std::vector<uint8_t>().swap(m_upVbCpu);
+				std::vector<uint8_t>().swap(m_upIbCpu);
+			}
 			if (m_preserveReplayActive) {
 				if (m_retainedReady) m_retained.DeferTrimPools(aggressive);
 			} else {

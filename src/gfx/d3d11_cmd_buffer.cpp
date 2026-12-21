@@ -428,10 +428,16 @@ ID3D11BlendState *D3D11Executor::GetBlendState()
 	}
 
 	ID3D11BlendState *bs = nullptr;
-	m_dev->CreateBlendState(&d, &bs);
-	m_blendCache[key] = bs;
-	m_lastBsKey = key;
-	m_lastBsObj = bs;
+	if (SUCCEEDED(m_dev->CreateBlendState(&d, &bs)) && bs) {
+		if (m_blendCache.size() >= 1024u) {
+			for (auto &kv : m_blendCache) if (kv.second) kv.second->Release();
+			m_blendCache.clear();
+			m_boundBs = nullptr;
+		}
+		m_blendCache[key] = bs;
+		m_lastBsKey = key;
+		m_lastBsObj = bs;
+	}
 	return bs;
 }
 
@@ -497,10 +503,16 @@ ID3D11DepthStencilState *D3D11Executor::GetDepthStencilState()
 	}
 
 	ID3D11DepthStencilState *ds = nullptr;
-	m_dev->CreateDepthStencilState(&d, &ds);
-	m_dsCache[key] = ds;
-	m_lastDsKey = key;
-	m_lastDsObj = ds;
+	if (SUCCEEDED(m_dev->CreateDepthStencilState(&d, &ds)) && ds) {
+		if (m_dsCache.size() >= 1024u) {
+			for (auto &kv : m_dsCache) if (kv.second) kv.second->Release();
+			m_dsCache.clear();
+			m_boundDs = nullptr;
+		}
+		m_dsCache[key] = ds;
+		m_lastDsKey = key;
+		m_lastDsObj = ds;
+	}
 	return ds;
 }
 
@@ -540,8 +552,16 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 	d.ScissorEnable         = scissorEn;
 	d.MultisampleEnable     = msaaEn ? TRUE : FALSE;
 	ID3D11RasterizerState *rs = nullptr;
-	m_dev->CreateRasterizerState(&d, &rs);
-	m_rastCache[key] = rs; m_lastRsKey = key; m_lastRsObj = rs;
+	if (SUCCEEDED(m_dev->CreateRasterizerState(&d, &rs)) && rs) {
+		if (m_rastCache.size() >= 1024u) {
+			for (auto &kv : m_rastCache) if (kv.second) kv.second->Release();
+			m_rastCache.clear();
+			m_boundRs = nullptr;
+		}
+		m_rastCache[key] = rs;
+		m_lastRsKey = key;
+		m_lastRsObj = rs;
+	}
 	return rs;
 }
 
@@ -684,7 +704,14 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 			         static_cast<unsigned long long>(vsHash));
 		}
 	}
-	if (il) m_ilCache.emplace(key, il);
+	if (il) {
+		if (m_ilCache.size() >= 1024u) {
+			for (auto &kv : m_ilCache) if (kv.second) kv.second->Release();
+			m_ilCache.clear();
+			m_boundIl = nullptr; m_cachedIl = nullptr;
+		}
+		m_ilCache.emplace(key, il);
+	}
 	return il;
 }
 

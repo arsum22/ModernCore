@@ -169,7 +169,7 @@ void D3D11Presenter::Shutdown()
 		m_thread = nullptr;
 	}
 	DiscardStaticTexUploads();
-	if (m_overlayShutFn) m_overlayShutFn();
+	if (auto shutFn = m_overlayShutFn.load(std::memory_order_acquire)) shutFn();
 	for (int i = 0; i < kGpuQuerySlots; ++i) {
 		if (m_tsDisjoint[i]) { m_tsDisjoint[i]->Release(); m_tsDisjoint[i] = nullptr; }
 		if (m_tsStart[i])    { m_tsStart[i]->Release();    m_tsStart[i]    = nullptr; }
@@ -284,7 +284,7 @@ void D3D11Presenter::ReleaseBackbuffer()
 	if (m_msaaResolveSrv) { m_msaaResolveSrv->Release(); m_msaaResolveSrv = nullptr; }
 	if (m_msaaResolveTex) { m_msaaResolveTex->Release(); m_msaaResolveTex = nullptr; }
 	m_msaaResolveW = m_msaaResolveH = 0;
-	if (m_overlayFn) m_overlayFn(m_dev, m_ctx, nullptr, 0u, 0u);
+	if (auto ovFn = m_overlayFn.load(std::memory_order_acquire)) ovFn(m_dev, m_ctx, nullptr, 0u, 0u);
 	if (m_ctx) m_ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	if (m_bbRtv) { m_bbRtv->Release(); m_bbRtv = nullptr; }
 	if (m_bbTex) { m_bbTex->Release(); m_bbTex = nullptr; }
@@ -794,8 +794,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 		if (!copied)
 			m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, gammaActive, false);
 	}
-	if (m_overlayFn && (UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud())) {
-		m_overlayFn(m_dev, m_ctx, m_bbRtv, m_swapW, m_swapH);
+	if (auto ovFn = m_overlayFn.load(std::memory_order_acquire); ovFn && (UiIsHudVisible() || UiIsMenuOpen() || UiIsDebugHud())) {
+		ovFn(m_dev, m_ctx, m_bbRtv, m_swapW, m_swapH);
 		m_exec.MarkBindCacheDirty();
 	}
 	if (m_cursorVis.load(std::memory_order_acquire)) {
@@ -1031,13 +1031,14 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	}
 	const bool simCanDirectBb = visible && !lockStepDownsample && !m_gammaState.IsActive() && simMatchSwap && m_bbRtv && m_bbTex;
 	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
-	const bool willRefreshSim = canPinReplay && wantInterp && m_liveViewFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
+	const auto liveFn = m_liveViewFn.load(std::memory_order_acquire);
+	const bool willRefreshSim = canPinReplay && wantInterp && liveFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
 	                            simCanDirectBb && m_exec.LastSimDirectBb() && (m_lastCmdBytes >= 65536u || m_localEmaSimLeadMs >= 1.2f);
 	if (!willRefreshSim) m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
-	const bool hasLive = !willRefreshSim && wantInterp && wi.allowReplay && g_cfg.decoupledTick && m_liveViewFn &&
-	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, evalQpc, wi.frameId);
+	const bool hasLive = !willRefreshSim && wantInterp && wi.allowReplay && g_cfg.decoupledTick && liveFn &&
+	                     liveFn(liveView, subTickAlpha, projScale, radarDYaw, evalQpc, wi.frameId);
 	// Texture creation runs concurrently with camera preparation on the render thread.
 	if (IsDeviceRemoved()) {
 		if (simColorTex) simColorTex->Release();

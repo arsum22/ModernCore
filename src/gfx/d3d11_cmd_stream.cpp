@@ -38,10 +38,10 @@ D3D11_PRIMITIVE_TOPOLOGY MapTopology(D3DPRIMITIVETYPE pt) {
 
 void D3D11Executor::ExecuteIsolatedOffscreen(const FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv)
 {
-	const PodExecState savedEnd = m_simEndPod;
+	m_savedIsoEndPod = m_simEndPod;
 	const bool savedHas = m_hasSimPod;
 	Execute(buf, false, nullptr, mainRtv, nullptr, nullptr, 1.0f, true);
-	m_simEndPod = savedEnd;
+	m_simEndPod = m_savedIsoEndPod;
 	m_hasSimPod = savedHas;
 	if (m_hasSimPod) RestorePodState(m_simEndPod);
 	m_needBindReset = true;

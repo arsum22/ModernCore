@@ -157,28 +157,25 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 		const uint32_t elemSz = is32 ? 4u : 2u;
 		const uint32_t needSrc = (startI + primCnt + 2u) * elemSz;
 		if (needSrc <= m_ib->Desc().Size) {
-			if (is32) {
-				const auto *src = reinterpret_cast<const uint32_t *>(m_ib->CpuData()) + startI;
-				uint32_t stackTri[512 * 3];
-				std::vector<uint32_t> heapTri;
-				uint32_t *tri = stackTri;
-				if (primCnt > 512u) { heapTri.resize(primCnt * 3u); tri = heapTri.data(); }
-				for (UINT t = 0; t < primCnt; ++t) {
-					tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
+			fanBytes = primCnt * elemSz * 3u;
+			fanOff   = cmd.AllocArena(nullptr, fanBytes);
+			uint8_t *dstRaw = (fanOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(fanOff) : nullptr;
+			if (dstRaw) {
+				if (is32) {
+					const auto *src = reinterpret_cast<const uint32_t *>(m_ib->CpuData()) + startI;
+					auto *tri = reinterpret_cast<uint32_t *>(dstRaw);
+					for (UINT t = 0; t < primCnt; ++t) {
+						tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
+					}
+				} else {
+					const auto *src = reinterpret_cast<const uint16_t *>(m_ib->CpuData()) + startI;
+					auto *tri = reinterpret_cast<uint16_t *>(dstRaw);
+					for (UINT t = 0; t < primCnt; ++t) {
+						tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
+					}
 				}
-				fanBytes = primCnt * 12u;
-				fanOff   = cmd.AllocArena(tri, fanBytes);
 			} else {
-				const auto *src = reinterpret_cast<const uint16_t *>(m_ib->CpuData()) + startI;
-				uint16_t stackTri[512 * 3];
-				std::vector<uint16_t> heapTri;
-				uint16_t *tri = stackTri;
-				if (primCnt > 512u) { heapTri.resize(primCnt * 3u); tri = heapTri.data(); }
-				for (UINT t = 0; t < primCnt; ++t) {
-					tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
-				}
-				fanBytes = primCnt * 6u;
-				fanOff   = cmd.AllocArena(tri, fanBytes);
+				fanBytes = 0u;
 			}
 		}
 	}
