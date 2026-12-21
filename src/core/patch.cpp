@@ -3,6 +3,7 @@
 #include "config.h"
 #include "gta_addrs.h"
 #include "log.h"
+#include "site_chain_policy.h"
 #include "site_owner.h"
 
 #include <atomic>
@@ -461,18 +462,30 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 		memcpy(&oldRel, cur5 + 1, 4);
 		const uintptr_t oldTgt = addr + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(oldRel));
 		if (oldTgt == hookAddr) return true;
-		if (!IsExecutableCodeAddr(oldTgt))
-			return false;
-		if (origTrampoline)
-			*origTrampoline = reinterpret_cast<void *>(oldTgt);
-		uint8_t jmp[5] = { 0xE9 };
-		const int32_t rel = Rel32(addr, hookAddr);
-		memcpy(jmp + 1, &rel, 4);
-		if (!PatchBytes(addr, cur5, jmp, 5)) {
-			if (origTrampoline) *origTrampoline = nullptr;
-			return false;
+		if (mc::CanChainOntoInlineJump(addr, oldTgt, IsExecutableCodeAddr(oldTgt))) {
+			if (ClaimSiteNote(addr)) {
+				char owner[160]{};
+				NameAddr(oldTgt, owner, sizeof(owner));
+				LogInfo("PatchTrampoline: 0x%08X chaining below %s", static_cast<unsigned>(addr), owner);
+			}
+			if (origTrampoline)
+				*origTrampoline = reinterpret_cast<void *>(oldTgt);
+			uint8_t jmp[5] = { 0xE9 };
+			const int32_t rel = Rel32(addr, hookAddr);
+			memcpy(jmp + 1, &rel, 4);
+			if (!PatchBytes(addr, cur5, jmp, 5)) {
+				if (origTrampoline) *origTrampoline = nullptr;
+				return false;
+			}
+			return true;
 		}
-		return true;
+		if (ClaimSiteNote(addr)) {
+			char owner[160]{};
+			NameAddr(oldTgt, owner, sizeof(owner));
+			LogWarn("PatchTrampoline: 0x%08X starts with E9 but target %s is not executable - not chaining",
+			        static_cast<unsigned>(addr), owner);
+		}
+		return false;
 	}
 	if (target[0] == 0xEB && target[1] == 0xF9 && IsReadableRange(target - 5, 5) && target[-5] == 0xE9) {
 		uint8_t cur5[5]{};
@@ -535,8 +548,18 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 
 	uint8_t curPrologue[16]{};
 	memcpy(curPrologue, target, copyLen);
-	if (expect && memcmp(curPrologue, expect, copyLen) != 0)
+	if (expect && memcmp(curPrologue, expect, copyLen) != 0) {
+		// Another module owns these bytes in a form we do not recognise, so this hook stays off.
+		if (ClaimSiteNote(addr)) {
+			const SiteProbe probe = ProbeSite(curPrologue, copyLen, addr);
+			char owner[160]{};
+			NameAddr(probe.target ? probe.target : addr, owner, sizeof(owner));
+			LogWarn("PatchTrampoline: 0x%08X refused - prologue is %02X %02X %02X %02X %02X, expected %02X %02X %02X %02X %02X (%s)",
+			        static_cast<unsigned>(addr), curPrologue[0], curPrologue[1], curPrologue[2], curPrologue[3], curPrologue[4],
+			        expect[0], expect[1], expect[2], expect[3], expect[4], owner);
+		}
 		return false;
+	}
 
 	uint8_t *tramp = nullptr;
 	if (origTrampoline) {
