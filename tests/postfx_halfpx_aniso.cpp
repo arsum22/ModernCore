@@ -338,6 +338,11 @@ void SuiteB_AdaptiveAnisoAndExecutorInvariants()
 	Check(mc::gfx::ComputeAdaptiveAnisoTarget(1u, 25.0f, true, 3072u) == 1u, "RX 580 @ 25.0ms must NEVER drop to tier 0 (1x)");
 	Check(mc::gfx::ComputeAdaptiveAnisoTarget(1u, 8.5f,  true, 3072u) == 1u, "RX 580 hysteresis band [7..10ms] holds tier 1");
 	Check(mc::gfx::ComputeAdaptiveAnisoTarget(1u, 6.5f,  true, 3072u) == 2u, "RX 580 @ 6.5ms must recover 1->2 (16x AF)");
+	//    (a2) Entry 2GB discrete GPU (GT 1030 #159 @ 9.47ms): steps down above 4.5ms / 8.5ms instead of holding 8x/16x AF.
+	Check(mc::gfx::ComputeAdaptiveAnisoTarget(2u, 5.0f,  true, 2048u) == 1u, "GT 1030 2GB @ 5.0ms steps 2->1 (4x AF)");
+	Check(mc::gfx::ComputeAdaptiveAnisoTarget(1u, 9.47f, true, 2048u) == 0u, "GT 1030 2GB @ 9.47ms steps 1->0 (1x)");
+	Check(mc::gfx::ComputeAdaptiveAnisoTarget(0u, 5.5f,  true, 2048u) == 1u, "GT 1030 2GB @ 5.5ms recovers 0->1");
+	Check(mc::gfx::ComputeAdaptiveAnisoTarget(1u, 2.5f,  true, 2048u) == 2u, "GT 1030 2GB @ 2.5ms recovers 1->2");
 	//    (b) Legacy 1GB discrete GPU (GT 730 / R7 350X, 1024MB): full 3-tier ladder with hysteresis.
 	Check(mc::gfx::ComputeAdaptiveAnisoTarget(2u, 6.0f,  true, 1024u) == 1u, "1GB discrete @ 6.0ms steps 2->1");
 	Check(mc::gfx::ComputeAdaptiveAnisoTarget(1u, 11.0f, true, 1024u) == 0u, "1GB discrete @ 11.0ms steps 1->0");

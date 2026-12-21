@@ -100,6 +100,12 @@ void TestSwapchainGammaState()
 	const D3DGAMMARAMP ident = MakeIdentityGammaRamp();
 	Check(IsIdentityGammaRamp(ident), "MakeIdentityGammaRamp must classify as identity");
 
+	// Classic GTA:SA / crashes.asi default identity ramp uses (i << 8) [0..65280] and must keep DirectBb=true (#160).
+	D3DGAMMARAMP hiByteIdent{};
+	for (uint32_t i = 0u; i < 256u; ++i)
+		hiByteIdent.red[i] = hiByteIdent.green[i] = hiByteIdent.blue[i] = static_cast<WORD>(i << 8u);
+	Check(IsIdentityGammaRamp(hiByteIdent), "Classic D3D9 (i << 8) identity ramp must classify as identity");
+
 	st.SetRamp(ident);
 	Check(!st.IsActive(), "Identity ramp must keep IsActive()==false (zero-copy DirectBB)");
 	D3DGAMMARAMP tmp{};
