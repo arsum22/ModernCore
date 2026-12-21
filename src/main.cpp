@@ -80,9 +80,10 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			const int64_t simPubQpc = cam.LastSimPublishQpc();
 			const int64_t subPerQpc = cam.LastSubPeriodQpc();
 			if (mc::sim::ConsumeSubtickExit()) {
-				// Atomic Subtick -> origIdle exit handoff (e.g. opening SA-MP chat at 250 km/h):
-				// seed MotionTracker with the exact displayed 100+Hz pose BEFORE PatchHandoffUPrev & SubmitSlot!
-				mc::retained::HandoffLocalLivePoseOnExit(simPubQpc);
+				// Atomic Subtick -> origIdle exit handoff (e.g. opening SA-MP chat or exiting PedTick at 250 km/h):
+				// seed MotionTracker with the exact displayed 100+Hz pose BEFORE PatchHandoffUPrev & SubmitSlot,
+				// and defer live-pose deactivation until RenderThread advances to CurrentFrameSeq()!
+				mc::retained::HandoffLocalLivePoseOnExit(simPubQpc, g_activeDev->CurrentFrameSeq());
 				mc::retained::PedSkinBatcher::Instance().ClearLocalPedExitCarry(g_activeDev);
 				mc::sim::FinishSubtickExit();
 			} else {

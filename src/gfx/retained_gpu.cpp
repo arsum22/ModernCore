@@ -385,7 +385,7 @@ void RetainedGpuRenderer::UploadSbInitArgs(uint32_t sbBase, const SbIndirectArgs
 void RetainedGpuRenderer::BeginFrame(uint32_t frameSeq, bool isReplay, float subTickAlpha, bool hasLiveView)
 {
 	m_curFrameSeq       = frameSeq;
-	m_curIsReplay       = isReplay; m_curHasLiveView = hasLiveView; mc::retained::BeginRtLocalLivePoseFrame(mc::input::Camera1000Hz::Instance().LastRtEvalQpc());
+	m_curIsReplay       = isReplay; m_curHasLiveView = hasLiveView; mc::retained::BeginRtLocalLivePoseFrame(mc::input::Camera1000Hz::Instance().LastRtEvalQpc(), frameSeq);
 	m_frameDrawCalls    = 0u;
 	m_frameMapCalls     = 0u;
 	if (!isReplay) { m_frameCbUsed = 0u; m_frameCbNext = 0u; }

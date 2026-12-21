@@ -313,8 +313,9 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	if (prev.valid && prev.publishQpc > 0) {
 		const int64_t dt = nowLi.QuadPart - prev.publishQpc;
 		realDt = (std::clamp)(dt, nomPer / 2, maxValidDt);
-		if (!preRender && m_lastSubWasPreRender) {
-			// Measure exact Scene3D+HUD+Subtick#1 gap separately so it never pollutes normal subtick EMA.
+		if (m_lastSubWasPreRender) {
+			// Measure exact post-PreRender gap (Scene3D+HUD+Subtick#1 or back-to-back PreRender at 60-80 FPS)
+			// separately so it never pollutes normal subtick EMA and never freezes stale during 0-subtick cycles.
 			const int64_t gapCl = (std::clamp)(dt, nomPer, nomPer * 4LL);
 			m_preRenderGapEmaQpc = (m_preRenderGapEmaQpc > 0) ? ((m_preRenderGapEmaQpc * 3LL + gapCl) / 4LL) : gapCl;
 		} else if (!preRender) {
@@ -427,17 +428,22 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 			ds.subDx = subDx; ds.subDy = subDy; ds.actYDeg = actualDYaw * kR2D; ds.predYDeg = predDYaw * kR2D;
 			DebugDeepRecordSubtick(ds);
 		}
-		if (rejCode == 2u) {
-			// Re-anchor subtick camera to jumped pose (snapped, zero carry) so stale m_subLast never cascades rej=2 or pulls camera backwards.
+		if (rejCode == 2u || ((rejCode == 3u || rejCode == 4u) && armSq <= 400.0f)) {
+			// Re-anchor subtick camera to jumped pose so stale m_subLast never cascades rej=2/3/4 or freezes camera/LocalLivePose.
+			// On rej=3/4 (E/Q look-side, wall clip, fast camera swing), the vehicle/ped target did NOT teleport:
+			// snap angle & orbit arm cleanly while keeping target position C0-continuous.
+			const bool targetCut = (rejCode == 2u);
 			SubCamState anc{};
 			anc.baseFrameId = m_prevSnap.frameId; anc.publishQpc = nowLi.QuadPart; anc.periodQpc = usePer;
 			anc.currYaw = p.yaw; anc.currPitch = p.pitch; anc.currRoll = p.roll; anc.tr = p.tr;
 			anc.tr.entryYawOff = 0.0f; anc.tr.entryPitchOff = 0.0f; anc.pivotZ = p.pivotZ;
-			memcpy(anc.currTargetPos, p.targetPos, 12u); memcpy(anc.prevTargetPos, p.targetPos, 12u);
+			memcpy(anc.currTargetPos, p.targetPos, 12u);
+			if (targetCut || !prev.valid) memcpy(anc.prevTargetPos, p.targetPos, 12u);
+			else InterpolateCameraTarget(prev.mode, prev.prevTargetPos, prev.currTargetPos, uPrev, anc.prevTargetPos);
 			memcpy(anc.localOffCurr, p.localOff, 12u);   memcpy(anc.localOffPrev, p.localOff, 12u);
 			anc.scaleYaw = cal.scaleYaw; anc.scalePitch = cal.scalePitch; anc.fovScale = p.fovScale; anc.prevFovScale = p.fovScale;
 			anc.liveMouseGain = p.transMouseGain; anc.liveMouseGainPitch = p.transMouseGainPitch;
-			anc.baseRawX = m_tickBaseRawX; anc.baseRawY = m_tickBaseRawY; anc.mode = p.mode; anc.valid = true; anc.snapped = true;
+			anc.baseRawX = m_tickBaseRawX; anc.baseRawY = m_tickBaseRawY; anc.mode = p.mode; anc.valid = true; anc.snapped = targetCut;
 			anc.mouseIgnored = m_uiCursorActive.load(std::memory_order_relaxed) || m_padMouseBlocked.load(std::memory_order_relaxed) || mc::IsGtaInputLocked();
 			m_subLast = anc; m_subCamUsed = true; m_preRenderSubPub = preRender;
 			const uint32_t seq = m_subCamSeq.load(std::memory_order_relaxed);
@@ -750,7 +756,9 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	m_subLast.liveMouseGain = next.liveMouseGain; m_subLast.liveMouseGainPitch = next.liveMouseGainPitch;
 	m_subLast.baseRawX = next.baseRawX; m_subLast.baseRawY = next.baseRawY;
 	m_subLast.mode = next.mode; m_subLast.pitchClampDir = next.pitchClampDir; m_subLast.mouseIgnored = next.mouseIgnored; m_subLast.valid = !subExiting && allow && !next.snapped;
-	if (keepSubTimeline || subExiting) {
+	// On subExiting, leave m_subCam intact while baseFrameId < frameId so RenderThread Replay frames of frameId-1
+	// never flip useSub true->false mid-frameId before SubmitSlot publishes frameId (zero backward camera snap!).
+	if (keepSubTimeline || (subExiting && m_subCam.valid && m_subCam.baseFrameId >= frameId)) {
 		const uint32_t seq = m_subCamSeq.load(std::memory_order_relaxed);
 		m_subCamSeq.store(seq + 1u, std::memory_order_release);
 		std::atomic_thread_fence(std::memory_order_release);

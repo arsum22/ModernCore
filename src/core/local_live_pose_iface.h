@@ -66,13 +66,13 @@ void PublishLocalLivePose(int64_t periodQpc, bool isSubtick, int64_t overridePub
 void PublishLocalVehPosePreRender(int64_t periodQpc, int64_t pubQpc, bool forceSnap = false);
 void PublishLocalPedRootPreRender(int64_t periodQpc, int64_t pubQpc, bool forceSnap = false);
 void SetLocalPreRenderRejected(bool rejected);
-void HandoffLocalLivePoseOnExit(int64_t evalQpc);
+void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq = 0u);
 void DeactivateLocalLivePose();
 void ResetLocalLivePose();
 
 // RenderThread lock-free seqlock queries
 bool HasLocalLivePose();
-void BeginRtLocalLivePoseFrame(int64_t evalQpc = 0);
+void BeginRtLocalLivePoseFrame(int64_t evalQpc = 0, uint32_t frameSeq = 0u);
 void LatchRtLocalLivePose(int64_t nowQpc);
 bool RtVehicleHistoryReset(int64_t nowQpc, int64_t pubQpc);
 bool ReadLocalPedLivePose(float *outBones3x4, uint32_t &outBoneCount, int64_t nowQpc);

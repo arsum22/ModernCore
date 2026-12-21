@@ -126,10 +126,11 @@ bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx,
 {
 	if (!immCtx)
 		return false;
-	mc::retained::BeginRtLocalLivePoseFrame(mc::input::Camera1000Hz::Instance().LastRtEvalQpc());
+	const uint32_t effSeq = (frameSeq != 0u) ? frameSeq : m_curFrameSeq;
+	mc::retained::BeginRtLocalLivePoseFrame(mc::input::Camera1000Hz::Instance().LastRtEvalQpc(), effSeq);
 	const bool livePose = liveViewOverride && mc::retained::HasLocalLivePose();
 	if (livePose)
-		ApplyLiveLocalMotionOverrides(immCtx, (frameSeq != 0u) ? frameSeq : m_curFrameSeq);
+		ApplyLiveLocalMotionOverrides(immCtx, effSeq);
 	// A recorded list owns the old SRV even after we replace a failed buffer.
 	if (m_motionBindingChanged || m_motionInvalid[m_ringIdx]) return false;
 	if (m_clLocalPedDrawCount > 0u) {
