@@ -868,11 +868,12 @@ void HbaoPass::Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 			memcpy(&out, &f, 4);
 			return out;
 		};
-		const uint32_t stripH = 160u;
+		constexpr uint32_t kStripH = 160u;
+		constexpr uint32_t kBotStart = kStripH - 10u;
 		const uint32_t xCol   = aoW / 2u;
-		const uint32_t yStart = aoH - stripH;
+		const uint32_t yStart = aoH - kStripH;
 		D3D11_TEXTURE2D_DESC stgDesc{};
-		stgDesc.Width = 1u; stgDesc.Height = stripH; stgDesc.MipLevels = 1u; stgDesc.ArraySize = 1u;
+		stgDesc.Width = 1u; stgDesc.Height = kStripH; stgDesc.MipLevels = 1u; stgDesc.ArraySize = 1u;
 		stgDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; stgDesc.SampleDesc = { 1, 0 };
 		stgDesc.Usage = D3D11_USAGE_STAGING; stgDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		ID3D11Texture2D *stg = nullptr;
@@ -883,12 +884,12 @@ void HbaoPass::Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 			if (SUCCEEDED(ctx->Map(stg, 0u, D3D11_MAP_READ, 0u, &ms)) && ms.pData) {
 				LogInfo("HBAO_DIAG: q=%u ao=%ux%u p11=%.4f p22=%.4f p31=%.4f p32=%.4f p33=%.6f p43=%.5f rev=(%.5f,%.6f)",
 				        quality, aoW, aoH, p11, p22, proj._31, proj._32, proj._33, proj._43, revA, revB);
-				for (uint32_t r = 0u; r < stripH; r += 4u) {
+				for (uint32_t r = 0u; r < kStripH; r += 4u) {
 					const auto *px = reinterpret_cast<const uint16_t *>(static_cast<const uint8_t *>(ms.pData) + r * ms.RowPitch);
 					const float ao = halfToF32(px[0]), z = halfToF32(px[1]), dx = halfToF32(px[2]), dy = halfToF32(px[3]);
 					LogInfo("HBAO_ROW y=%u ao=%.3f z=%.3f dx=%.4f dy=%.4f", yStart + r, ao, z, dx, dy);
 				}
-				for (uint32_t r = (stripH > 10u ? stripH - 10u : 0u); r < stripH; ++r) {
+				for (uint32_t r = kBotStart; r < kStripH; ++r) {
 					const auto *px = reinterpret_cast<const uint16_t *>(static_cast<const uint8_t *>(ms.pData) + r * ms.RowPitch);
 					LogInfo("HBAO_BOT y=%u ao=%.3f z=%.3f dx=%.4f dy=%.4f", yStart + r, halfToF32(px[0]), halfToF32(px[1]), halfToF32(px[2]), halfToF32(px[3]));
 				}

@@ -1095,7 +1095,7 @@ void __cdecl HookedIdle(void *param)
 	const bool batch = vehicle && canSubPed && !modeDown && param && g_cfg.decoupledTick && g_cfg.cameraInterp &&
 	                   VehicleStreamingRate(simHz, effPedHz);
 	if (!modeDown && !modePedTick) {
-		const bool wasActive = (g_subtickActive != 0);
+		const bool wasActive = (InterlockedCompareExchange(&g_subtickActive, 0, 0) != 0);
 		if (wasActive) InterlockedExchange(&g_subtickExiting, 1);
 		InterlockedExchange(&g_subtickDownsample, 0); InterlockedExchange(&g_subtickClampDuck, 0);
 		g_lastActiveMode = 0; ResetClocks(); RunWorldIdle(origIdle, param, batch); SubtickScrollObserveSlot(false);

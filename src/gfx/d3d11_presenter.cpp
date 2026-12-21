@@ -1040,7 +1040,7 @@ void D3D11Presenter::ThreadLoop()
 			ReleaseSRWLockExclusive(&m_queueLock);
 		}
 
-		if (hasWork) {
+		if (hasWork && wi.slot >= 0 && wi.slot < kNumSlots) {
 			RenderHeartbeat();
 			// Keep the complete previous world live until this submission can bind its real VS.
 			auto &cmd = m_cmdBufs[wi.slot];

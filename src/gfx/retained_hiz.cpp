@@ -189,7 +189,7 @@ void RetainedGpuRenderer::ShutdownCpuHiZ()
 	m_cpuHiZStageW = 0;
 	m_cpuHiZStageH = 0;
 	m_cpuHiZWrite  = 0;
-	m_cpuHiZ       = CpuHiZSnapshot{};
+	memset(&m_cpuHiZ, 0, sizeof(m_cpuHiZ));
 	m_hiZCullEmaPct = 50.0f; m_hiZCullSamples = 0u; m_hiZSkipRem = 0u; m_hiZLastProbeDr = 0u; m_hiZProbePending = false;
 }
 

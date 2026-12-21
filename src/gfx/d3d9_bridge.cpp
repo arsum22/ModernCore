@@ -271,15 +271,20 @@ bool HookBottomAfterE9Frame(void *fnEntry, void *nakedStub, void **origOut)
 	const size_t copyLen = MeasurePostFrameLen(q);
 	if (copyLen < 5) return false;
 
+	constexpr size_t kTrampBytes = 32;
 	auto *tramp = reinterpret_cast<uint8_t *>(
-		VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+		VirtualAlloc(nullptr, kTrampBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
 	if (!tramp) return false;
-	memcpy(tramp, q, copyLen);
-	tramp[copyLen] = 0xE9;
+	uint8_t code[kTrampBytes];
+	memset(code, 0x90, sizeof(code));
+	for (size_t i = 0; i < copyLen; ++i)
+		code[i] = q[i];
+	code[copyLen] = 0xE9;
 	const int32_t back = static_cast<int32_t>(
 		reinterpret_cast<uintptr_t>(q + copyLen) - reinterpret_cast<uintptr_t>(tramp + copyLen + 5));
-	memcpy(tramp + copyLen + 1, &back, 4);
-	FlushInstructionCache(GetCurrentProcess(), tramp, copyLen + 5);
+	memcpy(code + copyLen + 1, &back, 4);
+	memcpy(tramp, code, sizeof(code));
+	FlushInstructionCache(GetCurrentProcess(), tramp, sizeof(code));
 	*origOut = tramp;
 
 	uint8_t patch[16];

@@ -295,7 +295,8 @@ void SyncHierarchyLtm(rw::RwFrame *root, uint32_t optMask)
 
 	// Parent links bound stack use regardless of depth. Dirty state only propagates inside its subtree.
 	for (rw::RwFrame *frame = root->child; frame;) {
-		rw::RwFrame *next = frame->child ? frame->child : frame->next;
+		rw::RwFrame *child = frame->child;
+		rw::RwFrame *next = child ? child : frame->next;
 		if (next) _mm_prefetch(reinterpret_cast<const char *>(next), _MM_HINT_T0);
 		if (!dirtyAncestor && (frame->object.privateFlags & kLtmDirty)) dirtyAncestor = frame;
 		if (dirtyAncestor) {
@@ -306,13 +307,14 @@ void SyncHierarchyLtm(rw::RwFrame *root, uint32_t optMask)
 			             reinterpret_cast<const RwMat *>(&parent->ltm), optMask);
 			frame->object.privateFlags &= static_cast<uint8_t>(~kLtmDirty);
 		}
-		if (!frame->child) {
-			while (frame && frame != root) {
-				if (frame == dirtyAncestor) dirtyAncestor = nullptr;
-				if (frame->next) break;
-				frame = static_cast<rw::RwFrame *>(frame->object.parent);
+		if (!child) {
+			rw::RwFrame *asc = frame;
+			while (asc && asc != root) {
+				if (asc == dirtyAncestor) dirtyAncestor = nullptr;
+				if (asc->next) break;
+				asc = static_cast<rw::RwFrame *>(asc->object.parent);
 			}
-			next = frame && frame != root ? frame->next : nullptr;
+			next = (asc && asc != root) ? asc->next : nullptr;
 		}
 		frame = next;
 	}
@@ -338,7 +340,7 @@ void UpdateObjSubtreeOverflow(uint8_t *frame, uint32_t pf)
 			             reinterpret_cast<const RwMat *>(parent + 0x50));
 		}
 		uint8_t *head = frame + 0x90;
-		for (uint8_t *cur = *reinterpret_cast<uint8_t **>(head); cur != head; ) {
+		for (uint8_t *cur = *reinterpret_cast<uint8_t **>(head); cur && cur != head; ) {
 			uint8_t *obj = cur - 8;
 			(*reinterpret_cast<RwObjSyncFn *>(obj + 0x10))(obj);
 			cur = *reinterpret_cast<uint8_t **>(cur);
@@ -374,7 +376,7 @@ void __cdecl HkRwFrameInternalUpdateObjects(uint8_t *frame, uint32_t flags)
 				             reinterpret_cast<const RwMat *>(parent + 0x50));
 			}
 			uint8_t *head = f + 0x90;
-			for (uint8_t *it = *reinterpret_cast<uint8_t **>(head); it != head; ) {
+			for (uint8_t *it = *reinterpret_cast<uint8_t **>(head); it && it != head; ) {
 				uint8_t *obj = it - 8;
 				(*reinterpret_cast<RwObjSyncFn *>(obj + 0x10))(obj);
 				it = *reinterpret_cast<uint8_t **>(it);

@@ -146,17 +146,18 @@ const SoaPlaneQuad *GetOrBuildSoaPlanes(const ColTrianglePlane *planes, int32_t 
 	if (!e.quads) return nullptr;
 
 	const __m128 v32 = _mm_set1_ps(32.0f);
-	for (uint32_t q = 0; q < nQuads; ++q) {
+	SoaPlaneQuad *dst = e.quads;
+	for (uint32_t q = 0; q < nQuads; ++q, ++dst) {
 		const int32_t base = static_cast<int32_t>(q << 2);
 		__m128 p0 = UnpackInt16x4(&planes[base + 0]);
 		__m128 p1 = UnpackInt16x4(&planes[base + 1]);
 		__m128 p2 = UnpackInt16x4(&planes[base + 2]);
 		__m128 p3 = UnpackInt16x4(&planes[base + 3]);
 		_MM_TRANSPOSE4_PS(p0, p1, p2, p3);
-		_mm_store_ps(e.quads[q].nx,  p0);
-		_mm_store_ps(e.quads[q].ny,  p1);
-		_mm_store_ps(e.quads[q].nz,  p2);
-		_mm_store_ps(e.quads[q].d32, _mm_mul_ps(p3, v32));
+		_mm_store_ps(dst->nx,  p0);
+		_mm_store_ps(dst->ny,  p1);
+		_mm_store_ps(dst->nz,  p2);
+		_mm_store_ps(dst->d32, _mm_mul_ps(p3, v32));
 	}
 	e.planes = planes;
 	e.nTris  = nTris;

@@ -98,6 +98,7 @@ bool InstallPrologueTrampoline(uint8_t *target, size_t copyLen, void *hook, void
 		VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
 	if (!tramp)
 		return false;
+	memset(tramp, 0x90, 32);
 	memcpy(tramp, target, copyLen);
 	tramp[copyLen] = 0xE9;
 	const int32_t backRel = Rel32(reinterpret_cast<uintptr_t>(tramp + copyLen),
@@ -458,15 +459,20 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 	if (expect && memcmp(target, expect, copyLen) != 0)
 		return false;
 
+	constexpr size_t kTrampBytes = 32;
 	auto *tramp = reinterpret_cast<uint8_t *>(
-		VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+		VirtualAlloc(nullptr, kTrampBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
 	if (!tramp)
 		return false;
-	memcpy(tramp, target, copyLen);
-	tramp[copyLen] = 0xE9;
+	uint8_t code[kTrampBytes];
+	memset(code, 0x90, sizeof(code));
+	for (size_t i = 0; i < copyLen; ++i)
+		code[i] = target[i];
+	code[copyLen] = 0xE9;
 	const int32_t backRel = Rel32(reinterpret_cast<uintptr_t>(tramp + copyLen), addr + copyLen);
-	memcpy(tramp + copyLen + 1, &backRel, 4);
-	FlushInstructionCache(GetCurrentProcess(), tramp, copyLen + 5);
+	memcpy(code + copyLen + 1, &backRel, 4);
+	memcpy(tramp, code, sizeof(code));
+	FlushInstructionCache(GetCurrentProcess(), tramp, sizeof(code));
 	if (origTrampoline)
 		*origTrampoline = tramp;
 
@@ -539,8 +545,10 @@ bool IsSystemModulePath(HMODULE mod)
 	const wchar_t *cmpPath = modPath;
 	if (cmpPath[0] == L'\\' && cmpPath[1] == L'\\' && cmpPath[2] == L'?' && cmpPath[3] == L'\\')
 		cmpPath += 4;
-	GetSystemDirectoryW(sysDir, MAX_PATH);
-	GetSystemWow64DirectoryW(wowDir, MAX_PATH);
+	const UINT sysLen = GetSystemDirectoryW(sysDir, MAX_PATH);
+	if (sysLen == 0 || sysLen >= MAX_PATH) sysDir[0] = L'\0';
+	const UINT wowLen = GetSystemWow64DirectoryW(wowDir, MAX_PATH);
+	if (wowLen == 0 || wowLen >= MAX_PATH) wowDir[0] = L'\0';
 
 	auto startsWithDir = [&](const wchar_t *dir) -> bool {
 		size_t n = wcslen(dir);

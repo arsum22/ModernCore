@@ -783,6 +783,8 @@ static const char kFfpPsHlsl[] = "";
 bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
                  std::vector<uint8_t> &outDxbc, bool silent)
 {
+	if (!src || !entry || !profile)
+		return false;
 #if defined(MC_HAS_PRECOMPILED_SHADERS)
 	{
 		const uint8_t *prePtr = nullptr;
