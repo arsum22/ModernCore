@@ -533,16 +533,23 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			const LONG exSt = static_cast<LONG>(info.dwExStyle);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 			// The first Present can complete between WM_ACTIVATEAPP and this message (#170).
-			const bool startingAmazing = SentinelEnv().hasAmazing && device->IsFullscreenEmulated() &&
-			                             !device->IsExclusiveFullscreenActive() &&
-			                             (lParam == kBeforeFirstPresent || device->CurrentFrameId() == 1u);
+			HWND fgWnd = GetForegroundWindow();
+			DWORD fgPid = 0u;
+			if (fgWnd) GetWindowThreadProcessId(fgWnd, &fgPid);
+			const bool sameProcFg = (fgWnd != nullptr && fgWnd != hwnd && fgPid == GetCurrentProcessId() &&
+			                         IsWindowVisible(fgWnd) != FALSE);
+			const bool startingAmazing = ShouldSuppressAmazingStartupDeactivation(
+				SentinelEnv().hasAmazing, device->IsFullscreenEmulated(), device->IsExclusiveFullscreenActive(),
+				lParam == kBeforeFirstPresent, device->CurrentFrameId(), sameProcFg);
+			if (startingAmazing)
+				return 0;
 			// Windows restores a window that is minimized while a mode change is still being applied.
 			const bool minimizeFirst = ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
 			// Recheck after leaving exclusive mode. A failed style query is not a borderless window.
 			const bool valid = GetWindowInfo(hwnd, &info) != FALSE;
 			if (valid && (info.dwExStyle & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-			if (valid && !startingAmazing && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
+			if (valid && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
 			    (info.dwStyle & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
 				ShowWindow(hwnd, SW_MINIMIZE);
 				device->EnsureTaskbarTab(hwnd, "DeferMin", true);
