@@ -14,8 +14,7 @@ namespace mc {
 
 namespace {
 
-constexpr uint32_t kHealthyFrameThreshold = 15u;
-constexpr uint32_t kHealthyTimeMs         = 3000u;
+constexpr uint32_t kHealthyFrameThreshold = 5u;
 constexpr DWORD    kVaSoftCooldownMs      = 15000u;
 constexpr DWORD    kVaCritCooldownMs      = 5000u;
 
@@ -70,12 +69,15 @@ bool FileExistsInExeDir(const char *name)
 
 void WriteStateFile(bool bootInProgress)
 {
+	// L5 is a dynamic runtime promotion (3D text GPU); persist base level capped at L4 so demotion math stays consistent.
+	const uint32_t curLvl  = g_level.load(std::memory_order_relaxed);
+	const uint32_t saveLvl = (curLvl > static_cast<uint32_t>(DegradeLevel::kL4UniversalUltra))
+		? static_cast<uint32_t>(DegradeLevel::kL4UniversalUltra) : curLvl;
 	char buf[320];
 	const int n = _snprintf_s(buf, sizeof(buf), _TRUNCATE,
 	                          "[State]\r\nBuild=%s\r\nBootInProgress=%d\r\nLastPhase=%s\r\nConsecutiveFails=%u\r\nAutoDemoteLevel=%u\r\n",
 	                          GetCurrentBuildStamp(),
-	                          bootInProgress ? 1 : 0, g_phase, g_consecutiveFails,
-	                          g_level.load(std::memory_order_relaxed));
+	                          bootInProgress ? 1 : 0, g_phase, g_consecutiveFails, saveLvl);
 	if (n <= 0)
 		return;
 	HANDLE hf = CreateFileA(StatePath(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
@@ -233,7 +235,9 @@ void SentinelOnHealthyFrame()
 	if (g_bootCleared)
 		return;
 	++g_healthyFrames;
-	if (g_healthyFrames >= kHealthyFrameThreshold && (GetTickCount() - g_bootStartMs) >= kHealthyTimeMs) {
+	// Clear BootInProgress as soon as 5 healthy frames render (no 3000ms wall-clock hold that falsely
+	// demotes fast GPUs on quick /q or third-party mod exit during startup).
+	if (g_healthyFrames >= kHealthyFrameThreshold) {
 		g_bootCleared      = true;
 		g_bootArmed        = false;
 		g_consecutiveFails = 0;

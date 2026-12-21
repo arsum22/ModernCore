@@ -351,6 +351,17 @@ void TestAmazingInterruptedBoot()
 	Check(strstr(mc::SentinelBootReason(), "prevPhase=unknown") != nullptr &&
 	      !strstr(mc::SentinelBootReason(), "UNRECOGNIZED"), "Amazing: unvalidated phase in boot report");
 	DeleteFileA(mc::StatePath());
+	// Fast GPU boot guard clearance: 5 healthy frames clear BootInProgress immediately without a 3000ms wait (#18).
+	ResetSentinelGlobalsForTest();
+	g_testTickMs = 1000u;
+	mc::SentinelBootBegin();
+	mc::SentinelSetPhase("INIT_D3D11");
+	mc::SentinelSetPhase("RUNNING_M4");
+	for (int f = 0; f < 5; ++f) mc::SentinelOnHealthyFrame();
+	Check(GetFileAttributesA(mc::StatePath()) == INVALID_FILE_ATTRIBUTES,
+	      "Boot guard must clear after 5 healthy frames without waiting 3000ms");
+	g_testTickMs = 0u;
+	DeleteFileA(mc::StatePath());
 	g_simulateGta10US = false;
 }
 

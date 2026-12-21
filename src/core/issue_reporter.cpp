@@ -176,7 +176,31 @@ std::string CollectModulesText()
 	return out;
 }
 
-std::string BuildSystemJson(const std::string &descUtf8)
+const char *DetectGameTagLocal()
+{
+	if (GetModuleHandleA("aggmain.asi") || GetModuleHandleA("azmp.dll") || GetModuleHandleA("_agghandling.asi"))
+		return "Amazing";
+	if (GetModuleHandleA("clientside.dll") || GetModuleHandleA("cohtml.WindowsDesktop.dll") || GetModuleHandleA("radmir-hudloader.asi"))
+		return "Radmir";
+	if (GetModuleHandleA("arizona.asi") || GetModuleHandleA("_chat.asi") || GetModuleHandleA("cef.asi") || GetModuleHandleA("vorbisHooked.dll"))
+		return "Arizona";
+	if (GetModuleHandleA("samp.dll") || GetModuleHandleA("SAMPFUNCS.asi"))
+		return "SAMP";
+	return "GTA_SP";
+}
+
+const char *ClassifyReportKind(const std::string &descUtf8, bool bootDiagOnly)
+{
+	if (descUtf8.rfind("[AUTO-CRASH]", 0) == 0)     return "crash";
+	if (descUtf8.rfind("[AUTO-HANG]", 0) == 0)      return "hang";
+	if (descUtf8.rfind("[AUTO-BOOT-FAIL]", 0) == 0) return "boot_fail";
+	if (descUtf8.rfind("[AUTO-DEGRADE]", 0) == 0)   return "degrade";
+	if (descUtf8.rfind("[AUTO-HITCH]", 0) == 0)     return "hitch";
+	if (descUtf8.rfind("[DEBUG]", 0) == 0)          return "debug";
+	return bootDiagOnly ? "boot_fail" : "manual";
+}
+
+std::string BuildSystemJson(const std::string &descUtf8, const char *kind = nullptr)
 {
 	GpuMeta gm{};
 	AcquireSRWLockShared(&g_metaLock);
@@ -198,11 +222,15 @@ std::string BuildSystemJson(const std::string &descUtf8)
 	const auto &d = Diag();
 
 	const std::string cpu = ReadCpuBrand();
+	const char *gameTag   = DetectGameTagLocal();
+	const char *kindTag   = (kind && kind[0]) ? kind : ClassifyReportKind(descUtf8, false);
 	char buf[2048];
 	_snprintf_s(
 		buf, sizeof(buf), _TRUNCATE,
 		"{\n"
 		"  \"build\": \"%s %s\",\n"
+		"  \"game\": \"%s\",\n"
+		"  \"kind\": \"%s\",\n"
 		"  \"description\": \"%s\",\n"
 		"  \"cpu\": \"%s\",\n"
 		"  \"cpuCores\": %u,\n"
@@ -226,6 +254,8 @@ std::string BuildSystemJson(const std::string &descUtf8)
 		"  \"diag\": {\"il\": %u, \"shd\": %u, \"tex\": %u, \"haz\": %u, \"rb\": %u, \"oom\": %u, \"dxgi\": %u}\n"
 		"}\n",
 		__DATE__, __TIME__,
+		gameTag,
+		kindTag,
 		JsonEscape(descUtf8).c_str(),
 		JsonEscape(cpu).c_str(),
 		static_cast<unsigned>(si.dwNumberOfProcessors),
@@ -417,7 +447,9 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 		Sleep(60); // brief settle for dump file flush
 	}
 
-	const std::string sysJson = BuildSystemJson(descUtf8);
+	const char *gameTag       = DetectGameTagLocal();
+	const char *kindTag       = ClassifyReportKind(descUtf8, false);
+	const std::string sysJson = BuildSystemJson(descUtf8, kindTag);
 	const std::string mods    = CollectModulesText();
 	const auto iniData        = ReadFileTail(IniPath(), 32u * 1024u);
 	const auto logData        = ReadFileTail(LogPath(), 128u * 1024u);
@@ -429,6 +461,10 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 	std::vector<uint8_t> body;
 	body.reserve(sysJson.size() + mods.size() + iniData.size() + logData.size() + dumpData.size() + 4096u);
 
+	AppendPart(body, boundary, "game", nullptr, "text/plain; charset=utf-8",
+	           reinterpret_cast<const uint8_t *>(gameTag), strlen(gameTag));
+	AppendPart(body, boundary, "kind", nullptr, "text/plain; charset=utf-8",
+	           reinterpret_cast<const uint8_t *>(kindTag), strlen(kindTag));
 	AppendPart(body, boundary, "description", nullptr, "text/plain; charset=utf-8",
 	           reinterpret_cast<const uint8_t *>(descUtf8.data()), descUtf8.size());
 	AppendPart(body, boundary, "system_json", "system.json", "application/json",
@@ -496,13 +532,7 @@ void IssueReportRecordGpuInfo(ID3D11Device *dev)
 
 const char *DetectGameTag()
 {
-	if (GetModuleHandleA("aggmain.asi") || GetModuleHandleA("azmp.dll"))
-		return "Amazing";
-	if (GetModuleHandleA("_chat.asi") || GetModuleHandleA("cef.asi") || GetModuleHandleA("vorbisHooked.dll"))
-		return "Arizona";
-	if (GetModuleHandleA("samp.dll"))
-		return "SAMP";
-	return "GTA_SP";
+	return DetectGameTagLocal();
 }
 
 uint64_t Fnv1a64(const char *s)
@@ -804,7 +834,9 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	const std::string desc(record.title);
 	const auto *trace = reinterpret_cast<const uint8_t *>(record.trace.data());
 	const auto bytes = record.trace.size();
-	const std::string sysJson = BuildSystemJson(desc);
+	const char *gameTag       = DetectGameTagLocal();
+	const char *kindTag       = ClassifyReportKind(desc, args.bootDiagOnly);
+	const std::string sysJson = BuildSystemJson(desc, kindTag);
 	const std::string mods    = CollectModulesText();
 	const auto iniData        = ReadFileTail(IniPath(), 32u * 1024u);
 
@@ -812,6 +844,10 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	std::vector<uint8_t> body;
 	body.reserve(sysJson.size() + mods.size() + iniData.size() + bytes * 2u + 4096u);
 
+	AppendPart(body, boundary, "game", nullptr, "text/plain; charset=utf-8",
+	           reinterpret_cast<const uint8_t *>(gameTag), strlen(gameTag));
+	AppendPart(body, boundary, "kind", nullptr, "text/plain; charset=utf-8",
+	           reinterpret_cast<const uint8_t *>(kindTag), strlen(kindTag));
 	AppendPart(body, boundary, "description", nullptr, "text/plain; charset=utf-8",
 	           reinterpret_cast<const uint8_t *>(desc.data()), desc.size());
 	AppendPart(body, boundary, "system_json", "system.json", "application/json",
@@ -885,15 +921,18 @@ void IssueReportUploadPendingCrashAsync()
 
 void IssueReportNotifyBootOrDegradeAsync(const char *tag, const char *reason)
 {
-	static std::atomic<bool> s_sent{ false };
-	if (!g_cfg.telemetry || s_sent.exchange(true, std::memory_order_acq_rel))
+	static std::atomic<bool> s_bootSent{ false };
+	static std::atomic<bool> s_degradeSent{ false };
+	const bool isBoot = tag && IsPriorBootDiagnostic(tag);
+	auto &flag = isBoot ? s_bootSent : s_degradeSent;
+	if (!g_cfg.telemetry || flag.exchange(true, std::memory_order_acq_rel))
 		return;
 	auto *args = new (std::nothrow) CrashUploadArgs();
 	if (!args) return;
 	memset(args, 0, sizeof(*args));
 	_snprintf_s(args->summary, sizeof(args->summary), _TRUNCATE, "%s %s",
 	            tag ? tag : "[AUTO-DIAG]", reason ? reason : "degraded");
-	args->fromNextBoot = tag && IsPriorBootDiagnostic(tag);
+	args->fromNextBoot = isBoot;
 	args->bootDiagOnly = true;
 	HANDLE th = CreateThread(nullptr, 0, &CrashReportWorkerProc, args, 0, nullptr);
 	if (th) {
