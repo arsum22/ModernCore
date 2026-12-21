@@ -222,6 +222,7 @@ public:
 	};
 	const CpuHiZSnapshot &GetCpuHiZ() const { return m_cpuHiZ; }
 
+	ID3D11ShaderResourceView *BuildMippedCopy(ID3D11ShaderResourceView *src, uint32_t w, uint32_t h) { return m_texPool.BuildMippedCopy(src, w, h); }
 	bool Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu = false,
 	          bool isLowEndIgpu = false, bool compactTexPool = false);
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp, ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs) { m_texPool.SetMipGenPipeline(vs, ps, smp, bs, ds, rs); }
