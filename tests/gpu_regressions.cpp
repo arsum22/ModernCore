@@ -69,6 +69,7 @@ void ShaderCacheFlush() {}
 #include "../src/gfx/d3d11_shaders.cpp"
 #include "../src/gfx/d3d11_shader_transpile.cpp"
 #include "../src/gfx/hbao_pass.cpp"
+#include "core/math_consts.h"
 
 namespace {
 
@@ -571,8 +572,8 @@ void TestSuiteDE_RadarStencilAndGamma(ID3D11Device *dev, ID3D11DeviceContext *ct
 	// Build 32-segment circle in NDC (radius 0.7 -> covers center, leaves all 4 corners outside!)
 	std::vector<mc::gfx::HudTileVert> disc;
 	for (int i = 0; i < 32; ++i) {
-		const float a0 = static_cast<float>(i) * (6.2831853f / 32.0f);
-		const float a1 = static_cast<float>(i + 1) * (6.2831853f / 32.0f);
+		const float a0 = static_cast<float>(i) * (mc::math::kTwoPi / 32.0f);
+		const float a1 = static_cast<float>(i + 1) * (mc::math::kTwoPi / 32.0f);
 		disc.push_back({ 0.0f, 0.0f, 0.5f, 0.5f });
 		disc.push_back({ cosf(a0) * 0.7f, sinf(a0) * 0.7f, 0.5f, 0.5f });
 		disc.push_back({ cosf(a1) * 0.7f, sinf(a1) * 0.7f, 0.5f, 0.5f });

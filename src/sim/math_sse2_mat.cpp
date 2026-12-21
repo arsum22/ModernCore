@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::sim {
 
@@ -59,7 +60,7 @@ inline void StoreVec3(float *dst, __m128 v)
 inline void FastSinCos(float a, float &s, float &c)
 {
 	if (a == 0.0f) { s = 0.0f; c = 1.0f; return; }
-	static constexpr float kTwoOverPi  = 0.63661977236758134308f;
+	static constexpr float kTwoOverPi  = mc::math::kTwoOverPi;
 	static constexpr float kPiOver2Hi  = 1.5707962512969970703125f;
 	static constexpr float kPiOver2Lo  = 7.54978941586159635335207e-8f;
 	static constexpr float kPiOver2Lo2 = 5.39030252995776476554468e-15f;
@@ -198,14 +199,14 @@ void __fastcall HkSlerp(float *self, void *, const float *from, const float *to,
 		self[0] = to[0]; self[1] = to[1]; self[2] = to[2]; self[3] = to[3];
 		return;
 	}
-	if (!(halftheta > 0.0f && halftheta <= 3.14159274f && t >= 0.0f && t <= 1.0f)) {
+	if (!(halftheta > 0.0f && halftheta <= mc::math::kPi && t >= 0.0f && t <= 1.0f)) {
 		reinterpret_cast<void(__thiscall *)(float *, const float *, const float *, float, float, float)>(g_slerpOrig)(
 			self, from, to, halftheta, sinInv, t);
 		return;
 	}
 	float a = 0.0f, b = 0.0f;
-	if (halftheta > 1.57079637f) {
-		const float th = 3.14159274f - halftheta;
+	if (halftheta > mc::math::kHalfPi) {
+		const float th = mc::math::kPi - halftheta;
 		a = SinPoly((1.0f - t) * th) * sinInv;
 		b = -(SinPoly(th * t) * sinInv);
 	} else {
@@ -311,10 +312,10 @@ bool __fastcall HkAnimNodeUpdate(uint8_t *node, void *, Vec3 *outTrans, float *o
 		__m128 qRes;
 		if (ht == 0.0f) {
 			qRes = _mm_loadu_ps(qA);
-		} else if (ht > 0.0f && ht <= 3.14159274f && t >= 0.0f && t <= 1.0f) {
+		} else if (ht > 0.0f && ht <= mc::math::kPi && t >= 0.0f && t <= 1.0f) {
 			float a, b;
-			if (ht > 1.57079637f) {
-				const float th = 3.14159274f - ht;
+			if (ht > mc::math::kHalfPi) {
+				const float th = mc::math::kPi - ht;
 				a = SinPoly((1.0f - t) * th) * si;
 				b = -(SinPoly(th * t) * si);
 			} else {

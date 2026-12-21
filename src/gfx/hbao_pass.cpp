@@ -95,7 +95,7 @@ float InterleavedGradNoise(float2 px) {
 
 float FastAcos(float x) {
 	float ax = abs(clamp(x, -1.0, 1.0));
-	float res = -0.156583 * ax + 1.5707963;
+	float res = -0.156583 * ax + 1.5707963267948966;
 	res *= sqrt(1.0 - ax);
 	return (x >= 0.0) ? res : (3.14159265 - res);
 }
@@ -207,7 +207,7 @@ float4 ComputeGtao(float2 svPos, int numSlices, int numSteps) {
 
 		// True hemisphere bounds with subtle ~3.1 deg tangent bias (prevents low-poly GTA road acne
 		// while preserving crisp contact shadows under tires/feet/curbs even on distant grazing roads).
-		static const float kHalfPi = 1.5707963;
+		static const float kHalfPi = 1.5707963267948966;
 		float hNegMin    = clamp(nAngle - (kHalfPi - 0.055), -kHalfPi, 0.0);
 		float hPosMax    = clamp(nAngle + (kHalfPi - 0.055),  0.0, kHalfPi);
 		float initCosPos = cos(hPosMax);

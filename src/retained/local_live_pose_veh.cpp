@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::retained {
 namespace {
@@ -227,7 +228,7 @@ void QuatDeltaVecDegInternal(const float cur[4], const float prev[4], float outV
 	if (w < 0.0f) { x = -x; y = -y; z = -z; w = -w; }
 	if (w > 1.0f) w = 1.0f;
 	outVec[0] = x; outVec[1] = y; outVec[2] = z;
-	outDeg = 2.0f * acosf(w) * 57.2957795f;
+	outDeg = 2.0f * acosf(w) * mc::math::kRadToDeg;
 }
 
 void MatrixToQuatPosScaleInternal(const rw::RwMatrix &m, float outPos[3], float outQuat[4], float outScale[3], bool &outFlipped)

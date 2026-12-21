@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string>
 #include <vector>
+#include "../core/math_consts.h"
 
 namespace mc::ui::detail {
 
@@ -85,7 +86,7 @@ bool PointInStar5(float u, float v, float cx, float cy, float rOuter, float rotR
 	if (r > rOuter) return false;
 	const float rInner = rOuter * 0.382f;
 	if (r <= rInner) return true;
-	constexpr float kPi = 3.14159265f;
+	constexpr float kPi = mc::math::kPi;
 	float ang = fmodf(atan2f(ay, ax) - rotRad + 8.0f * kPi, 2.0f * kPi);
 	const float sector = 2.0f * kPi / 5.0f;
 	float local = fmodf(ang, sector);
@@ -123,7 +124,7 @@ void SampleFlagRgb(int flagIdx, float u, float v, float &r, float &g, float &b)
 		return;
 	}
 	r = 222.0f; g = 41.0f; b = 16.0f;
-	constexpr float kTop = -1.5707963f;
+	constexpr float kTop = -mc::math::kHalfPi;
 	const bool star = PointInStar5(u, v, 0.17f, 0.27f, 0.135f, kTop) ||
 	                  PointInStar5(u, v, 0.34f, 0.11f, 0.048f, kTop + 0.4f) ||
 	                  PointInStar5(u, v, 0.41f, 0.21f, 0.048f, kTop + 0.8f) ||

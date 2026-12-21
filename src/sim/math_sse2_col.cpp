@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include "../core/math_consts.h"
 
 namespace mc::sim {
 
@@ -494,7 +495,7 @@ bool __cdecl HkTestSphereBox(const ColSphereMin *s, const ColBox *b)
 
 inline void FastSinCosBox(float a, float &s, float &c)
 {
-	static constexpr float kTwoOverPi  = 0.63661977236758134308f;
+	static constexpr float kTwoOverPi  = mc::math::kTwoOverPi;
 	static constexpr float kPiOver2Hi  = 1.5707962512969970703125f;
 	static constexpr float kPiOver2Lo  = 7.54978941586159635335207e-8f;
 	static constexpr float kPiOver2Lo2 = 5.39030252995776476554468e-15f;

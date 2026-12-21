@@ -30,6 +30,7 @@
 #include "core/config.h"
 #include "core/debug_diag.h"
 #include "core/debug_session.h"
+#include "core/math_consts.h"
 #include "core/debug_session_cam_deep.h"
 #include "core/log.h"
 #include "core/render_debug.h"
@@ -319,7 +320,7 @@ void EmitGtaRadarMask(mc::gfx::FrameCmdBuffer &buf)
 
 	// Step 2: 4 outer corners -> NearScreenZ (0.0f -> RevZ 1.0f)
 	static constexpr float kCorners[4][2] = { { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f }, { -1.0f, -1.0f } };
-	static constexpr float kHalfPi = 1.57079632679f;
+	static constexpr float kHalfPi = mc::math::kHalfPi;
 	for (int c = 0; c < 4; ++c) {
 		RhwVert fan[8]{};
 		fan[0] = { kCx + kCorners[c][0] * kR, kCy + kCorners[c][1] * kR, 0.0f, 1.111f, 0x00000000u };

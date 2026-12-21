@@ -2,10 +2,11 @@
 #include <cstdio>
 #include "sim/replay_frustum.h"
 #include "input/camera_mode.h"
+#include "core/math_consts.h"
 
 namespace {
 mc::sim::ReplayFrustum g_wide;
-constexpr float kRad = 3.14159265f / 180.0f;
+constexpr float kDegToRad = mc::math::kDegToRad;  // was named kRad: the value is pi/180, degrees to radians
 int g_failures = 0;
 
 void Check(bool ok, const char *reason)
@@ -18,15 +19,15 @@ void Check(bool ok, const char *reason)
 
 void Scan(float yaw, uint32_t simHz = 100, bool retained = true, bool replay = true)
 {
-	g_wide.Update(simHz, retained, replay, sinf(yaw * kRad), cosf(yaw * kRad));
+	g_wide.Update(simHz, retained, replay, sinf(yaw * kDegToRad), cosf(yaw * kDegToRad));
 }
 
 bool CoversBuilding(float bearing)
 {
 	// A 10 m wide facade on the live view axis, 80 m from the capture camera, 70 degree FOV.
-	const float forward = 80.0f * cosf(bearing * kRad);
-	const float side = 80.0f * sinf(fabsf(bearing) * kRad);
-	const float planeDistance = side * cosf(35.0f * kRad) - forward * sinf(35.0f * kRad);
+	const float forward = 80.0f * cosf(bearing * kDegToRad);
+	const float side = 80.0f * sinf(fabsf(bearing) * kDegToRad);
+	const float planeDistance = side * cosf(35.0f * kDegToRad) - forward * sinf(35.0f * kDegToRad);
 	return planeDistance <= g_wide.ExpandedRadius(5.0f, forward);
 }
 }
