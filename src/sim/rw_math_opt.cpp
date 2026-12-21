@@ -4,6 +4,7 @@
 #include "../core/gta_addrs.h"
 #include "../core/job_system.h"
 #include "../core/log.h"
+#include "../core/math_consts.h"
 #include "../core/patch.h"
 #include "../core/rw_types.h"
 
@@ -12,7 +13,6 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc::sim {
 
@@ -414,7 +414,7 @@ __forceinline void FastSinCosRad(float x, float &outSin, float &outCos) noexcept
 
 RwMat *__cdecl HkRwMatrixRotate(RwMat *mat, const Vec3 *axis, float angleDeg, uint32_t combineOp)
 {
-	constexpr float kDegToRad = 0.017453292519943295f;
+	constexpr float kDegToRad = mc::math::kDegToRad;
 	const float ax = axis->x, ay = axis->y, az = axis->z;
 	const float lenSq = ax * ax + ay * ay + az * az;
 	const float invLen = (lenSq > 0.0f) ? (1.0f / _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(lenSq)))) : 0.0f;

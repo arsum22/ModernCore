@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session_cam_deep.h"
 #include "debug_session.h"
+#include "math_consts.h"
 
 #include <atomic>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc {
 

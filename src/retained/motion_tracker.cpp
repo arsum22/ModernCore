@@ -6,12 +6,12 @@
 #include "../core/config.h"
 #include "../core/debug_session.h"
 #include "../core/gta_addrs.h"
+#include "../core/math_consts.h"
 #include "../gfx/d3d11_device9.h"
 
 #include <math.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc::retained {
 

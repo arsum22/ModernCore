@@ -5,6 +5,7 @@
 #include "../core/debug_session.h"
 #include "../core/debug_session_cam_deep.h"
 #include "../core/gta_addrs.h"
+#include "../core/math_consts.h"
 #include "../core/patch.h"
 #include "../core/rw_types.h"
 #include "../core/samp_detect.h"
@@ -15,7 +16,6 @@
 #include <math.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc::input {
 

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
+#include "math_consts.h"
 
 #include <windows.h>
 
@@ -10,7 +11,6 @@
 #include <memory>
 #include <new>
 #include <type_traits>
-#include "../core/math_consts.h"
 
 namespace mc {
 

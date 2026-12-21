@@ -8,6 +8,7 @@
 #include "../input/camera_mode.h"
 #include "../core/debug_activity.h"
 #include "../core/log.h"
+#include "../core/math_consts.h"
 #include "../core/patch.h"
 #include "../core/sentinel.h"
 
@@ -16,7 +17,6 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc::sim {
 

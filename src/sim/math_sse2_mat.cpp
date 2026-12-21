@@ -2,6 +2,7 @@
 #include "math_sse2.h"
 
 #include "../core/log.h"
+#include "../core/math_consts.h"
 #include "../core/patch.h"
 
 #include <immintrin.h>
@@ -9,7 +10,6 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc::sim {
 

@@ -2,6 +2,7 @@
 #include "camera_debug.h"
 #include "../core/config.h"
 #include "../core/log.h"
+#include "../core/math_consts.h"
 #include "../core/render_debug.h"
 #include "../core/samp_detect.h"
 #include "../sim/subtick_engine.h"
@@ -11,7 +12,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc::input {
 

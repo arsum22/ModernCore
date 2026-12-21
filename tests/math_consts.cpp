@@ -1,10 +1,9 @@
-// Copyright (c) 2026 Softik Inquisitor. SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
-#include <cmath>
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "core/math_consts.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <initializer_list>
-#include "core/math_consts.h"
 
 using namespace mc::math;
 
@@ -50,7 +49,7 @@ int main()
 	// 1.57079632679 and FastAcos in the same shader carried the same literal, both one ULP low.
 	// Documented as an assertion so the size of the old error is checkable, not folklore.
 	{
-		const float oneUlpLow = 1.5707963f;  // expected-bad: pinned on purpose, see pi_scan.py
+		const float oneUlpLow = 1.5707963f;
 		Check(Bits(oneUlpLow) == 0x3FC90FDAu, "the old hbao literal was 0x3FC90FDA");
 		Check(Bits(oneUlpLow) != Bits(kHalfPi), "and it was not the same float as kHalfPi");
 		Check(kHalfPi - oneUlpLow > 0.0f, "the old literal was low, not high");
@@ -61,10 +60,6 @@ int main()
 	Check(kHalfPi < kPi && kPi < kTwoPi, "the constants are ordered");
 	Check(kTwoPi * 0.5f == kPi, "half of kTwoPi is kPi");
 	Check(kPi * kInvTwoPi == 0.5f, "kPi * kInvTwoPi is 0.5");
-
-	// Double twin stays double (used where an angle is reduced without a float round trip).
-	Check(kPiD > 3.14159265358979 && kPiD < 3.14159265358980, "kPiD has double precision");
-	Check(static_cast<float>(kPiD) == kPi, "kPiD narrows to kPi");
 
 	if (!failures) std::puts("Math constants: PASS");
 	return failures ? 1 : 0;

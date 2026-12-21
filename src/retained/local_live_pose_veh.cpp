@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained/local_live_pose.h"
 
+#include "core/math_consts.h"
 #include "core/patch.h"
 
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
-#include "../core/math_consts.h"
 
 namespace mc::retained {
 namespace {

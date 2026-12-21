@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "overlay_renderer_internal.h"
 #include "../core/config.h"
+#include "../core/math_consts.h"
 
 #include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <string>
 #include <vector>
-#include "../core/math_consts.h"
 
 namespace mc::ui::detail {
 
