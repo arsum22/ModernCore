@@ -117,6 +117,9 @@ public:
 	                                   ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
 	                                   uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times = nullptr,
 	                                   bool allowInterleave = true);
+	bool            ExecuteBufReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
+	                                      ID3D11Buffer *buf, uint32_t size, uint8_t *dst,
+	                                      ReadbackTimes *times = nullptr);
 	bool            CheckHeartbeatStalled() const;
 	void            ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv,
 	                                        SyncTaskFn afterFn = nullptr, void *afterUser = nullptr);
@@ -164,8 +167,9 @@ private:
 
 	static DWORD WINAPI ThreadEntry(LPVOID param);
 	void ThreadLoop();
+	void OnRenderThreadCrash(DWORD exCode);
 	void RenderHeartbeat();
-	bool CreateSwapChainAndBackbuffer(UINT w, UINT h);
+	bool CreateSwapChainAndBackbuffer(UINT w, UINT h, HRESULT *outHr = nullptr);
 	void ReleaseBackbuffer();
 	void AcquireBackbuffer();
 	bool PauseForMainThreadSwapOp();
@@ -214,7 +218,8 @@ private:
 	bool                    m_hasWaitableLatency  = false;
 	bool                    m_lastPresentDirectBb = false;
 	float                   m_presPaceDelayMs     = 0.0f;
-	ReadbackStaging          m_rbStaging; // [RenderThread]
+	ReadbackStaging          m_rbStaging;    // [RenderThread]
+	BufferReadbackStaging    m_rbBufStaging; // [RenderThread]
 	std::atomic<bool>        m_trimReadback{false}; // [Atomic: SimThread->RenderThread]
 	ID3D11Texture2D        *m_msaaResolveTex      = nullptr;
 	ID3D11ShaderResourceView *m_msaaResolveSrv    = nullptr;

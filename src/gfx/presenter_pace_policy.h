@@ -338,8 +338,8 @@ struct VsyncLockRecoveryState {
 		                           fabsf(s.renderFps - monHzF * 0.50f) <= hzTol);
 		const bool  fpsAtHz     = fpsAtFullHz || fpsAtFracHz;
 		const bool  gpuNotBound = (s.lastGpuMs <= 0.0f || s.lastGpuMs < periodMs * 0.85f);
-		const bool  waitBlocked = (s.emaPresMs >= (std::max)(4.5f, periodMs * 0.30f)) ||
-		                          (s.emaPaceWaitMs >= (std::max)(6.5f, periodMs * 0.55f) &&
+		const bool  waitBlocked = (s.emaPresMs >= (std::max)(1.0f, periodMs * 0.30f)) ||
+		                          (s.emaPaceWaitMs >= (std::max)(1.5f, periodMs * 0.55f) &&
 		                           (s.lastGpuMs <= 0.0f || s.emaPaceWaitMs > s.lastGpuMs * 1.15f));
 
 		if (!fpsAtHz || !gpuNotBound || !waitBlocked) {

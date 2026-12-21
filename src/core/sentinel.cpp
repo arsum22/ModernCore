@@ -284,6 +284,24 @@ void SentinelStepDown(const char *reason)
 	IssueReportNotifyBootOrDegradeAsync("[AUTO-DEGRADE]", reason ? reason : "stepdown");
 }
 
+void SentinelStepDownTo(DegradeLevel targetLevel, const char *reason)
+{
+	const uint32_t target = static_cast<uint32_t>(targetLevel);
+	AcquireSRWLockExclusive(&g_sentinelLock);
+	const uint32_t cur = g_level.load(std::memory_order_acquire);
+	if (cur <= target) {
+		ReleaseSRWLockExclusive(&g_sentinelLock);
+		return;
+	}
+	g_level.store(target, std::memory_order_release);
+	WriteStateFile(g_bootArmed && !g_bootCleared);
+	ReleaseSRWLockExclusive(&g_sentinelLock);
+
+	RecordLifecycle(LifecycleEvent::Degrade, cur, target);
+	LogWarn("Degrade L%u -> L%u: %s", cur, target, reason ? reason : "fault");
+	IssueReportNotifyBootOrDegradeAsync("[AUTO-DEGRADE]", reason ? reason : "stepdown");
+}
+
 void SentinelDisableQuiet()
 {
 	AcquireSRWLockExclusive(&g_sentinelLock);

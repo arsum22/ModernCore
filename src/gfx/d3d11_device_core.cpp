@@ -926,7 +926,9 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	}
 
 	const bool minimized = (m_hwnd && IsIconic(m_hwnd) != FALSE);
+	AcquireSRWLockExclusive(&m_statsLock);
 	m_lastStats = m_curStats;
+	ReleaseSRWLockExclusive(&m_statsLock);
 	m_curStats  = {};
 	const uint64_t curFrameId = m_frameId.load(std::memory_order_relaxed);
 	if (m_simViewPublishFn)

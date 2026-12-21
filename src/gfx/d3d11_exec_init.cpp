@@ -222,9 +222,13 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	                            IsModernIntelGen12Plus(adDid);
 	m_isLowEndIgpu = !m_isDiscreteGpu && !modernIntelGfx && (adVid == 0x8086u || adVramMb < 512u);
 	if (m_isLowEndIgpu) m_anisoTier = 0u;
+	// Intel 128 MB FL 11.1 iGPUs (Iris Xe / UHD) and low-VRAM AMD APUs hit 0x887A0020 TDR / 60-75ms AllocBucket
+	// stalls under 32-bit VA pressure when TexArrayPool allocates 256-512 slice buckets: force compact buckets on
+	// every non-discrete <=256 MB iGPU without disabling RetainedGpu or touching discrete FL 11.0 hardware GPUs.
+	const bool compactTexPool = m_isLowEndIgpu || (!m_isDiscreteGpu && adVramMb <= 256u);
 	const bool skipRetainedLegacyIntel = (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1 && adVramMb <= 64u);
 	m_retainedReady = !IsD3d11UsingWineD3d() && !skipRetainedLegacyIntel &&
-	                  m_retained.Init(m_dev, m_ctx, m_isVirtualGpu || m_isAppleMetal, m_isLowEndIgpu);
+	                  m_retained.Init(m_dev, m_ctx, m_isVirtualGpu || m_isAppleMetal, m_isLowEndIgpu, compactTexPool);
 	if (m_retainedReady) m_retained.SetMipGenPipeline(m_shaders.vsBlit, m_shaders.psBlit, m_blitPointSmp, m_blitBlend, m_blitDs, m_blitRast); m_worldText.Init(m_dev, m_isVirtualGpu || m_isAppleMetal);
 	m_hbao.Init(m_dev);
 	m_world2d.Init(m_dev);

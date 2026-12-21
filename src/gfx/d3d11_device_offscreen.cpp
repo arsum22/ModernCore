@@ -590,42 +590,18 @@ bool ProxyD3D11Device9::ReadbackBufferToCpu(ID3D11Buffer *buf, uint32_t size, co
 		DebugSessionRecordReadback(kind == ReadbackKind::Vertex ? "VertexBuffer" : "IndexBuffer", size, 1, 0, 0);
 	const bool timed = isSim && QueryPerformanceCounter(&start);
 	struct BufRbCtx {
-		ID3D11Buffer *src;
-		uint32_t      size;
-		uint8_t      *dst;
-		bool          ok;
-		ReadbackTimes *times;
-	} rctx{ buf, size, outCpu.data(), false, timed ? &times : nullptr };
+		D3D11Presenter *pres;
+		ID3D11Buffer   *src;
+		uint32_t        size;
+		uint8_t        *dst;
+		bool            ok;
+		ReadbackTimes  *times;
+	} rctx{ &m_presenter, buf, size, outCpu.data(), false, timed ? &times : nullptr };
 
 	auto doCopy = [](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 		auto *c = static_cast<BufRbCtx *>(u);
-		if (!dev || !dctx || !c->src || !c->dst || c->size == 0u) return;
-		D3D11_BUFFER_DESC srcDesc{};
-		c->src->GetDesc(&srcDesc);
-		const uint32_t copyBytes = (std::min)(c->size, srcDesc.ByteWidth);
-		if (copyBytes == 0u) return;
-		// Match srcDesc.ByteWidth (16-byte rounded) and copy explicit [0..copyBytes) via CopySubresourceRegion:
-		// D3D11 CopyResource silently NO-OPs when staging ByteWidth != src ByteWidth, returning VRAM garbage!
-		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth      = (copyBytes + 15u) & ~15u;
-		bd.Usage          = D3D11_USAGE_STAGING;
-		bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		ID3D11Buffer *stg = nullptr;
-		if (FAILED(dev->CreateBuffer(&bd, nullptr, &stg)) || !stg) return;
-		D3D11_BOX srcBox{ 0u, 0u, 0u, copyBytes, 1u, 1u };
-		LARGE_INTEGER t{};
-		if (c->times && QueryPerformanceCounter(&t)) c->times->beforeCopy = t.QuadPart;
-		dctx->CopySubresourceRegion(stg, 0u, 0u, 0u, 0u, c->src, 0u, &srcBox);
-		D3D11_MAPPED_SUBRESOURCE ms{};
-		if (c->times && QueryPerformanceCounter(&t)) c->times->mapBegin = t.QuadPart;
-		const HRESULT mapped = dctx->Map(stg, 0, D3D11_MAP_READ, 0, &ms);
-		if (c->times && QueryPerformanceCounter(&t)) c->times->mapEnd = t.QuadPart;
-		if (SUCCEEDED(mapped) && ms.pData) {
-			memcpy(c->dst, ms.pData, copyBytes);
-			dctx->Unmap(stg, 0);
-			c->ok = true;
-		}
-		stg->Release();
+		if (!c || !c->pres) return;
+		c->ok = c->pres->ExecuteBufReadbackNow(dev, dctx, c->src, c->size, c->dst, c->times);
 	};
 
 	const uint64_t curFrame = m_frameId.load(std::memory_order_relaxed);

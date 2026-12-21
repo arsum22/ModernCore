@@ -720,7 +720,7 @@ bool HasGlobalGraphicOverhaulMod(uint64_t frameId)
 	s_lastCheckFrm = frameId;
 	static constexpr const char *kOverhaulMods[] = {
 		"skygfx.asi", "skygfx_extended.asi", "SkyGfxExtended.asi",
-		"ps2reflections.asi", "enbseries.asi", "d3d9_enb.dll",
+		"ImVehFt.asi", "ps2reflections.asi", "enbseries.asi", "d3d9_enb.dll",
 		"sa_directx.asi", "RenderHook.asi",
 	};
 	for (const char *mod : kOverhaulMods) {

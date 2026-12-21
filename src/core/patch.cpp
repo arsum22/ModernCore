@@ -206,6 +206,7 @@ bool PatchBytes(uintptr_t addr, const void *expect, const void *data, size_t n)
 			memcpy(reinterpret_cast<void *>(addr), data, n);
 		}
 		VirtualProtect(reinterpret_cast<void *>(addr), n, oldProt, &oldProt);
+		if (auto cb = g_patchProtRestoreCb.load(std::memory_order_acquire)) cb(addr, n);
 		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(addr), n);
 		return true;
 	} __except (EXCEPTION_EXECUTE_HANDLER) {

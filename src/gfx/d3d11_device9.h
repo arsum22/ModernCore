@@ -395,7 +395,12 @@ public:
 		return (p == BringupStage::kComplete) ? m_ownFailStage : p;
 	}
 	bool                 IsRetainedReady() const { return m_presenter.IsRetainedReady(); }
-	FrameDrawStats       LastFrameDrawStats() const { return m_lastStats; }
+	FrameDrawStats       LastFrameDrawStats() const {
+		AcquireSRWLockShared(&m_statsLock);
+		const FrameDrawStats snap = m_lastStats;
+		ReleaseSRWLockShared(&m_statsLock);
+		return snap;
+	}
 	void                 DrainStaticTexUploads() { m_presenter.DrainStaticUploadsSync(); }
 	bool                 ReclaimSurfaceCpuWriteAccess(D11Surface9 *surf, bool needNewAlloc, bool wantZero = false);
 	bool                 ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bool needNewAlloc, bool wantZero, bool allowFlushMainCmd);
@@ -639,6 +644,7 @@ private:
 	bool CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 *dst, FrameCmdBuffer *&outCmd);
 	bool TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t w, uint32_t h, uint32_t rbPitch, uint8_t *rbDst,
 	                                 bool &outOk, ReadbackTimes *times);
+	mutable SRWLOCK           m_statsLock = SRWLOCK_INIT;
 	FrameDrawStats            m_curStats{};
 	FrameDrawStats            m_lastStats{};
 

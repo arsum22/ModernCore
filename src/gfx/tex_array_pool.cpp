@@ -101,12 +101,12 @@ bool TexArrayPool::AllocBucket(Bucket &b)
 	uint32_t cap = 16u;
 	if (isBC) {
 		const bool isBc1 = (b.key.fmt == DXGI_FORMAT_BC1_UNORM);
-		if (b.key.w <= 128u && b.key.h <= 128u)      cap = m_compact ? 256u : 512u;
-		else if (b.key.w <= 256u && b.key.h <= 256u) cap = m_compact ? 128u : 256u;
+		if (b.key.w <= 128u && b.key.h <= 128u)      cap = m_compact ? 128u : 512u;
+		else if (b.key.w <= 256u && b.key.h <= 256u) cap = m_compact ? 64u  : 256u;
 		else if (b.key.w <= 512u && b.key.h <= 512u) cap = m_compact ? 32u  : (isBc1 ? 128u : 64u);
 		else                                         cap = (!m_compact && isBc1) ? 32u : 16u;
 	} else {
-		cap = (b.key.w <= 256u && b.key.h <= 256u) ? (m_compact ? 32u : 64u) : 16u;
+		cap = (b.key.w <= 256u && b.key.h <= 256u) ? (m_compact ? 16u : 64u) : 16u;
 	}
 
 	LARGE_INTEGER t0{}, t1{}, fq{};

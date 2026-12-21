@@ -104,7 +104,7 @@ void TexArrayPool::SetMipGenPipeline(ID3D11VertexShader *, ID3D11PixelShader *, 
 
 // Minimal RetainedGpuRenderer harness that initializes the REAL motion delta GPU ring via InitMotionResources()
 // and delegates BeginFrame motion state so WARP tests exercise real VsFfp3D t7 passthrough motion!
-bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu, bool)
+bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu, bool, bool)
 {
 	m_dev = dev;
 	m_ctx = ctx;

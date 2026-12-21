@@ -59,4 +59,41 @@ private:
 	DXGI_FORMAT m_format = DXGI_FORMAT_UNKNOWN; // [RenderThread]
 };
 
+class BufferReadbackStaging {
+public:
+	BufferReadbackStaging() = default;
+	~BufferReadbackStaging() { Clear(); }
+	BufferReadbackStaging(const BufferReadbackStaging &) = delete;
+	BufferReadbackStaging &operator=(const BufferReadbackStaging &) = delete;
+
+	ID3D11Buffer *Get() const { return m_buffer; }
+
+	void Clear()
+	{
+		if (m_buffer) m_buffer->Release();
+		m_buffer = nullptr;
+		m_capacity = 0u;
+	}
+
+	bool Ensure(ID3D11Device *dev, uint32_t bytes)
+	{
+		if (!dev || bytes == 0u) return false;
+		const uint32_t aligned = (bytes + 15u) & ~15u;
+		if (m_buffer && m_capacity >= aligned) return true;
+		Clear();
+		const uint32_t allocBytes = (aligned < 65536u) ? 65536u : aligned;
+		D3D11_BUFFER_DESC bd{};
+		bd.ByteWidth      = allocBytes;
+		bd.Usage          = D3D11_USAGE_STAGING;
+		bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		if (FAILED(dev->CreateBuffer(&bd, nullptr, &m_buffer)) || !m_buffer) return false;
+		m_capacity = allocBytes;
+		return true;
+	}
+
+private:
+	ID3D11Buffer *m_buffer   = nullptr; // [RenderThread]
+	uint32_t      m_capacity = 0u;      // [RenderThread]
+};
+
 } // namespace mc::gfx

@@ -1175,7 +1175,8 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		              static_cast<unsigned>(surf->Desc().Format),
 		              (surf == m_mainColor) ? 1 : 0);
 	}
-	RecordLifecycle(LifecycleEvent::F8Readback, surf->Desc().Width, surf->Desc().Height);
+	RecordLifecycle((surf == m_mainColor) ? LifecycleEvent::F8Readback : LifecycleEvent::CpuReadback,
+	                surf->Desc().Width, surf->Desc().Height);
 
 	auto &out = cpuDestination ? *cpuDestination : *surf;
 	if (!out.EnsureCpuBuf() && !ReclaimSurfaceCpuWriteAccessLocked(&out, true, false, !frontBuffer))

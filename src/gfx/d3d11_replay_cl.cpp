@@ -929,6 +929,7 @@ bool D3D11Executor::FinishReplayClRecordCtx(const FrameCmdBuffer &buf, const Mai
 		m_replayClCfK[0] = mtInfo.cfFold.kRgb[0]; m_replayClCfK[1] = mtInfo.cfFold.kRgb[1]; m_replayClCfK[2] = mtInfo.cfFold.kRgb[2];
 		uint32_t mapCnt = 0u;
 		if (!UploadReplayClCbs(liveViewOverride, projScale, radarDYaw, m_subTickBackAlpha, true, buf.FrameSeq(), mapCnt)) {
+			AbortReplayCl("cbUpload");
 			InvalidateReplayCl();
 			m_replayClFailedSeq = buf.FrameSeq();
 			InvalidateBindCache();

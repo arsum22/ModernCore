@@ -600,7 +600,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		vs.allowTearing   = g_cfg.allowTearing;
 		vs.swapHasTearing = m_swapChainHasTearing;
 		vs.isUserWindowed = m_userWindowed.load(std::memory_order_relaxed);
-		vs.isVirtualGpu          = IsVirtualGpu();
+		vs.isVirtualGpu          = IsVirtualGpu() || m_legacySwapChain || SentinelLevel() <= DegradeLevel::kL2Passthrough;
 		vs.cameraInterp          = g_cfg.cameraInterp;
 		vs.externalOverlayActive = m_fseOverlayActive.load(std::memory_order_acquire) || m_fseExternalDrop.load(std::memory_order_acquire);
 		const VsyncRecoverAction vAct = m_vsyncRecover.Evaluate(vs);
@@ -926,22 +926,31 @@ bool D3D11Presenter::RecreateSwapChainMain()
 	if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&newFac))) && newFac) { if (m_factory) m_factory->Release(); m_factory = newFac; }
 	const UINT rw = m_recreateW ? m_recreateW : (std::max)(m_swapW, 64u);
 	const UINT rh = m_recreateH ? m_recreateH : (std::max)(m_swapH, 64u);
-	const bool ok = CreateSwapChainAndBackbuffer(rw, rh);
+	HRESULT scHr = S_OK;
+	const bool ok = CreateSwapChainAndBackbuffer(rw, rh, &scHr);
+	const HRESULT devReason = (!ok && m_dev) ? m_dev->GetDeviceRemovedReason() : S_OK;
+	const bool devLost = !ok && (IsSwapChainDeviceLoss(scHr) || FAILED(devReason));
 	if (ok) {
 		m_swapW = rw;
 		m_swapH = rh;
 		m_recreateW = m_recreateH = 0;
-	} else {
+	} else if (!devLost) {
 		m_needSwapRecreate.store(true, std::memory_order_release);
 	}
 	ResumeFromMainThreadSwapOp();
 	if (ok) { m_swapRecreateFailCnt = 0u; LogInfo("D3D11Presenter: swapchain recreated after display/MUX switch (%ux%u)", rw, rh); }
-	else {
+	else if (devLost) {
+		HandleDeviceLoss("RecreateSwapChain", scHr, FAILED(devReason) ? devReason : scHr);
+	} else {
 		const uint64_t nowMs = GetTickCount64();
 		if (nowMs - m_swapRecreateLastFailMs > 10000ull) m_swapRecreateFailCnt = 0u;
 		m_swapRecreateLastFailMs = nowMs;
-		if (++m_swapRecreateFailCnt >= 3u) { m_deviceRemoved.store(true, std::memory_order_release); LogError("D3D11Presenter: swapchain recreate failed %u times", m_swapRecreateFailCnt); SentinelOnTdr(); }
-		else m_fseSyncDue.store(true, std::memory_order_release);
+		if (++m_swapRecreateFailCnt >= 3u) {
+			LogError("D3D11Presenter: swapchain recreate failed %u times (hr=0x%08X)", m_swapRecreateFailCnt, static_cast<unsigned>(scHr));
+			HandleDeviceLoss("RecreateSwapChain", scHr, FAILED(devReason) ? devReason : scHr);
+		} else {
+			m_fseSyncDue.store(true, std::memory_order_release);
+		}
 	}
 	return ok;
 }
@@ -1222,7 +1231,9 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				const uint64_t backoffMs = m_fseDropState.OnReentryFailed(nowMs);
 				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + backoffMs;
 				m_fseOverlayActive.store(true, std::memory_order_release);
-				if (entry.NeedsRecreate()) {
+				if (entry.DeviceLost()) {
+					NoteSwapChainLoss("EnterFSE", entry.LossHr());
+				} else if (entry.NeedsRecreate()) {
 					m_needSwapRecreate.store(true, std::memory_order_release);
 					m_fseSyncDue.store(true, std::memory_order_release);
 				}

@@ -910,8 +910,12 @@ using VirtualProtectFn = BOOL(WINAPI *)(LPVOID, SIZE_T, DWORD, PDWORD);
 
 VirtualProtectFn g_origVpAzmp = nullptr;
 VirtualProtectFn g_origVpSamp = nullptr;
+VirtualProtectFn g_origVpAgg  = nullptr;
+VirtualProtectFn g_origVpFv   = nullptr;
 HMODULE          g_vpHookedAzmp = nullptr;
 HMODULE          g_vpHookedSamp = nullptr;
+HMODULE          g_vpHookedAgg  = nullptr;
+HMODULE          g_vpHookedFv   = nullptr;
 SRWLOCK          g_vpCacheLock = SRWLOCK_INIT;
 RwxPageCache     g_vpRwxCache{};
 
@@ -951,6 +955,16 @@ BOOL WINAPI HkAzmpVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 BOOL WINAPI HkSampVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 {
 	return HkCachedVirtualProtect(g_origVpSamp, a, s, np, op);
+}
+
+BOOL WINAPI HkAggVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
+{
+	return HkCachedVirtualProtect(g_origVpAgg, a, s, np, op);
+}
+
+BOOL WINAPI HkFvVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
+{
+	return HkCachedVirtualProtect(g_origVpFv, a, s, np, op);
 }
 
 bool HookIatVirtualProtect(HMODULE hMod, VirtualProtectFn hkFn, VirtualProtectFn *outOrig)
@@ -1022,7 +1036,29 @@ bool InstallVirtualProtectRwxCache()
 			LogInfo("VirtualProtectRwxCache: active on samp.dll IAT (0 .text bytes touched)");
 		}
 	}
-	return any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr;
+	if (HMODULE hAgg = GetModuleHandleA("aggmain.asi"); hAgg && hAgg != g_vpHookedAgg) {
+		if (HookIatVirtualProtect(hAgg, &HkAggVirtualProtect, &g_origVpAgg)) {
+			g_vpHookedAgg = hAgg;
+			any = true;
+		}
+	}
+	if (HMODULE hFv = GetModuleHandleA("FramerateVigilante.SA.dll"); hFv && hFv != g_vpHookedFv) {
+		if (HookIatVirtualProtect(hFv, &HkFvVirtualProtect, &g_origVpFv)) {
+			g_vpHookedFv = hFv;
+			any = true;
+		}
+	}
+	const bool active = any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr;
+	if (active) SetPatchProtRestoreCallback(&InvalidateVirtualProtectRwxCache);
+	return active;
+}
+
+void InvalidateVirtualProtectRwxCache(uintptr_t addr, size_t size)
+{
+	if (!addr || size == 0u) return;
+	AcquireSRWLockExclusive(&g_vpCacheLock);
+	g_vpRwxCache.EvictRange(addr, size);
+	ReleaseSRWLockExclusive(&g_vpCacheLock);
 }
 
 } // namespace mc::sim

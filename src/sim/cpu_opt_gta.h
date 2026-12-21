@@ -85,5 +85,6 @@ struct RwxPageCache {
 // IAT-only (0 .text bytes touched) cache for KERNEL32!VirtualProtect in azmp.dll/samp.dll to eliminate
 // per-ped NtProtectVirtualMemory TLB-shootdown storms in 50-80 player crowds (#206).
 bool InstallVirtualProtectRwxCache();
+void InvalidateVirtualProtectRwxCache(uintptr_t addr, size_t size);
 
 } // namespace mc::sim

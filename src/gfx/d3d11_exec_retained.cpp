@@ -668,9 +668,9 @@ void D3D11Executor::UploadTex2DZeroStall(const CmdUploadTex2D &c, const uint8_t 
 			m_ctx->UpdateSubresource(c.tex, c.subres, &box, src, c.rowPitch, 0u);
 		}
 	};
-	// Zero-stall lazy 6-slot STAGING ring for large BGRA8 textures (e.g. 2x1920x1080 CEF layers & partial OnPaint rects):
-	// grows on demand (only 1-2 slots on vanilla SA-MP; up to 6 on Amazing CEF bursts) so Map(DO_NOT_WAIT) never falls back to 5 ms stalls.
-	if (!isBC && isBgra8 && !m_isVirtualGpu && m_dev && bytes >= 256ull * 1024ull && c.w <= 4096u && c.h <= 4096u) {
+	// Zero-stall lazy 6-slot STAGING ring for BGRA8 textures >=64 KB (CEF layers, 256x256/512x128 & partial OnPaint rects):
+	// grows on demand (only 1-2 slots on vanilla SA-MP; up to 6 on Amazing CEF bursts) so Map(DO_NOT_WAIT) avoids blocking stalls.
+	if (!isBC && isBgra8 && !m_isVirtualGpu && m_dev && bytes >= 64ull * 1024ull && c.w <= 4096u && c.h <= 4096u) {
 		const uint32_t rowBytes = c.w * 4u;
 		if (c.rowPitch < rowBytes || bytes - c.rowPitch + rowBytes - 1u > UINTPTR_MAX - reinterpret_cast<uintptr_t>(src)) {
 			LogWarn("D3D11: invalid BGRA upload source (%ux%u pitch=%u)", c.w, c.h, c.rowPitch);
