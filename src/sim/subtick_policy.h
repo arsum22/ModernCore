@@ -11,6 +11,34 @@ namespace mc::sim {
 // QPC jitter still service every tick, while 500-1000 Hz PedTick never hammers DirectSound at 5-10x).
 constexpr int64_t kSubtickAudioMinIntervalUs = 9000LL;
 
+// Pacer sleep/spin split (single source of truth shared between PacerWaitUntil() and regression tests):
+// Keeps spinGuard=600/1400 us and minSleep=1000/2000 us so kernel timer overshoots never drop SimHz.
+struct PacerWaitPlan {
+	int64_t spinGuardQpc = 0;
+	int64_t minSleepQpc  = 0;
+	int64_t sleep100ns   = 0;
+	bool    shouldSleep  = false;
+};
+
+inline PacerWaitPlan ComputePacerWaitPlan(int64_t remQpc, int64_t qpcFreq, bool fineWake)
+{
+	PacerWaitPlan p{};
+	if (qpcFreq <= 0 || remQpc <= 0) return p;
+	p.spinGuardQpc = (qpcFreq * (fineWake ? 600LL : 1400LL)) / 1000000LL;
+	p.minSleepQpc  = (qpcFreq * (fineWake ? 1000LL : 2000LL)) / 1000000LL;
+	if (remQpc > p.minSleepQpc) {
+		const int64_t sleepTicks = remQpc - p.spinGuardQpc;
+		const int64_t s100 = (qpcFreq == 10000000LL)
+			? sleepTicks
+			: ((sleepTicks / qpcFreq) * 10000000LL + ((sleepTicks % qpcFreq) * 10000000LL) / qpcFreq);
+		if (s100 >= 1000LL) {
+			p.sleep100ns  = s100;
+			p.shouldSleep = true;
+		}
+	}
+	return p;
+}
+
 inline bool ShouldRunSubtickAudioService(int64_t nowQpc, int64_t lastAudioQpc, int64_t qpcFreq)
 {
 	if (qpcFreq <= 0 || lastAudioQpc <= 0)

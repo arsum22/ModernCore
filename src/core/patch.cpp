@@ -771,4 +771,13 @@ void InvalidateRwVertexCache(bool includeFvf, uintptr_t boundDecl, uint32_t boun
 	UpdateRwVertexCacheValues(lastDecl, lastFvf, includeFvf, boundDecl, boundFvf);
 }
 
+bool HasRadmirBadActivatePatch()
+{
+	if (!IsGta10US()) return false;
+	static const uint8_t kRadmirBadJmp[5] = { 0xE9, 0x1D, 0x00, 0x00, 0x00 };
+	uint8_t curBytes[5] = {};
+	return SafeReadBytes(reinterpret_cast<const void *>(gta::kRadmirActivatePatchSite), curBytes, 5) &&
+	       memcmp(curBytes, kRadmirBadJmp, 5) == 0;
+}
+
 } // namespace mc

@@ -42,6 +42,7 @@ const char *EventName(LifecycleEvent ev)
 	case LifecycleEvent::AltTabOut:    return "AltTabOut";
 	case LifecycleEvent::AltTabIn:     return "AltTabIn";
 	case LifecycleEvent::Resize:       return "Resize";
+	case LifecycleEvent::TdrDetected:  return "TdrDetected";
 	case LifecycleEvent::TdrRecovered: return "TdrRecovered";
 	case LifecycleEvent::Degrade:      return "Degrade";
 	case LifecycleEvent::HookFault:    return "HookFault";

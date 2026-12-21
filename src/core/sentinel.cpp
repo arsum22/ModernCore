@@ -285,7 +285,7 @@ void SentinelOnTdr()
 	else
 		g_tdrCount = 1u;
 	g_lastTdrMs = now;
-	RecordLifecycle(LifecycleEvent::TdrRecovered, g_tdrCount, 0);
+	RecordLifecycle(LifecycleEvent::TdrDetected, g_tdrCount, 0);
 	if (g_tdrCount >= 2u)
 		SentinelStepDown("2 TDRs within 60s");
 }

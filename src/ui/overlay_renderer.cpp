@@ -220,6 +220,7 @@ bool NativeUiRenderer::EnsureInit(ID3D11Device *dev)
 	dev->CreateRasterizerState(&rd, &m_rs);
 
 	m_hdc = CreateCompatibleDC(nullptr);
+	m_origFont = m_hdc ? GetCurrentObject(m_hdc, OBJ_FONT) : nullptr;
 	ResetAtlasAndFonts(1.0f);
 
 	m_verts.reserve(4096);
@@ -234,6 +235,7 @@ bool NativeUiRenderer::EnsureInit(ID3D11Device *dev)
 
 void NativeUiRenderer::ResetAtlasAndFonts(float scale)
 {
+	if (m_hdc && m_origFont) SelectObject(m_hdc, m_origFont);
 	for (int i = 0; i < kFontCount; ++i) {
 		if (m_fonts[i])    { DeleteObject(m_fonts[i]);    m_fonts[i]    = nullptr; }
 		if (m_cjkFonts[i]) { DeleteObject(m_cjkFonts[i]); m_cjkFonts[i] = nullptr; }
@@ -296,7 +298,11 @@ void NativeUiRenderer::ResetAtlasAndFonts(float scale)
 
 void NativeUiRenderer::Shutdown()
 {
-	if (m_hdc) { DeleteDC(m_hdc); m_hdc = nullptr; }
+	if (m_hdc) {
+		if (m_origFont) { SelectObject(m_hdc, m_origFont); m_origFont = nullptr; }
+		DeleteDC(m_hdc);
+		m_hdc = nullptr;
+	}
 	for (int i = 0; i < kFontCount; ++i) {
 		if (m_fonts[i])    { DeleteObject(m_fonts[i]);    m_fonts[i]    = nullptr; }
 		if (m_cjkFonts[i]) { DeleteObject(m_cjkFonts[i]); m_cjkFonts[i] = nullptr; }

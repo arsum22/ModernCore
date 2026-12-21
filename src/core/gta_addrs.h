@@ -10,6 +10,7 @@ constexpr uintptr_t kRasterReadReturn         = 0x004CA151u;
 constexpr uintptr_t kExeCheckA                 = 0x0082457Cu;
 constexpr uintptr_t kExeCheckB                 = 0x008245BCu;
 constexpr uint16_t  kExeCheckVal               = 0x94BFu;
+constexpr uintptr_t kRadmirActivatePatchSite   = 0x00747FAAu;
 
 // Main loop & timing
 constexpr uintptr_t kIdle                      = 0x0053E920u;

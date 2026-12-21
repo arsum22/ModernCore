@@ -65,6 +65,7 @@ void PublishState()
 {
 	g_st.hudVisible = UiIsHudVisible();
 	g_st.debugHud   = g_debugHud.load(std::memory_order_relaxed);
+	strcpy_s(g_st.hudToggleKeyName, g_cfg.hudToggleKeyName);
 	strcpy_s(g_st.chatCommandName, g_cfg.chatCommandName);
 	PublishDrawerRenderState(g_st);
 }

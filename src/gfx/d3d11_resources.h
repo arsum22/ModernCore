@@ -216,7 +216,7 @@ public:
 	D11Surface9(ProxyD3D11Device9 *dev, IUnknown *ownerContainer, ID3D11Texture2D *tex,
 	            ID3D11RenderTargetView *rtv, ID3D11DepthStencilView *dsv, ID3D11ShaderResourceView *srv,
 	            UINT subresource, const D3DSURFACE_DESC &desc, bool needsCpuConv,
-	            bool isMainBB = false, bool isMainDS = false);
+	            bool isMainBB = false, bool isMainDS = false, bool internalOwned = false);
 	~D11Surface9();
 
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override;
@@ -322,8 +322,9 @@ private:
 	UINT                      m_sampleCount  = 1u;
 	D3DSURFACE_DESC           m_desc{};
 	bool                      m_needsCpuConv = false;
-	bool                      m_isMainBB     = false;
-	bool                      m_isMainDS     = false;
+	bool                      m_isMainBB      = false;
+	bool                      m_isMainDS      = false;
+	bool                      m_internalOwned = false;
 	bool                      m_gpuWritten   = false;
 	bool                      m_uploadedOnce = false;
 	bool                      m_keepCpuBuf   = false;

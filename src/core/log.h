@@ -13,6 +13,7 @@ enum class LifecycleEvent : uint8_t {
 	AltTabOut,
 	AltTabIn,
 	Resize,
+	TdrDetected,
 	TdrRecovered,
 	Degrade,
 	HookFault,

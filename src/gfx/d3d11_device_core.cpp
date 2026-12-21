@@ -661,6 +661,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		if (!m_presenter.RecreateDeviceAfterLoss(swapW, swapH))
 			return D3DERR_DEVICELOST;
 		RebuildLiveResourcesAfterDeviceLoss();
+		RecordLifecycle(LifecycleEvent::TdrRecovered, 1, 0);
 	} else if (m_curCmd && m_curSlot >= 0) {
 		// Flush pending resource uploads (e.g. fonts.txd / hud.txd loaded before boot Reset)
 		// before resetting device state, because D3DPOOL_MANAGED textures survive IDirect3DDevice9::Reset!

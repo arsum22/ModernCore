@@ -539,7 +539,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			               ScaleAlpha(listening ? kColAccent : (rowHov ? kColControlEdgeHi : kColControlEdge), alpha));
 			const char *kTxt = listening
 				? PickLang(lang, "Нажми...", "Press key...", "请按键...")
-				: g_cfg.hudToggleKeyName;
+				: st.hudToggleKeyName;
 			const int kFont = listening ? 1 : 0;
 			const float kw = MeasureText(kFont, kTxt);
 			PushText(kFont, floorf(kr.x + (kr.w - kw) * 0.5f), CenteredTextY(kFont, kr.y, kr.h),

@@ -615,13 +615,8 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		}
 	}
 
-	if (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE && mc::IsGta10US()) {
-		static const uint8_t kRadmirBadJmp[5] = { 0xE9, 0x1D, 0x00, 0x00, 0x00 };
-		uint8_t curBytes[5] = {};
-		// Radmir clientside.dll patches 0x00747FAA->JMP 0x00747FCC (skips 2 SetTimer args -> ESP+8 -> EIP=6) before subclassing WndProc.
-		if (mc::SafeReadBytes(reinterpret_cast<const void *>(0x00747FAAu), curBytes, 5) && memcmp(curBytes, kRadmirBadJmp, 5) == 0)
-			return unicode ? DefWindowProcW(hwnd, msg, wParam, lParam) : DefWindowProcA(hwnd, msg, wParam, lParam);
-	}
+	if (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE && mc::HasRadmirBadActivatePatch())
+		return unicode ? DefWindowProcW(hwnd, msg, wParam, lParam) : DefWindowProcA(hwnd, msg, wParam, lParam);
 
 	if (device && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL)
 		lParam = device->ScaleClientMouseLParam(hwnd, lParam);

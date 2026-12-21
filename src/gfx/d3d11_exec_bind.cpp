@@ -268,8 +268,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		}
 		if (!prepSkip && il != m_boundIl) { m_ctx->IASetInputLayout(il); m_boundIl = il; }
 		if (c.vs != m_boundVs) {
-			if (!prepSkip) m_ctx->VSSetShader(c.vs, nullptr, 0);
-			m_boundVs = c.vs; m_boundFfpVsCbs = false; m_dirtyFlags |= 0x0020u;
+			if (!prepSkip) { m_ctx->VSSetShader(c.vs, nullptr, 0); m_boundVs = c.vs; }
+			m_boundFfpVsCbs = false; m_dirtyFlags |= 0x0020u;
 		}
 		uint32_t ub4Mask = m_cachedIlUb4Mask;
 		if (m_dirtyFlags & 0x0020u) {
@@ -349,14 +349,13 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		}
 		const bool vsChanged = (targetVs != m_boundVs);
 		if (vsChanged) {
-			if (!prepSkip) m_ctx->VSSetShader(targetVs, nullptr, 0);
-			m_boundVs       = targetVs;
+			if (!prepSkip) { m_ctx->VSSetShader(targetVs, nullptr, 0); m_boundVs = targetVs; }
 			m_boundVsMetaCb = false;
 			if (!m_boundFfpVsCbs)
 				m_dirtyFlags |= 0x0007u;
 		}
 		if (!m_boundFfpVsCbs) {
-			m_boundFfpVsCbs = true;
+			if (!prepSkip) m_boundFfpVsCbs = true;
 			m_dirtyFlags   |= 0x0002u;
 		}
 		// Only override view with live 1000 Hz camera when rendering 3D perspective directly to main backbuffer
@@ -640,11 +639,13 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		if (m_curRoDsv && m_curDsSrv) {
 			for (int s = 0; s < bindCount; ++s) if (bindTex[s] == m_curDsSrv) { wantRoDsv = true; break; }
 		}
-		for (int s = 0; s < bindCount; ++s) {
-			if (m_boundTex[s] != bindTex[s]) {
-				if (firstDiff < 0) firstDiff = s;
-				lastDiff = s;
-				m_boundTex[s] = bindTex[s];
+		if (!prepSkip) {
+			for (int s = 0; s < bindCount; ++s) {
+				if (m_boundTex[s] != bindTex[s]) {
+					if (firstDiff < 0) firstDiff = s;
+					lastDiff = s;
+					m_boundTex[s] = bindTex[s];
+				}
 			}
 		}
 		ID3D11ShaderResourceView *vertexTex[kVertexSamplerCount]{};
@@ -690,11 +691,11 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		const uint32_t effAtFunc = (rawAtFunc >= 1u && rawAtFunc <= 7u) ? rawAtFunc : 0u;
 		ID3D11PixelShader *ps = (effAtFunc != 0u && pc.psAlphaTest) ? pc.psAlphaTest : pc.ps;
 		if (ps != m_boundPs) {
-			if (!prepSkip) m_ctx->PSSetShader(ps, nullptr, 0);
-			m_boundPs = ps;
+			if (!prepSkip) { m_ctx->PSSetShader(ps, nullptr, 0); m_boundPs = ps; }
 		}
 		if (m_boundCustomPsObj != m_ps || m_boundPsIsFfp) {
-			m_boundCustomPsObj = m_ps; m_boundPsIsFfp = false; m_boundFfpPsCb = false; m_dirtyFlags |= 0x0040u;
+			if (!prepSkip) { m_boundCustomPsObj = m_ps; m_boundPsIsFfp = false; }
+			m_boundFfpPsCb = false; m_dirtyFlags |= 0x0040u;
 		}
 		if (m_dirtyFlags & 0x0040u) {
 			if (cbHit && cbHit->psCount > 0u) {
@@ -823,9 +824,9 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		} else if (useMsaaAt && m_shaders.psFfpATMsaa) {
 			targetPs = m_shaders.psFfpATMsaa;
 		}
-		if (targetPs != m_boundPs) { if (!prepSkip) m_ctx->PSSetShader(targetPs, nullptr, 0); m_boundPs = targetPs; }
+		if (targetPs != m_boundPs) { if (!prepSkip) { m_ctx->PSSetShader(targetPs, nullptr, 0); m_boundPs = targetPs; } }
 		if (targetPs != nullptr) {
-			if (!m_boundPsIsFfp) { m_boundPsIsFfp = true; m_boundCustomPsObj = nullptr; m_boundFfpPsCb = false; m_dirtyFlags |= 0x0008u; }
+			if (!m_boundPsIsFfp) { if (!prepSkip) { m_boundPsIsFfp = true; m_boundCustomPsObj = nullptr; } m_boundFfpPsCb = false; m_dirtyFlags |= 0x0008u; }
 			const bool hudForceOpaque = m_hudCapturing && (!m_rs[D3DRS_ALPHABLENDENABLE] ||
 				(m_rs[D3DRS_SRCBLEND] == D3DBLEND_ONE && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ZERO && m_rs[D3DRS_BLENDOP] == D3DBLENDOP_ADD));
 			if (hudForceOpaque != m_boundPsHudForceOpaque) m_dirtyFlags |= 0x0008u;
@@ -846,7 +847,10 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				uint32_t texMask = 0, projMask = 0;
 				for (uint32_t s = 0; s < ffpStageCnt; ++s) {
 					const uint32_t cop = m_tss[s][D3DTSS_COLOROP] & 0xFFu;
-					if (m_boundTex[s]) texMask |= (1u << s);
+					const bool hasStageTex = prepSkip
+						? (m_tex[s] != nullptr && (!m_curRtRes || m_texRes[s] != m_curRtRes))
+						: (m_boundTex[s] != nullptr);
+					if (hasStageTex) texMask |= (1u << s);
 					const uint32_t ttf = m_tss[s][D3DTSS_TEXTURETRANSFORMFLAGS];
 					if (ttf & D3DTTFF_PROJECTED)
 						projMask |= ((ttf & 7u) << (s * 4u));
@@ -895,7 +899,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 					m_ctx->PSSetConstantBuffers(0, 1, &m_cbPsFfp); m_boundPsRingFirst = 0xFFFFFFFFu; m_boundPsRingCount = 0u;
 					if (!isReplay && !m_preserveReplayActive) { m_curFfpPsRingFirst = 0xFFFFFFFFu; m_curFfpPsRingCount = 0u; }
 				}
-				m_boundFfpPsCb = true; m_boundPsHudForceOpaque = hudForceOpaque;
+				if (!prepSkip) { m_boundFfpPsCb = true; m_boundPsHudForceOpaque = hudForceOpaque; }
 			}
 			m_dirtyFlags &= ~0x0008u;
 		}

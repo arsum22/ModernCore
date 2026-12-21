@@ -205,27 +205,19 @@ void PacerWaitUntil(int64_t targetQpc)
 	if (now >= targetQpc) return;
 	g_simInPaceSleep.store(true, std::memory_order_relaxed);
 	const bool fineWake = g_highResTimer && (g_actualTimerRes100ns <= 6000u);
-	const int64_t spinGuard = (g_qpcFreq * (fineWake ? 600LL : 1400LL)) / 1000000LL;
-	const int64_t minSleep  = (g_qpcFreq * (fineWake ? 1000LL : 2000LL)) / 1000000LL;
-	const int64_t rem = targetQpc - now;
-	if (g_waitTimer && rem > minSleep) {
-		const int64_t sleepTicks = rem - spinGuard;
-		const int64_t sleep100ns = (g_qpcFreq == 10000000LL)
-			? sleepTicks
-			: ((sleepTicks / g_qpcFreq) * 10000000LL + ((sleepTicks % g_qpcFreq) * 10000000LL) / g_qpcFreq);
-		if (sleep100ns >= 1000LL) {
-			LARGE_INTEGER due{};
-			due.QuadPart = -sleep100ns;
-			if (SetWaitableTimer(g_waitTimer, &due, 0, nullptr, nullptr, FALSE)) {
-				for (;;) {
-					const int64_t leftQpc = targetQpc - QpcNow();
-					if (leftQpc <= spinGuard) break;
-					const DWORD remMs = static_cast<DWORD>((leftQpc * 1000LL) / g_qpcFreq) + 10u;
-					if (MsgWaitForMultipleObjects(1, &g_waitTimer, FALSE, remMs, QS_SENDMESSAGE) != WAIT_OBJECT_0 + 1)
-						break;
-					MSG msg{};
-					PeekMessageA(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-				}
+	const PacerWaitPlan plan = ComputePacerWaitPlan(targetQpc - now, g_qpcFreq, fineWake);
+	if (g_waitTimer && plan.shouldSleep) {
+		LARGE_INTEGER due{};
+		due.QuadPart = -plan.sleep100ns;
+		if (SetWaitableTimer(g_waitTimer, &due, 0, nullptr, nullptr, FALSE)) {
+			for (;;) {
+				const int64_t leftQpc = targetQpc - QpcNow();
+				if (leftQpc <= plan.spinGuardQpc) break;
+				const DWORD remMs = static_cast<DWORD>((leftQpc * 1000LL) / g_qpcFreq) + 10u;
+				if (MsgWaitForMultipleObjects(1, &g_waitTimer, FALSE, remMs, QS_SENDMESSAGE) != WAIT_OBJECT_0 + 1)
+					break;
+				MSG msg{};
+				PeekMessageA(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
 			}
 		}
 	}

@@ -2,7 +2,6 @@
 #include "d3d11_device9.h"
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
-#include "../core/gta_addrs.h"
 #include "../core/log.h"
 
 #include <math.h>
@@ -473,18 +472,15 @@ void ProxyD3D11Device9::RetainTextureInCmd(D11Texture9 *tex)
 	Cmd().Retain(tex);
 }
 
-static float DistSqToGtaCamPos(const D3DMATRIX &v)
+static float DistSqToGtaCamPos(ProxyD3D11Device9::GtaCamPosFn readCamPos, const D3DMATRIX &v)
 {
-	__try {
-		const float *ccP = reinterpret_cast<const float *>(gta::kTheCamera + 0x9A4u);
-		if (!isfinite(ccP[0]) || !isfinite(ccP[1]) || !isfinite(ccP[2])) return -1.0f;
-		float cam[3]{};
-		mc::input::ExtractViewCamPos(v, cam);
-		const float dx = cam[0] - ccP[0], dy = cam[1] - ccP[1], dz = cam[2] - ccP[2];
-		return dx * dx + dy * dy + dz * dz;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		return -1.0f;
-	}
+	if (!readCamPos) return -1.0f;
+	float ccP[3]{};
+	if (!readCamPos(ccP)) return -1.0f;
+	float cam[3]{};
+	mc::input::ExtractViewCamPos(v, cam);
+	const float dx = cam[0] - ccP[0], dy = cam[1] - ccP[1], dz = cam[2] - ccP[2];
+	return dx * dx + dy * dy + dz * dz;
 }
 
 void ProxyD3D11Device9::RecordLast3DViewIfPerspective()
@@ -501,9 +497,9 @@ void ProxyD3D11Device9::RecordLast3DViewIfPerspective()
 		                  fabsf(m_view._33 - 1.0f) < 1e-4f && fabsf(m_view._41) < 1e-4f &&
 		                  fabsf(m_view._42) < 1e-4f && fabsf(m_view._43) < 1e-4f;
 		if (!isId) {
-			const float dNew = DistSqToGtaCamPos(m_view);
+			const float dNew = DistSqToGtaCamPos(m_gtaCamPosFn, m_view);
 			if (m_last3DViewFromThisFrame && m_hasLast3DView) {
-				const float dOld = DistSqToGtaCamPos(m_last3DView);
+				const float dOld = DistSqToGtaCamPos(m_gtaCamPosFn, m_last3DView);
 				if (dOld >= 0.0f && dNew >= 0.0f && dOld <= 0.01f && dNew > dOld + 0.01f)
 					return;
 			} else if (dNew > 0.05f) {
@@ -966,8 +962,10 @@ D11Surface9 *ProxyD3D11Device9::GetOrCreateScratchDsv(UINT w, UINT h, UINT sampl
 	D3DSURFACE_DESC sd{};
 	sd.Format = D3DFMT_D24S8; sd.Type = D3DRTYPE_SURFACE; sd.Usage = D3DUSAGE_DEPTHSTENCIL;
 	sd.Pool = D3DPOOL_DEFAULT; sd.Width = w; sd.Height = h;
-	auto *surf = new (std::nothrow) D11Surface9(this, nullptr, dTex, nullptr, dDsv, nullptr, 0, sd, false, false, false);
-	if (!surf) { dDsv->Release(); dTex->Release(); return nullptr; }
+	auto *surf = new (std::nothrow) D11Surface9(this, nullptr, dTex, nullptr, dDsv, nullptr, 0, sd, false, false, false, true);
+	dDsv->Release();
+	dTex->Release();
+	if (!surf) return nullptr;
 	surf->AddRefPrivate();
 	surf->Release();
 	if (m_scratchDsvCount < kScratchDsvPoolMax) {

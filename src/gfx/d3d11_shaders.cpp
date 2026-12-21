@@ -944,10 +944,10 @@ ID3D11PixelShader *SelectFastFfpPs(const FfpShaders &sh, uint32_t ffpStageCnt, b
 	ID3D11PixelShader *const tmAt = (useMsaaAt && sh.psFfpTexModATMsaa) ? sh.psFfpTexModATMsaa : sh.psFfpTexModAT;
 	auto pickOrFfp = [&](ID3D11PixelShader *fast) { return fast ? fast : fbPs; };
 	if (ffpStageCnt == 0u)
-		return pickOrFfp(hasAT ? sh.psFfpColorAT : sh.psFfpColorNoAT);
+		return pickOrFfp(hasAT ? (useMsaaAt ? fbPs : sh.psFfpColorAT) : sh.psFfpColorNoAT);
 	const uint32_t cop0 = tss0[D3DTSS_COLOROP] & 0xFFu;
 	if (cop0 <= 1u)
-		return pickOrFfp(hasAT ? sh.psFfpColorAT : sh.psFfpColorNoAT);
+		return pickOrFfp(hasAT ? (useMsaaAt ? fbPs : sh.psFfpColorAT) : sh.psFfpColorNoAT);
 	enum class ChSrc : uint8_t { Other, Diff, Tfac, Tex, TexMulDiff, TexMulTfac, ConstMulDiff };
 	auto isDiffOrCur = [](uint32_t a) { return a == D3DTA_DIFFUSE || a == D3DTA_CURRENT; };
 	auto classify = [&](uint32_t op, uint32_t a1, uint32_t a2) -> ChSrc {
@@ -996,7 +996,7 @@ ID3D11PixelShader *SelectFastFfpPs(const FfpShaders &sh, uint32_t ffpStageCnt, b
 		}
 	}
 	if (cSrc == ChSrc::Diff && aSrc == ChSrc::Diff)
-		return pickOrFfp(hasAT ? sh.psFfpColorAT : sh.psFfpColorNoAT);
+		return pickOrFfp(hasAT ? (useMsaaAt ? fbPs : sh.psFfpColorAT) : sh.psFfpColorNoAT);
 	if (!hasSpec && cSrc == ChSrc::Tfac && aSrc == ChSrc::Tfac && !hasAT)
 		return pickOrFfp(sh.psFfpTfacNoAT);
 	if (!proj0) {

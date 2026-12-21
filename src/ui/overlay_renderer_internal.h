@@ -151,6 +151,7 @@ private:
 	ID3D11RasterizerState    *m_rs       = nullptr;
 
 	HDC                       m_hdc      = nullptr;
+	HGDIOBJ                   m_origFont = nullptr;
 	HFONT                     m_fonts[kFontCount]    = {};
 	HFONT                     m_cjkFonts[kFontCount] = {};
 	float                     m_ascent[kFontCount] = { 11.0f, 10.0f, 12.0f, 16.0f, 9.0f };

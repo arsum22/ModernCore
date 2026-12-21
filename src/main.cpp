@@ -325,6 +325,27 @@ bool IsD3DCursorVisibleBridge()
 	return IsExternalD3DCursorVisibleBridge() || mc::UiIsMenuOpen();
 }
 
+bool ReadGtaCamPosBridge(float outPos[3])
+{
+	if (!mc::SentinelEnv().isGta10US || !outPos) return false;
+	__try {
+		const float *ccP = reinterpret_cast<const float *>(mc::gta::kTheCamera + 0x9A4u);
+		if (!isfinite(ccP[0]) || !isfinite(ccP[1]) || !isfinite(ccP[2])) return false;
+		outPos[0] = ccP[0]; outPos[1] = ccP[1]; outPos[2] = ccP[2];
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+void FlushRwDirtyStatesBridge()
+{
+	if (!mc::SentinelEnv().isGta10US) return;
+	if ((*reinterpret_cast<const uint32_t *>(mc::gta::kRwD3D9DirtyRsCount) |
+	     *reinterpret_cast<const uint32_t *>(mc::gta::kRwD3D9DirtyTssCount)) == 0u) return;
+	reinterpret_cast<void(__cdecl *)()>(mc::gta::kRwD3D9RenderStateFlush)();
+}
+
 void OnMainDeviceShutdown()
 {
 	mc::ui::ShutdownOverlayOnRenderThread();
@@ -350,6 +371,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::ui::InitOverlayController();
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
 	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &OnMainDeviceShutdown);
+	dev->SetGtaHostCallbacks(&ReadGtaCamPosBridge, &FlushRwDirtyStatesBridge);
 	mc::gfx::SetWndProcFilter(&mc::ui::HandleOverlayWndProc);
 	mc::sim::InstallRefPoolFix();
 	mc::sim::InstallStaticShadowCache();

@@ -183,10 +183,10 @@ void DeferredReleaseQueue::FlushAll()
 D11Surface9::D11Surface9(ProxyD3D11Device9 *dev, IUnknown *ownerContainer, ID3D11Texture2D *tex,
                          ID3D11RenderTargetView *rtv, ID3D11DepthStencilView *dsv, ID3D11ShaderResourceView *srv,
                          UINT subresource, const D3DSURFACE_DESC &desc, bool needsCpuConv,
-                         bool isMainBB, bool isMainDS)
+                         bool isMainBB, bool isMainDS, bool internalOwned)
 	: m_dev(dev), m_owner(ownerContainer), m_tex(tex), m_rtv(rtv), m_dsv(dsv), m_srv(srv),
 	  m_subresource(subresource), m_desc(desc), m_needsCpuConv(needsCpuConv),
-	  m_isMainBB(isMainBB), m_isMainDS(isMainDS)
+	  m_isMainBB(isMainBB), m_isMainDS(isMainDS), m_internalOwned(internalOwned)
 {
 	if (m_tex) {
 		m_tex->AddRef();
@@ -198,7 +198,7 @@ D11Surface9::D11Surface9(ProxyD3D11Device9 *dev, IUnknown *ownerContainer, ID3D1
 	if (m_srv) m_srv->AddRef();
 	if (m_dsv && m_srv && m_tex && m_dev)
 		m_roDsv = m_dev->CreateLevelDsv(m_tex, m_desc.Format, m_subresource, true);
-	if (!m_owner && !m_isMainBB && !m_isMainDS && m_dev)
+	if (!m_owner && !m_isMainBB && !m_isMainDS && !m_internalOwned && m_dev)
 		m_dev->AddRef();
 }
 
@@ -231,7 +231,7 @@ D11Surface9::~D11Surface9()
 		if (m_rtv) m_rtv->Release();
 		if (m_tex) m_tex->Release();
 	}
-	if (!m_owner && !m_isMainBB && !m_isMainDS && m_dev)
+	if (!m_owner && !m_isMainBB && !m_isMainDS && !m_internalOwned && m_dev)
 		m_dev->Release();
 }
 

@@ -207,62 +207,30 @@ void ProbeSubtickCameraSeh(SubCamProbe &out, const void *expectedTargetEnt, floa
 // Caller must invoke inside SEH __try with validated camBase/cam pointers.
 float Camera1000Hz::ComputeTransitionMouseGain(const uint8_t *camBase, const uint8_t *cam, float stepMs, float *outPitchGain)
 {
-	if (outPitchGain) *outPitchGain = 1.0f;
-	if (camBase[kOffTransitionState] == 0)
+	TransitionGainInput in{};
+	in.active = (camBase[kOffTransitionState] != 0);
+	if (!in.active) {
+		if (outPitchGain) *outPitchGain = 1.0f;
 		return 1.0f;
-	const uint32_t nowMs   = *reinterpret_cast<const uint32_t *>(gta::kTimerTimeMs);
-	const uint32_t startMs = *reinterpret_cast<const uint32_t *>(camBase + kOffTimeTransStart);
-	const uint32_t durMs   = *reinterpret_cast<const uint32_t *>(camBase + kOffTransDuration);
-	const float stopMove   = *reinterpret_cast<const float *>(camBase + kOffFracStopMoving);
-	const float stopCatch  = *reinterpret_cast<const float *>(camBase + kOffFracStopCatchUp);
-	if (durMs == 0u || !isfinite(stopMove) || !isfinite(stopCatch) || stopCatch <= 1e-4f || nowMs < startMs) {
-		if (outPitchGain) *outPitchGain = 0.0f;
-		return 0.0f;
 	}
-	const float elapsedNext = static_cast<float>(nowMs - startMs) + (std::clamp)(stepMs, 0.0f, 55.0f);
-	if (elapsedNext >= static_cast<float>(durMs))
-		return 1.0f;
-	const float frac = elapsedNext / static_cast<float>(durMs);
-	if (frac <= stopMove) {
-		if (outPitchGain) *outPitchGain = 0.0f;
-		return 0.0f;
-	}
-	const float u = (std::clamp)((frac - stopMove) / stopCatch, 0.0f, 1.0f);
-	const float w = 0.5f - 0.5f * cosf(u * kPi);
-
-	float wTgt = w;
-	const uint32_t durTgtMs  = *reinterpret_cast<const uint32_t *>(camBase + kOffTransDurTarget);
-	const float stopMoveTgt  = *reinterpret_cast<const float *>(camBase + kOffFracStopMovingTgt);
-	const float stopCatchTgt = *reinterpret_cast<const float *>(camBase + kOffFracStopCatchUpTgt);
-	if (durTgtMs > 0u && isfinite(stopMoveTgt) && isfinite(stopCatchTgt) && stopCatchTgt > 1e-4f) {
-		if (elapsedNext >= static_cast<float>(durTgtMs)) {
-			wTgt = 1.0f;
-		} else {
-			const float fracT = elapsedNext / static_cast<float>(durTgtMs);
-			wTgt = (fracT <= stopMoveTgt) ? 0.0f : (0.5f - 0.5f * cosf((std::clamp)((fracT - stopMoveTgt) / stopCatchTgt, 0.0f, 1.0f) * kPi));
-		}
-	}
-
+	in.nowMs        = *reinterpret_cast<const uint32_t *>(gta::kTimerTimeMs);
+	in.startMs      = *reinterpret_cast<const uint32_t *>(camBase + kOffTimeTransStart);
+	in.durMs        = *reinterpret_cast<const uint32_t *>(camBase + kOffTransDuration);
+	in.stopMove     = *reinterpret_cast<const float *>(camBase + kOffFracStopMoving);
+	in.stopCatch    = *reinterpret_cast<const float *>(camBase + kOffFracStopCatchUp);
+	in.durTgtMs     = *reinterpret_cast<const uint32_t *>(camBase + kOffTransDurTarget);
+	in.stopMoveTgt  = *reinterpret_cast<const float *>(camBase + kOffFracStopMovingTgt);
+	in.stopCatchTgt = *reinterpret_cast<const float *>(camBase + kOffFracStopCatchUpTgt);
 	const float *src0 = reinterpret_cast<const float *>(camBase + kOffSrcWhenInterPol);
 	const float *tgt0 = reinterpret_cast<const float *>(camBase + kOffTgtWhenInterPol);
 	const float *src1 = reinterpret_cast<const float *>(cam + kCamOffSource);
 	const float *tgt1 = reinterpret_cast<const float *>(cam + kCamOffTgtFudgeInter);
-	float lever = 1.0f, leverP = 1.0f;
-	if (isfinite(src0[0]) && isfinite(src0[1]) && isfinite(tgt0[0]) && isfinite(tgt0[1]) &&
-	    isfinite(src1[0]) && isfinite(src1[1]) && isfinite(tgt1[0]) && isfinite(tgt1[1])) {
-		const float ax = src1[0] - tgt1[0], ay = src1[1] - tgt1[1];
-		const float nx = (src0[0] + w * (src1[0] - src0[0])) - (tgt0[0] + wTgt * (tgt1[0] - tgt0[0]));
-		const float ny = (src0[1] + w * (src1[1] - src0[1])) - (tgt0[1] + wTgt * (tgt1[1] - tgt0[1]));
-		const float dAct  = hypotf(ax, ay);
-		const float lNext = hypotf(nx, ny);
-		if (dAct > 0.25f && dAct < 50.0f && lNext > 0.25f && lNext < 50.0f) {
-			const float cosD = (std::clamp)((ax * nx + ay * ny) / (dAct * lNext), 0.25f, 1.0f);
-			lever  = (std::clamp)((dAct * cosD) / lNext, 0.45f, 1.80f);
-			leverP = (std::clamp)(dAct / lNext, 0.45f, 1.80f);
-		}
-	}
-	if (outPitchGain) *outPitchGain = w * leverP;
-	return w * lever;
+	in.src0[0] = src0[0]; in.src0[1] = src0[1];
+	in.tgt0[0] = tgt0[0]; in.tgt0[1] = tgt0[1];
+	in.src1[0] = src1[0]; in.src1[1] = src1[1];
+	in.tgt1[0] = tgt1[0]; in.tgt1[1] = tgt1[1];
+	in.stepMs  = stepMs;
+	return ComputeTransitionMouseGainPure(in, outPitchGain);
 }
 
 bool Camera1000Hz::EvalGtaTransition(const TransEvalParams &tr, float rawLiveDYaw, float rawLiveDPitch, float dtMs,

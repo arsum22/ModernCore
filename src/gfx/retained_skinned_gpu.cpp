@@ -366,9 +366,12 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 			curCull = r.cullMode;
 			m_ctx->RSSetState((curCull == 1u) ? m_rsCullNone : ((curCull == 2u) ? m_rsCullCw : m_rsCullCcw));
 		}
-		const bool earlyZ = (r.hasAlphaTest == 0u && r.alphaBlend == 0u && r.zWrite != 0u);
+		const bool earlyZ  = (r.hasAlphaTest == 0u && r.alphaBlend == 0u && r.zWrite != 0u);
+		const bool msaaCut = m_rtIsMsaa && !earlyZ && (r.zWrite != 0u);
 		if (r.bucketId != TexArrayHandle::kInvalidBucket) {
-			ID3D11PixelShader *wantPs = (earlyZ && m_shaders.psArrayOpaque) ? m_shaders.psArrayOpaque : m_shaders.psArray;
+			ID3D11PixelShader *wantPs = (earlyZ && m_shaders.psArrayOpaque)
+				? m_shaders.psArrayOpaque
+				: ((msaaCut && m_shaders.psArrayMsaa) ? m_shaders.psArrayMsaa : m_shaders.psArray);
 			if (curPs != wantPs) {
 				curPs = wantPs;
 				m_ctx->PSSetShader(curPs, nullptr, 0);
@@ -380,7 +383,9 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 				m_ctx->PSSetShaderResources(2, 1, &srv);
 			}
 		} else {
-			ID3D11PixelShader *wantPs = (earlyZ && m_shaders.psSingleOpaque) ? m_shaders.psSingleOpaque : m_shaders.psSingle;
+			ID3D11PixelShader *wantPs = (earlyZ && m_shaders.psSingleOpaque)
+				? m_shaders.psSingleOpaque
+				: ((msaaCut && m_shaders.psSingleMsaa) ? m_shaders.psSingleMsaa : m_shaders.psSingle);
 			if (curPs != wantPs) {
 				curPs = wantPs;
 				m_ctx->PSSetShader(curPs, nullptr, 0);
