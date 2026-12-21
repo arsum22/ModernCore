@@ -564,8 +564,10 @@ Im3DVsOut VsRetainedIm3D(Im3DVsIn inp)
 	}
 	float4 clip = mul(float4(posRel, 1.0f), mViewProj);
 	if ((d.flags & 320u) == 320u && clip.w > 0.0f) { float nc = (float)((d.flags >> 16u) & 0xFFu) * 0.02f, cd = length(corCtr); if (nc > 0.0f && cd > 0.1f) { float4 cp = mul(float4(corCtr * (max(0.05f, cd - nc) / cd), 1.0f), mViewProj); if (cp.w > 0.0f) clip.z = (cp.z / cp.w) * clip.w; } }
-	if ((d.flags & 64u) == 0u) { float zb = asfloat(inp.zBiasBits); if (zb > 0.0f) { clip.z += zb * clip.w; if (clip.w > 0.0f) clip.z = min(clip.w, clip.z); } }
-	if ((d.flags & 128u) != 0u && clip.w > 0.0f) clip.z = min(clip.w, clip.z * ((inp.motionId != 0u) ? 1.012f : 1.006f));
+	// Keep both biases linear in clip space: no w > 0 test and no clamp to w. Stored shadows/lights reuse whole road triangles,
+	// so a corner can sit at or behind the camera plane; treating that corner differently bends the decal below the road.
+	if ((d.flags & 64u) == 0u) { float zb = asfloat(inp.zBiasBits); if (zb > 0.0f) clip.z += zb * clip.w; }
+	if ((d.flags & 128u) != 0u) clip.z *= (inp.motionId != 0u) ? 1.012f : 1.006f;
 	o.pos   = clip;
 	o.color = inp.color;
 	o.uv    = inp.uv;
