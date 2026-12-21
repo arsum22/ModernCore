@@ -330,6 +330,10 @@ struct CmdSetTexture {
 	ID3D11ShaderResourceView *srv;
 	ID3D11Resource           *res;
 	uint8_t                   isDepth;
+	static constexpr uint8_t  kFullMips = 1u, kAlphaTexels = 2u;
+	uint8_t                   mipFlags = 0u;      // stage 0 only
+	uint32_t                  mipRev   = 0u;
+	D11Texture9              *mipOwner = nullptr; // single-level world texture that may get a mipped copy
 };
 
 struct CmdSetTransform {
@@ -856,6 +860,11 @@ private:
 		m_boundVertexMask = 0;
 	}
 	uint8_t                   m_texIsDepth[kSamplerCount]   = {};
+	// Stage-0 mips for world draws outside the retained path.
+	D11Texture9              *m_mipOwner = nullptr;
+	uint32_t                  m_mipRev = 0u, m_mipBuildTick = 0u, m_mipBuilds = 0u;
+	uint8_t                   m_mipFlags = 0u, m_mipSmpMode = 0u; // sampler: 0 as set by the game, 1 full chain, 2 cutout (first levels)
+	void                      BuildWorldMips();
 	ID3D11DepthStencilView   *m_curRoDsv        = nullptr;
 	bool                      m_dsvBoundRo      = false;
 	ID3D11Buffer             *m_boundVbs[4]     = {};

@@ -119,6 +119,23 @@ void D3D11Executor::BindIaDrawState(ID3D11Buffer *const *vbs, const UINT *stride
 	}
 }
 
+// The array pool gives single-level textures their mips, but only for retained draws. Buildings that SkyGFX draws
+// itself keep the bare texture, and its fine lines shimmer when the camera moves.
+void D3D11Executor::BuildWorldMips()
+{
+	auto &wm = m_mipOwner->m_worldMips;
+	const uint32_t now = GetTickCount();
+	if (wm.srv && wm.rev != m_mipRev) m_mipOwner->DropWorldMips();
+	if (wm.rev != m_mipRev) { wm.rev = m_mipRev; wm.sinceTick = now; return; } // wait until the content settles
+	if (wm.srv || !m_retainedReady || !m_tex[0] || now - wm.sinceTick < 100u) return;
+	if (now != m_mipBuildTick) { m_mipBuildTick = now; m_mipBuilds = 0u; }
+	const uint32_t capBytes = std::clamp(m_adapterVramMb / 8u, 32u, 384u) << 20;
+	if (m_mipBuilds >= 8u || D11Texture9::s_worldMipBytes.load(std::memory_order_relaxed) + m_mipOwner->WorldMipBytes() > capBytes) return;
+	++m_mipBuilds;
+	wm.srv = m_retained.BuildMippedCopy(m_tex[0], m_mipOwner->Width(), m_mipOwner->Height());
+	if (wm.srv) D11Texture9::s_worldMipBytes.fetch_add(m_mipOwner->WorldMipBytes(), std::memory_order_relaxed);
+}
+
 void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMITIVETYPE primType, uint32_t primCount)
 {
 	D3DVERTEXELEMENT9 fvfElems[16];
@@ -878,7 +895,12 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 
 	if (!isReplay && !m_preserveReplayActive && m_cbReplayValid && (didAllocNewCb || didRecordCb))
 		m_cbReplayCache.push_back(recCb);
+	const bool worldTex = g_cfg.worldMips && !isRhw && m_rs[D3DRS_ZENABLE] != 0u && m_curDsv && m_smp[0][D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
+	if (worldTex && m_mipOwner && !(m_mipFlags & CmdSetTexture::kFullMips) && !isReplay && !m_recordingReplayCl) BuildWorldMips();
 	if (prepSkip) return;
+	const uint8_t mipMode = !(worldTex && (m_mipFlags & CmdSetTexture::kFullMips)) ? 0u :
+	                        ((m_mipFlags & CmdSetTexture::kAlphaTexels) && m_rs[D3DRS_ALPHATESTENABLE]) ? 2u : 1u;
+	if (mipMode != m_mipSmpMode) { m_mipSmpMode = mipMode; m_dirtySmpMask |= 1u; }
 	if (!isReplay && IsDebugSessionActive()) {
 		float fS = 0.0f, fE = 0.0f;
 		memcpy(&fS, &m_rs[D3DRS_FOGSTART], 4u); memcpy(&fE, &m_rs[D3DRS_FOGEND], 4u);

@@ -610,7 +610,13 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				if (!keepReplay && mtInfo.smallOffReuseOk && m_curRtv == activeMainRtv)
 					for (uint32_t k = 0; k < mtInfo.smallOffCount; ++k) if (mtInfo.smallOffRes[k] == c.res && !smallOffSnapOk[k]) { disableSmallOff(); break; }
 			}
-			ID3D11ShaderResourceView *const effSrv = (isReplay && mtInfo.smallOffReuseOk && c.res) ? LookupSmallOffSrv(c.res, c.srv, smallOffMap, smallOffMapCnt) : c.srv;
+			ID3D11ShaderResourceView *effSrv = (isReplay && mtInfo.smallOffReuseOk && c.res) ? LookupSmallOffSrv(c.res, c.srv, smallOffMap, smallOffMapCnt) : c.srv;
+			if (c.stage == 0u) {
+				m_mipOwner = c.mipOwner; m_mipRev = c.mipRev; m_mipFlags = c.mipFlags;
+				if (c.mipOwner && c.mipOwner->m_worldMips.srv && c.mipOwner->m_worldMips.rev == c.mipRev && g_cfg.worldMips) {
+					effSrv = c.mipOwner->m_worldMips.srv; m_mipFlags |= CmdSetTexture::kFullMips;
+				}
+			}
 			if (c.stage < kSamplerCount && (m_tex[c.stage] != effSrv || m_texRes[c.stage] != c.res || m_texIsDepth[c.stage] != c.isDepth)) {
 				const bool nullChanged = (c.stage < 4u) && ((m_tex[c.stage] != nullptr) != (effSrv != nullptr));
 				m_tex[c.stage] = effSrv; m_texRes[c.stage] = c.res; m_texIsDepth[c.stage] = c.isDepth; m_dirtyFlags |= nullChanged ? 0x0108u : 0x0100u;

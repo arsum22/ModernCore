@@ -957,8 +957,17 @@ D11Texture9::D11Texture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, ID3D11Sha
 	}
 }
 
+void D11Texture9::DropWorldMips()
+{
+	if (!m_worldMips.srv) return;
+	s_worldMipBytes.fetch_sub(WorldMipBytes(), std::memory_order_relaxed);
+	if (m_dev) m_dev->DeferRelease(m_worldMips.srv); else m_worldMips.srv->Release();
+	m_worldMips = {};
+}
+
 D11Texture9::~D11Texture9()
 {
+	DropWorldMips();
 	delete m_privData;
 	m_privData = nullptr;
 	for (D11Surface9 *s : m_surfs)
@@ -1054,6 +1063,7 @@ HRESULT STDMETHODCALLTYPE D11Texture9::UnlockRect(UINT Level)
 bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
 	const bool hadSrvMip0 = (m_srvMip0 != nullptr);
+	DropWorldMips();
 	for (D11Surface9 *s : m_surfs)
 		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 	if (m_srvMip0) { m_srvMip0->Release(); m_srvMip0 = nullptr; }
