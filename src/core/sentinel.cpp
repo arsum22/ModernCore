@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "sentinel.h"
+#include "../gfx/device_loss_policy.h"
 #include "config.h"
 #include "issue_reporter.h"
 #include "log.h"
@@ -326,8 +327,10 @@ void SentinelOnTdr()
 	ReleaseSRWLockExclusive(&g_sentinelLock);
 
 	RecordLifecycle(LifecycleEvent::TdrDetected, count, 0);
-	if (count >= 2u)
-		SentinelStepDown("2 TDRs within 60s");
+	if (count >= 2u) {
+		const uint32_t target = gfx::ComputeTdrDemoteLevel(static_cast<uint32_t>(SentinelLevel()));
+		SentinelStepDownTo(static_cast<DegradeLevel>(target), "2 TDRs within 60s");
+	}
 }
 
 bool SentinelTakeVaTrimRequest(uint32_t &outFreeVaMB)

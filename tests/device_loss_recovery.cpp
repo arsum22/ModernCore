@@ -105,6 +105,17 @@ void TestTex2DPoolBudgetPolicy()
 	Check(ComputeTex2DPoolMaxBytes(8192u, 200u) == 0ull, "Critical VA (<260 MB) disables Tex2DPool caching");
 	Check(ComputeTex2DPoolMaxBytes(8192u, 2000u) == (128ull << 20), "Healthy desktop GPU keeps 128 MB Tex2DPool");
 	Check(ComputeTex2DPoolMaxBytes(0u, 0u) == (128ull << 20), "Unknown VRAM/VA defaults to 128 MB Tex2DPool");
+
+	Check(ComputeRawPoolMaxBytes(2000u) == (64u << 20), "Healthy VA keeps 64 MB RawByteBuf pool");
+	Check(ComputeRawPoolMaxBytes(0u) == (64u << 20), "Unknown VA defaults to 64 MB RawByteBuf pool");
+	Check(ComputeRawPoolMaxBytes(517u) == (8u << 20), "Soft VA pressure (<550 MB) caps RawByteBuf pool at 8 MB");
+	Check(ComputeRawPoolMaxBytes(216u) == 0u, "Critical VA (<260 MB) disables RawByteBuf caching");
+
+	Check(ComputeTdrDemoteLevel(5u) == 3u, "2 TDRs at L5 skips no-op L4 and demotes to L3 (no Replay)");
+	Check(ComputeTdrDemoteLevel(4u) == 3u, "2 TDRs at L4 demotes to L3");
+	Check(ComputeTdrDemoteLevel(3u) == 2u, "2 TDRs at L3 demotes to L2 (passthrough)");
+	Check(ComputeTdrDemoteLevel(2u) == 1u, "2 TDRs at L2 demotes to L1");
+	Check(ComputeTdrDemoteLevel(1u) == 1u, "L1 stays at L1");
 }
 
 } // namespace

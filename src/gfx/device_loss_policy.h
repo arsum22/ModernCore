@@ -109,4 +109,28 @@ inline constexpr uint64_t ComputeTex2DPoolMaxBytes(uint32_t adapterVramMb, uint3
 	return 128ull * 1024ull * 1024ull;
 }
 
+// Dynamic CPU staging RawByteBuf pool byte budget under 32-bit VA pressure.
+// Keeps full 64 MB reuse on healthy desktops while preventing 63.5 MB of idle staging buffers
+// from lingering below the soft VA guard threshold (550 MB) and triggering CEF OOM crashes.
+inline constexpr size_t ComputeRawPoolMaxBytes(uint32_t freeVaMb,
+                                               uint32_t critVaMb = 260u,
+                                               uint32_t softVaMb = 550u) noexcept
+{
+	if (freeVaMb > 0u && freeVaMb < critVaMb)
+		return 0u;
+	if (freeVaMb > 0u && freeVaMb < softVaMb)
+		return 8u * 1024u * 1024u;
+	return 64u * 1024u * 1024u;
+}
+
+// Target degrade level after >=2 GPU TDRs within 60s.
+// Stepping L5 -> L4 only disables WorldTextGpu (leaving Replay + RetainedGpu at 100% load),
+// so skip directly to L3 (Coupled Retained, no GPU Replay) from L4/L5.
+inline constexpr uint32_t ComputeTdrDemoteLevel(uint32_t currentLevel) noexcept
+{
+	if (currentLevel >= 4u)
+		return 3u;
+	return (currentLevel > 1u) ? (currentLevel - 1u) : 1u;
+}
+
 } // namespace mc::gfx

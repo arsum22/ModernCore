@@ -637,6 +637,8 @@ void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 {
 	// Called while RenderThread is stopped, BEFORE creating the replacement D3D11Device,
 	// so the dead device's refcount drops to zero and releases 32-bit VA/driver memory first.
+	RawByteBufTrim();
+	ClearTex2DPool();
 	std::vector<D11Texture9 *>      texs;
 	std::vector<D11CubeTexture9 *>  cubes;
 	std::vector<D11VertexBuffer9 *> vbs;
@@ -1039,13 +1041,12 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB arenaFreed=%zuKB)",
 			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10, freedArena >> 10);
 			FlushPendingCpuTrims(0u);
+			RawByteBufTrim();
 			m_recentUploads.Trim();
 			m_presenter.RequestReadbackTrim();
 			m_presenter.RequestDxgiTrim();
-			if (freeVa > 0u && freeVa < kLowVaCritThresholdMB) {
-				RawByteBufTrim();
+			if (freeVa > 0u && freeVa < kLowVaCritThresholdMB)
 				ClearTex2DPool();
-			}
 			m_trimTexThrough = nextFrameId;
 			trimFreeVa = freeVa;
 			wantTrimPools = true;
