@@ -5,11 +5,12 @@
 
 namespace mc::sim {
 
-// Cap UI/cursor SimHz boost to 200 Hz on Amazing Online (matching RsGlobal.maxFPS = 200 for AC hygiene)
-// and 240 Hz elsewhere, while respecting user MaxFps and keeping a 100 Hz floor.
+// On Amazing Online, never boost SimHz above 100 Hz during UI/CEF/cursor states: jumping Sim from 100 Hz
+// to 175-200.2 Hz while running on foot in interiors triggers Amazing's server-side tickrate/speed AC (#243).
+// Non-Amazing servers keep a 240 Hz UI boost ceiling while respecting user MaxFps and a 100 Hz floor.
 inline uint32_t ComputeUiBoostSimHz(uint32_t monitorHz, uint32_t capFps, bool hasAmazing) noexcept
 {
-	const uint32_t maxUiHz = hasAmazing ? 200u : 240u;
+	const uint32_t maxUiHz = hasAmazing ? 100u : 240u;
 	const uint32_t targetUiHz = (monitorHz >= 100u) ? ((monitorHz <= maxUiHz) ? monitorHz : maxUiHz) : 100u;
 	return (capFps > 0u && capFps < targetUiHz) ? capFps : targetUiHz;
 }

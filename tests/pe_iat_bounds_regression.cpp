@@ -62,11 +62,12 @@ void TestPeImportDirBounds()
 
 void TestUiBoostSimHzAmazingCap()
 {
-	// Amazing Online must never boost SimHz above 200 Hz (RsGlobal.maxFPS = 200), even on 240/360 Hz displays (#243).
-	Check(mc::sim::ComputeUiBoostSimHz(240u, 240u, true) == 200u, "Amazing 240Hz monitor must cap UI SimHz at 200");
-	Check(mc::sim::ComputeUiBoostSimHz(360u, 0u, true) == 200u, "Amazing 360Hz uncapped must cap UI SimHz at 200");
-	Check(mc::sim::ComputeUiBoostSimHz(180u, 0u, true) == 180u, "Amazing 180Hz monitor stays 180");
-	Check(mc::sim::ComputeUiBoostSimHz(240u, 144u, true) == 144u, "Amazing MaxFps=144 respected");
+	// Amazing Online must never boost SimHz above 100 Hz during UI/CEF/cursor states (#243):
+	// jumping 100 -> 200.2 Hz while running on foot in interiors triggered server-side AC kicks.
+	Check(mc::sim::ComputeUiBoostSimHz(240u, 240u, true) == 100u, "Amazing 240Hz monitor caps UI SimHz at 100");
+	Check(mc::sim::ComputeUiBoostSimHz(360u, 0u, true) == 100u, "Amazing 360Hz uncapped caps UI SimHz at 100");
+	Check(mc::sim::ComputeUiBoostSimHz(180u, 0u, true) == 100u, "Amazing 180Hz monitor caps UI SimHz at 100");
+	Check(mc::sim::ComputeUiBoostSimHz(240u, 60u, true) == 60u, "Amazing MaxFps=60 respected");
 	Check(mc::sim::ComputeUiBoostSimHz(60u, 0u, true) == 100u, "Amazing 60Hz monitor keeps 100Hz floor");
 
 	// Non-Amazing keeps 240 Hz UI boost ceiling.
