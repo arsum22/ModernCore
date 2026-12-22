@@ -19,7 +19,7 @@ namespace {
 
 // Persistent disk DXBC shader cache (eliminates 25-50ms D3DCompile hitches on Amazing/Arizona).
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
-constexpr uint32_t kShaderCacheVer   = 17u; // v17: emit D3DSIO_DST / D3DSIO_SGN / SM1.x D3DSIO_CND cleanly.
+constexpr uint32_t kShaderCacheVer   = 18u; // v18: fix vs_1_1 implicit a0.x relative const addressing (no extra relTok DWORD) + floor() on mov a0.x.
 constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
@@ -840,12 +840,12 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			continue;
 		}
 
-		// Parse destination + sources (handling relative address token on dst/src).
+		// Parse destination + sources (handling relative address token on dst/src; vs_1_1 uses implicit a0.x with no extra token).
 		if (nParam < 2) { i += nParam; continue; }
 		size_t cur = i;
 		const size_t end = i + nParam;
 		const DWORD dstTok = bc[cur++];
-		if ((dstTok & (1u << 13)) && cur < end) ++cur; // skip dst relative address token if present
+		if (out.majorVer >= 2u && (dstTok & (1u << 13)) && cur < end) ++cur; // skip SM2+ dst relative address token if present
 		const bool sat = ((dstTok >> 20) & 1u) != 0;
 		bool isScalarDst = false;
 		const std::string baseDst = FormatDstBase(dstTok, isPs, out.majorVer, vsOutputMap, vsOutputScalar, isScalarDst,
@@ -863,9 +863,11 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			const DWORD st = bc[cur++];
 			bool hasRel = false;
 			DWORD relTok = 0;
-			if ((st & (1u << 13)) && cur < end) {
+			if (st & (1u << 13)) {
 				hasRel = true;
-				relTok = bc[cur++];
+				if (out.majorVer >= 2u && cur < end)
+					relTok = bc[cur++];
+				// SM 1.x (vs_1_1) encodes relative addressing inline via bit 13 with implicit a0.x and NO extra token.
 			}
 			srcToks[nSrc]   = st;
 			srcHasRel[nSrc] = hasRel;
@@ -899,7 +901,8 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		}
 
 		std::string expr;
-		if (op == D3DSIO_MOV)      expr = "(" + src[0] + ")" + wm;
+		if (op == D3DSIO_MOV)
+			expr = (!isPs && RegType(dstTok) == D3DSPR_ADDR) ? ("floor(" + src[0] + ")" + wm) : ("(" + src[0] + ")" + wm);
 		else if (op == D3DSIO_ADD) expr = "(" + src[0] + " + " + src[1] + ")" + wm;
 		else if (op == D3DSIO_SUB) expr = "(" + src[0] + " - " + src[1] + ")" + wm;
 		else if (op == D3DSIO_MAD) expr = "(" + src[0] + " * " + src[1] + " + " + src[2] + ")" + wm;
