@@ -264,9 +264,22 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD 
 	bd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
 	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
 
+	auto &loss = m_presenter.TextureLoss();
 	ID3D11Buffer *buf = nullptr;
-	if (FAILED(dev->CreateBuffer(&bd, nullptr, &buf)) || !buf)
-		return D3DERR_OUTOFVIDEOMEMORY;
+	if (!m_presenter.IsDeviceRemoved()) {
+		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
+		if (FAILED(hr) || !buf) {
+			if (!loss.Observe(dev, hr))
+				return D3DERR_OUTOFVIDEOMEMORY;
+			buf = nullptr;
+		}
+	}
+	if (!buf) {
+		// Real D3D9 permits creating/locking buffers while lost (e.g. RenderWare __rpD3D9SkinGeometryReinstance
+		// dereferences the locked VB without null checks). Keep a CPU-backed buffer and materialize it on Reset().
+		*pp = new D11VertexBuffer9(this, nullptr, len, usage, fvf, pool);
+		return D3D_OK;
+	}
 
 	*pp = new D11VertexBuffer9(this, buf, len, usage, fvf, pool);
 	buf->Release();
@@ -290,9 +303,20 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD u
 	bd.BindFlags      = D3D11_BIND_INDEX_BUFFER;
 	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
 
+	auto &loss = m_presenter.TextureLoss();
 	ID3D11Buffer *buf = nullptr;
-	if (FAILED(dev->CreateBuffer(&bd, nullptr, &buf)) || !buf)
-		return D3DERR_OUTOFVIDEOMEMORY;
+	if (!m_presenter.IsDeviceRemoved()) {
+		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
+		if (FAILED(hr) || !buf) {
+			if (!loss.Observe(dev, hr))
+				return D3DERR_OUTOFVIDEOMEMORY;
+			buf = nullptr;
+		}
+	}
+	if (!buf) {
+		*pp = new D11IndexBuffer9(this, nullptr, len, usage, fmt, pool);
+		return D3D_OK;
+	}
 
 	*pp = new D11IndexBuffer9(this, buf, len, usage, fmt, pool);
 	buf->Release();

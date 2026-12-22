@@ -62,6 +62,7 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
 	m_buf = newBuf;
+	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
 	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
 	return true;
 }
@@ -174,6 +175,17 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 	const UINT  lSz    = m_lockSize;
 	const DWORD lFlags = m_lockFlags;
 	m_lockSize         = 0;
+	if (!m_buf && !(lFlags & D3DLOCK_READONLY) && lSz > 0) {
+		// CPU-backed buffer created during D3D11 device loss: keep m_cpuBuf until RebuildForNewDevice() uploads it.
+		NotifyVertexWrite();
+		if (IsDynamic()) {
+			m_cpuDirty = true;
+		} else {
+			if (lOff < m_writtenLo) m_writtenLo = lOff;
+			if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
+		}
+		return D3D_OK;
+	}
 	if ((lFlags & D3DLOCK_READONLY) || !m_dev || !m_buf || lSz == 0) {
 		if (!IsDynamic() && !m_keepCpuShadow) {
 			if ((lFlags & D3DLOCK_READONLY) && m_everUploaded && m_dev && lSz)
@@ -415,6 +427,16 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Unlock()
 	const UINT  lSz    = m_lockSize;
 	const DWORD lFlags = m_lockFlags;
 	m_lockSize         = 0;
+	if (!m_buf && !(lFlags & D3DLOCK_READONLY) && lSz > 0) {
+		// CPU-backed index buffer created during D3D11 device loss: keep m_cpuBuf until RebuildForNewDevice().
+		if (IsDynamic()) {
+			m_cpuDirty = true;
+		} else {
+			if (lOff < m_writtenLo) m_writtenLo = lOff;
+			if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
+		}
+		return D3D_OK;
+	}
 	if ((lFlags & D3DLOCK_READONLY) || !m_dev || !m_buf || lSz == 0) {
 		if (!IsDynamic() && !m_keepCpuShadow && m_desc.Size > 128u * 1024u)
 			std::vector<uint8_t>().swap(m_cpuBuf);
@@ -580,6 +602,7 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	if (m_buf) m_buf->Release();
 	m_buf = newBuf;
 	m_gpuStart = m_gpuEnd = 0u;
+	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
 	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
 	return true;
 }
