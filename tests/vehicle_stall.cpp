@@ -462,6 +462,83 @@ bool CheckSingleFreezeKeepsPedTickOff()
 	       PedTickEngages(200000, [](int) { return int64_t{ 22000 }; });
 }
 
+bool CheckPassthroughNoSkeletonLivePose(Fixture f)
+{
+	// Amazing Online / RetainedDynamic=0: Skin=0 so RegisterLocalPedSkeleton is never called (g_reg.clump == nullptr).
+	// Vehicle & passthrough-ped LocalLivePose must still activate, serve deltas/root pos, and keep GPU skinning off.
+	ResetLocalLivePose();
+	ResetLocalLivePoseStats();
+	mc::g_cfg.pedTickHz = 100u;
+	mc::sim::g_subtickActive.store(false, std::memory_order_release);
+
+	mc::rw::RwFrame vehFr{};
+	vehFr.ltm.right.x = vehFr.ltm.up.y = vehFr.ltm.at.z = 1.0f;
+	vehFr.ltm.pos.x = 10.0f;
+	vehFr.object.privateFlags = 0u; // clean LTM (IsFrameLtmClean == true)
+
+	RigidPose ped0{};
+	ped0.pos[0] = 20.0f; ped0.quat[3] = ped0.scale[0] = ped0.scale[1] = ped0.scale[2] = 1.0f;
+	RigidPose ped1 = ped0; ped1.pos[0] = 22.0f;
+
+	g_mreg.vehRoot = &vehFr;
+	g_mreg.hasCapVeh = SampleFramePose(&vehFr, g_mreg.capVeh);
+	RecordLocalVehicleMotionId(7u);
+	g_reg.hasCapPedRoot = true;
+	g_reg.capPedRoot = ped0;
+	RecordLocalAttachMotionId(9u, 0u);
+
+	// Dormant origIdle seeds frame anchor 31 + prevVeh/prevNode with isRootOnly=true.
+	SyncLocalLivePoseFrameSeq(31u, kPub, kPeriod, false);
+	if (!g_snap.isRootOnly || !g_snap.hasVeh || !g_snap.hasWeap) return false;
+
+	// Subtick advances vehicle via PublishLocalLivePose with g_reg.clump == nullptr!
+	vehFr.ltm.pos.x = 12.0f;
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	const uint32_t pubsBefore = ReadLocalLivePoseStats().subPublishes;
+	PublishLocalLivePose(kPeriod, true, kPub + kPeriod, false, false);
+	const bool activated = HasLocalLivePose() && (ReadLocalLivePoseStats().subPublishes == pubsBefore + 1u);
+
+	// Advance root-only ped pose to ped1 at the same subtick timestamp (simulating GetLocalPedRootFrame in-game).
+	{
+		const uint32_t s = SeqlockWriteBegin();
+		AdvancePedSnapLocked(&ped1, 1u, kPub + kPeriod, kPeriod, true, false, true);
+		g_snap.hasWeap = true;
+		SeqlockWriteEnd(s);
+	}
+
+	const int64_t mid = kPub + kPeriod + kPeriod / 2;
+	Seed(f, 18, kPub + kPeriod, 0.0f, 1.0f);
+	D3DMATRIX view{}; float alpha{}, scale{}, radar{};
+	if (!Camera1000Hz::Instance().BuildLiveView(view, alpha, scale, radar, mid, 1)) return false;
+	BeginRtLocalLivePoseFrame(mid, 31u);
+	uint32_t vehIds[4]{}; uint32_t vehCnt = 0u; LiveRigidDelta vehD{};
+	const bool okVeh = ReadLocalVehicleLiveDelta(31u, vehIds, vehCnt, vehD, mid);
+	LiveAttachBatch att{};
+	const bool okAtt = ReadLocalAttachLiveDeltas(31u, att, mid);
+	float boneD[3]{}, pedRoot[3]{}, vehRoot[3]{};
+	const bool okBone = ReadLocalPedLiveBoneDeltaOnly(31u, 0u, boneD, mid);
+	const bool okPRoot = ReadRtLocalPedRootPos(pedRoot, mid);
+	const bool okVRoot = ReadRtLocalVehRootPos(vehRoot, mid);
+	float skinned[kMaxLocalLiveBones * 12u]{}; uint32_t skinCnt = 0u;
+	const bool skinRejected = !ReadLocalPedLivePose(skinned, skinCnt, mid);
+
+	// Vehicle-only exit handoff with periodQpc == 0 && vehPeriodQpc > 0 must still arm deferred exit.
+	g_snap.periodQpc = 0;
+	HandoffLocalLivePoseOnExit(mid, 32u);
+	const bool exitArmed = IsLocalLivePosePendingExit();
+
+	DeactivateLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	g_rtFrameSeq = 0u;
+	return activated && okVeh && vehCnt == 1u && vehIds[0] == 7u && fabsf(vehD.deltaPos[0] - 1.0f) < 0.001f &&
+	       okAtt && att.idCount == 1u && att.ids[0] == 9u && fabsf(att.deltas[0].deltaPos[0] - 1.0f) < 0.001f &&
+	       okBone && fabsf(boneD[0] - 1.0f) < 0.001f &&
+	       okPRoot && fabsf(pedRoot[0] - 21.0f) < 0.001f &&
+	       okVRoot && fabsf(vehRoot[0] - 11.0f) < 0.001f &&
+	       skinRejected && exitArmed;
+}
+
 }
 
 int main()
@@ -498,6 +575,7 @@ int main()
 	errors += !CheckPedExitBoneDeltaHandoff();
 	errors += !CheckCpuBoundPedLatchNoFlap();
 	errors += !CheckSingleFreezeKeepsPedTickOff();
+	errors += !CheckPassthroughNoSkeletonLivePose(Fixture{});
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }
