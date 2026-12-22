@@ -174,6 +174,7 @@ struct CpuBoundPedLatch {
 	uint8_t slowStreak   = 0u;
 	uint8_t fastStreak   = 0u;
 	int64_t holdUntilQpc = 0;
+	int64_t hzSlowSinceQpc = 0;
 
 	void Reset()
 	{
@@ -181,6 +182,7 @@ struct CpuBoundPedLatch {
 		slowStreak   = 0u;
 		fastStreak   = 0u;
 		holdUntilQpc = 0;
+		hzSlowSinceQpc = 0;
 	}
 
 	bool Update(int64_t nowQpc, int64_t qpcFreq, int64_t lastFullIdleDurQpc,
@@ -207,7 +209,13 @@ struct CpuBoundPedLatch {
 			if (fastStreak < 255u) ++fastStreak;
 		}
 
-		const bool slowSignal = (slowStreak >= 3u) || hzSlow || budgetClamped;
+		// One freeze (Alt+Enter, a cold shader) drags measHz down for a whole 500 ms window. Enter on measHz
+		// only when the next window is slow too, or every freeze turns PedTick on for 3 s.
+		if (!hzSlow) hzSlowSinceQpc = 0;
+		else if (hzSlowSinceQpc == 0) hzSlowSinceQpc = nowQpc;
+		const bool hzStaysSlow = hzSlow && (active || nowQpc - hzSlowSinceQpc >= (qpcFreq * 650LL) / 1000LL);
+
+		const bool slowSignal = (slowStreak >= 3u) || hzStaysSlow || budgetClamped;
 		if (slowSignal || (active && durSlow)) {
 			active       = true;
 			fastStreak   = 0u;
