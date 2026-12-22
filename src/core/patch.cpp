@@ -4,6 +4,7 @@
 #include "gta_addrs.h"
 #include "log.h"
 #include "jump_chain.h"
+#include "pe_iat_bounds.h"
 #include "site_chain_policy.h"
 #include "site_owner.h"
 
@@ -228,27 +229,43 @@ bool PatchIat(HMODULE mod, const char *dll, const char *fn, void *hook, void **o
 		if (!IsReadableRange(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE)
 			return false;
 		const auto &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-		if (!dir.VirtualAddress)
+		const auto bounds = ComputePeImportDirBounds(nt->OptionalHeader.SizeOfImage, dir.VirtualAddress,
+		                                             dir.Size, sizeof(IMAGE_IMPORT_DESCRIPTOR));
+		if (!bounds.valid)
 			return false;
 
-		for (auto *imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + dir.VirtualAddress);
-		     IsReadableRange(imp, sizeof(*imp)) && imp->Name; ++imp) {
-			const char *modName = reinterpret_cast<const char *>(base + imp->Name);
-			if (!IsReadableRange(modName, 1) || _stricmp(modName, dll) != 0)
+		const auto *imps = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + bounds.dirRva);
+		for (uint32_t di = 0u; di < bounds.maxDescriptors && imps[di].Name != 0u; ++di) {
+			const auto &imp = imps[di];
+			if (!PeRvaRangeValid(bounds.imageSize, imp.Name, 1u))
 				continue;
-			auto *oft = reinterpret_cast<IMAGE_THUNK_DATA *>(
-				base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
-			auto *ft = reinterpret_cast<IMAGE_THUNK_DATA *>(base + imp->FirstThunk);
-			for (; IsReadableRange(oft, sizeof(*oft)) && IsReadableRange(ft, sizeof(*ft)) &&
-			       oft->u1.AddressOfData; ++oft, ++ft) {
-				if (IMAGE_SNAP_BY_ORDINAL(oft->u1.Ordinal))
+			const char *modName = reinterpret_cast<const char *>(base + imp.Name);
+			if (_stricmp(modName, dll) != 0)
+				continue;
+			const uint32_t oftRva = imp.OriginalFirstThunk ? imp.OriginalFirstThunk : imp.FirstThunk;
+			if (!PeRvaRangeValid(bounds.imageSize, oftRva, sizeof(IMAGE_THUNK_DATA)) ||
+			    !PeRvaRangeValid(bounds.imageSize, imp.FirstThunk, sizeof(IMAGE_THUNK_DATA)))
+				continue;
+			auto *oft = reinterpret_cast<IMAGE_THUNK_DATA *>(base + oftRva);
+			auto *ft  = reinterpret_cast<IMAGE_THUNK_DATA *>(base + imp.FirstThunk);
+			for (uint32_t ti = 0u; ti < kPeMaxImportThunks; ++ti) {
+				const uint32_t need = (ti + 1u) * static_cast<uint32_t>(sizeof(IMAGE_THUNK_DATA));
+				if (!PeRvaRangeValid(bounds.imageSize, oftRva, need) ||
+				    !PeRvaRangeValid(bounds.imageSize, imp.FirstThunk, need))
+					break;
+				if (!oft[ti].u1.AddressOfData)
+					break;
+				if (IMAGE_SNAP_BY_ORDINAL(oft[ti].u1.Ordinal))
 					continue;
-				auto *ibn = reinterpret_cast<IMAGE_IMPORT_BY_NAME *>(base + oft->u1.AddressOfData);
-				if (!IsReadableRange(ibn, sizeof(*ibn)) || strcmp(reinterpret_cast<char *>(ibn->Name), fn) != 0)
+				const uint32_t ibnRva = static_cast<uint32_t>(oft[ti].u1.AddressOfData);
+				if (!PeRvaRangeValid(bounds.imageSize, ibnRva, sizeof(IMAGE_IMPORT_BY_NAME)))
+					continue;
+				auto *ibn = reinterpret_cast<IMAGE_IMPORT_BY_NAME *>(base + ibnRva);
+				if (strcmp(reinterpret_cast<char *>(ibn->Name), fn) != 0)
 					continue;
 				if (orig)
-					*orig = reinterpret_cast<void *>(ft->u1.Function);
-				return PatchBytes(reinterpret_cast<uintptr_t>(&ft->u1.Function), nullptr, &hook, sizeof(hook));
+					*orig = reinterpret_cast<void *>(ft[ti].u1.Function);
+				return PatchBytes(reinterpret_cast<uintptr_t>(&ft[ti].u1.Function), nullptr, &hook, sizeof(hook));
 			}
 		}
 		return false;

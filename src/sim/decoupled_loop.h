@@ -5,6 +5,15 @@
 
 namespace mc::sim {
 
+// Cap UI/cursor SimHz boost to 200 Hz on Amazing Online (matching RsGlobal.maxFPS = 200 for AC hygiene)
+// and 240 Hz elsewhere, while respecting user MaxFps and keeping a 100 Hz floor.
+inline uint32_t ComputeUiBoostSimHz(uint32_t monitorHz, uint32_t capFps, bool hasAmazing) noexcept
+{
+	const uint32_t maxUiHz = hasAmazing ? 200u : 240u;
+	const uint32_t targetUiHz = (monitorHz >= 100u) ? ((monitorHz <= maxUiHz) ? monitorHz : maxUiHz) : 100u;
+	return (capFps > 0u && capFps < targetUiHz) ? capFps : targetUiHz;
+}
+
 // QPC fixed-timestep Sim pacer (60 / 90 / 100 Hz presets, Bresenham integer-ms dithering,
 // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION + <0.5ms spin-wait, MAX_CATCHUP_TICKS=2 anti-spiral).
 class DecoupledLoop {

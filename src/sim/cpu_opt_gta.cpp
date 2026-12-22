@@ -7,6 +7,7 @@
 #include "../core/job_system.h"
 #include "../core/log.h"
 #include "../core/patch.h"
+#include "../core/pe_iat_bounds.h"
 #include "../core/rw_types.h"
 #include "../core/sentinel.h"
 
@@ -692,38 +693,47 @@ int HookIatRegOpenKeyEx(HMODULE hMod, RegOpenKeyExAFn hkA, RegOpenKeyExAFn *orig
 		const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
 		if (!IsReadableRange(nt, sizeof(IMAGE_NT_HEADERS32)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
 		const auto &impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-		if (impDir.VirtualAddress == 0u || impDir.Size == 0u) return 0;
-		const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + impDir.VirtualAddress);
-		for (; IsReadableRange(imp, sizeof(IMAGE_IMPORT_DESCRIPTOR)) && imp->Name != 0u; ++imp) {
-			if (!imp->OriginalFirstThunk || !imp->FirstThunk) continue;
-			const auto *origThunk = reinterpret_cast<const IMAGE_THUNK_DATA32 *>(base + imp->OriginalFirstThunk);
-			auto       *iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + imp->FirstThunk);
-			for (; IsReadableRange(origThunk, sizeof(IMAGE_THUNK_DATA32)) &&
-			       IsReadableRange(iatThunk, sizeof(IMAGE_THUNK_DATA32)) &&
-			       origThunk->u1.AddressOfData != 0u; ++origThunk, ++iatThunk) {
-				if (IMAGE_SNAP_BY_ORDINAL32(origThunk->u1.Ordinal)) continue;
-				const auto *byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + origThunk->u1.AddressOfData);
-				if (!IsReadableRange(byName, 16u)) continue;
+		const auto bounds = ComputePeImportDirBounds(nt->OptionalHeader.SizeOfImage, impDir.VirtualAddress,
+		                                             impDir.Size, sizeof(IMAGE_IMPORT_DESCRIPTOR));
+		if (!bounds.valid) return 0;
+		const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + bounds.dirRva);
+		for (uint32_t di = 0u; di < bounds.maxDescriptors && imp[di].Name != 0u; ++di) {
+			const auto &desc = imp[di];
+			if (!PeRvaRangeValid(bounds.imageSize, desc.OriginalFirstThunk, sizeof(IMAGE_THUNK_DATA32)) ||
+			    !PeRvaRangeValid(bounds.imageSize, desc.FirstThunk, sizeof(IMAGE_THUNK_DATA32)))
+				continue;
+			const auto *origThunk = reinterpret_cast<const IMAGE_THUNK_DATA32 *>(base + desc.OriginalFirstThunk);
+			auto       *iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + desc.FirstThunk);
+			for (uint32_t ti = 0u; ti < kPeMaxImportThunks; ++ti) {
+				const uint32_t need = (ti + 1u) * static_cast<uint32_t>(sizeof(IMAGE_THUNK_DATA32));
+				if (!PeRvaRangeValid(bounds.imageSize, desc.OriginalFirstThunk, need) ||
+				    !PeRvaRangeValid(bounds.imageSize, desc.FirstThunk, need))
+					break;
+				if (origThunk[ti].u1.AddressOfData == 0u) break;
+				if (IMAGE_SNAP_BY_ORDINAL32(origThunk[ti].u1.Ordinal)) continue;
+				const uint32_t nameRva = origThunk[ti].u1.AddressOfData;
+				if (!PeRvaRangeValid(bounds.imageSize, nameRva, 16u)) continue;
+				const auto *byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + nameRva);
 				const char *fnName = reinterpret_cast<const char *>(byName->Name);
 				const bool isA = (hkA && origA && !(mask & 1) && strcmp(fnName, "RegOpenKeyExA") == 0);
 				const bool isW = (hkW && origW && !(mask & 2) && strcmp(fnName, "RegOpenKeyExW") == 0);
 				if (!isA && !isW) continue;
 				DWORD oldProt = 0;
-				if (!VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), PAGE_READWRITE, &oldProt)) continue;
+				if (!VirtualProtect(&iatThunk[ti].u1.Function, sizeof(DWORD), PAGE_READWRITE, &oldProt)) continue;
 				if (isA) {
 					InterlockedExchangePointer(reinterpret_cast<void *volatile *>(origA),
-					                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk->u1.Function)));
-					InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk->u1.Function),
+					                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk[ti].u1.Function)));
+					InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk[ti].u1.Function),
 					                    static_cast<LONG>(reinterpret_cast<uintptr_t>(hkA)));
 					mask |= 1;
 				} else {
 					InterlockedExchangePointer(reinterpret_cast<void *volatile *>(origW),
-					                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk->u1.Function)));
-					InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk->u1.Function),
+					                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk[ti].u1.Function)));
+					InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk[ti].u1.Function),
 					                    static_cast<LONG>(reinterpret_cast<uintptr_t>(hkW)));
 					mask |= 2;
 				}
-				VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), oldProt, &oldProt);
+				VirtualProtect(&iatThunk[ti].u1.Function, sizeof(DWORD), oldProt, &oldProt);
 			}
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -731,21 +741,30 @@ int HookIatRegOpenKeyEx(HMODULE hMod, RegOpenKeyExAFn hkA, RegOpenKeyExAFn *orig
 	return mask;
 }
 
+HMODULE g_dsoundScannedDs = nullptr;
+HMODULE g_dsoundScannedAs = nullptr;
+HMODULE g_dsoundScannedMm = nullptr;
+
 } // namespace
 
 bool InstallDsoundAplCache()
 {
 	if (g_dsoundAplInstalled)
 		return true;
-	const int mDs = HookIatRegOpenKeyEx(GetModuleHandleA("dsound.dll"),
-	                                    &HkDsoundRegOpenKeyExA, &g_origDsoundRegOpenKeyExA,
-	                                    &HkDsoundRegOpenKeyExW, &g_origDsoundRegOpenKeyExW);
-	const int mAs = HookIatRegOpenKeyEx(GetModuleHandleA("AudioSes.dll"),
-	                                    nullptr, nullptr,
-	                                    &HkAudioSesRegOpenKeyExW, &g_origAudioSesRegOpenKeyExW);
-	const int mMm = HookIatRegOpenKeyEx(GetModuleHandleA("MMDevApi.dll"),
-	                                    nullptr, nullptr,
-	                                    &HkMmDevRegOpenKeyExW, &g_origMmDevRegOpenKeyExW);
+	int mDs = 0, mAs = 0, mMm = 0;
+	if (HMODULE hDs = GetModuleHandleA("dsound.dll"); hDs && hDs != g_dsoundScannedDs) {
+		g_dsoundScannedDs = hDs;
+		mDs = HookIatRegOpenKeyEx(hDs, &HkDsoundRegOpenKeyExA, &g_origDsoundRegOpenKeyExA,
+		                          &HkDsoundRegOpenKeyExW, &g_origDsoundRegOpenKeyExW);
+	}
+	if (HMODULE hAs = GetModuleHandleA("AudioSes.dll"); hAs && hAs != g_dsoundScannedAs) {
+		g_dsoundScannedAs = hAs;
+		mAs = HookIatRegOpenKeyEx(hAs, nullptr, nullptr, &HkAudioSesRegOpenKeyExW, &g_origAudioSesRegOpenKeyExW);
+	}
+	if (HMODULE hMm = GetModuleHandleA("MMDevApi.dll"); hMm && hMm != g_dsoundScannedMm) {
+		g_dsoundScannedMm = hMm;
+		mMm = HookIatRegOpenKeyEx(hMm, nullptr, nullptr, &HkMmDevRegOpenKeyExW, &g_origMmDevRegOpenKeyExW);
+	}
 	if (mDs || mAs || mMm) {
 		g_dsoundAplInstalled = true;
 		LogInfo("DsoundAplCache: hooked dsound(A=%d W=%d) AudioSes(W=%d) MMDevApi(W=%d)",
@@ -910,12 +929,13 @@ using VirtualProtectFn = BOOL(WINAPI *)(LPVOID, SIZE_T, DWORD, PDWORD);
 
 VirtualProtectFn g_origVpAzmp = nullptr;
 VirtualProtectFn g_origVpSamp = nullptr;
-VirtualProtectFn g_origVpAgg  = nullptr;
 VirtualProtectFn g_origVpFv   = nullptr;
 HMODULE          g_vpHookedAzmp = nullptr;
 HMODULE          g_vpHookedSamp = nullptr;
-HMODULE          g_vpHookedAgg  = nullptr;
 HMODULE          g_vpHookedFv   = nullptr;
+HMODULE          g_vpScannedAzmp = nullptr;
+HMODULE          g_vpScannedSamp = nullptr;
+HMODULE          g_vpScannedFv   = nullptr;
 SRWLOCK          g_vpCacheLock = SRWLOCK_INIT;
 RwxPageCache     g_vpRwxCache{};
 
@@ -957,11 +977,6 @@ BOOL WINAPI HkSampVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 	return HkCachedVirtualProtect(g_origVpSamp, a, s, np, op);
 }
 
-BOOL WINAPI HkAggVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
-{
-	return HkCachedVirtualProtect(g_origVpAgg, a, s, np, op);
-}
-
 BOOL WINAPI HkFvVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 {
 	return HkCachedVirtualProtect(g_origVpFv, a, s, np, op);
@@ -979,34 +994,43 @@ bool HookIatVirtualProtect(HMODULE hMod, VirtualProtectFn hkFn, VirtualProtectFn
 		const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
 		if (!IsReadableRange(nt, sizeof(IMAGE_NT_HEADERS32)) || nt->Signature != IMAGE_NT_SIGNATURE) return false;
 		const auto &impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-		if (impDir.VirtualAddress == 0u || impDir.Size == 0u) return false;
-		const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + impDir.VirtualAddress);
-		for (; IsReadableRange(imp, sizeof(IMAGE_IMPORT_DESCRIPTOR)) && imp->Name != 0u; ++imp) {
-			if (!imp->OriginalFirstThunk || !imp->FirstThunk) continue;
-			const char *dllName = reinterpret_cast<const char *>(base + imp->Name);
-			if (!IsReadableRange(dllName, 8u)) continue;
+		const auto bounds = ComputePeImportDirBounds(nt->OptionalHeader.SizeOfImage, impDir.VirtualAddress,
+		                                             impDir.Size, sizeof(IMAGE_IMPORT_DESCRIPTOR));
+		if (!bounds.valid) return false;
+		const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + bounds.dirRva);
+		for (uint32_t di = 0u; di < bounds.maxDescriptors && imp[di].Name != 0u; ++di) {
+			const auto &desc = imp[di];
+			if (!PeRvaRangeValid(bounds.imageSize, desc.Name, 8u) ||
+			    !PeRvaRangeValid(bounds.imageSize, desc.OriginalFirstThunk, sizeof(IMAGE_THUNK_DATA32)) ||
+			    !PeRvaRangeValid(bounds.imageSize, desc.FirstThunk, sizeof(IMAGE_THUNK_DATA32)))
+				continue;
+			const char *dllName = reinterpret_cast<const char *>(base + desc.Name);
 			if (_strnicmp(dllName, "kernel32", 8) != 0 && _strnicmp(dllName, "api-ms-win-core-memory", 22) != 0)
 				continue;
-			const auto *origThunk = reinterpret_cast<const IMAGE_THUNK_DATA32 *>(base + imp->OriginalFirstThunk);
-			auto       *iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + imp->FirstThunk);
-			for (; IsReadableRange(origThunk, sizeof(IMAGE_THUNK_DATA32)) &&
-			       IsReadableRange(iatThunk, sizeof(IMAGE_THUNK_DATA32)) &&
-			       origThunk->u1.AddressOfData != 0u; ++origThunk, ++iatThunk) {
-				if (IMAGE_SNAP_BY_ORDINAL32(origThunk->u1.Ordinal)) continue;
-				const auto *byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + origThunk->u1.AddressOfData);
-				if (!IsReadableRange(byName, 18u)) continue;
+			const auto *origThunk = reinterpret_cast<const IMAGE_THUNK_DATA32 *>(base + desc.OriginalFirstThunk);
+			auto       *iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + desc.FirstThunk);
+			for (uint32_t ti = 0u; ti < kPeMaxImportThunks; ++ti) {
+				const uint32_t need = (ti + 1u) * static_cast<uint32_t>(sizeof(IMAGE_THUNK_DATA32));
+				if (!PeRvaRangeValid(bounds.imageSize, desc.OriginalFirstThunk, need) ||
+				    !PeRvaRangeValid(bounds.imageSize, desc.FirstThunk, need))
+					break;
+				if (origThunk[ti].u1.AddressOfData == 0u) break;
+				if (IMAGE_SNAP_BY_ORDINAL32(origThunk[ti].u1.Ordinal)) continue;
+				const uint32_t nameRva = origThunk[ti].u1.AddressOfData;
+				if (!PeRvaRangeValid(bounds.imageSize, nameRva, 18u)) continue;
+				const auto *byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + nameRva);
 				if (strcmp(reinterpret_cast<const char *>(byName->Name), "VirtualProtect") != 0) continue;
-				if (iatThunk->u1.Function == static_cast<DWORD>(reinterpret_cast<uintptr_t>(hkFn))) {
+				if (iatThunk[ti].u1.Function == static_cast<DWORD>(reinterpret_cast<uintptr_t>(hkFn))) {
 					hooked = true;
 					break;
 				}
 				DWORD oldProt = 0;
-				if (!VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), PAGE_READWRITE, &oldProt)) continue;
+				if (!VirtualProtect(&iatThunk[ti].u1.Function, sizeof(DWORD), PAGE_READWRITE, &oldProt)) continue;
 				InterlockedExchangePointer(reinterpret_cast<void *volatile *>(outOrig),
-				                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk->u1.Function)));
-				InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk->u1.Function),
+				                           reinterpret_cast<void *>(static_cast<uintptr_t>(iatThunk[ti].u1.Function)));
+				InterlockedExchange(reinterpret_cast<volatile LONG *>(&iatThunk[ti].u1.Function),
 				                    static_cast<LONG>(reinterpret_cast<uintptr_t>(hkFn)));
-				VirtualProtect(&iatThunk->u1.Function, sizeof(DWORD), oldProt, &oldProt);
+				VirtualProtect(&iatThunk[ti].u1.Function, sizeof(DWORD), oldProt, &oldProt);
 				hooked = true;
 				break;
 			}
@@ -1022,33 +1046,32 @@ bool HookIatVirtualProtect(HMODULE hMod, VirtualProtectFn hkFn, VirtualProtectFn
 bool InstallVirtualProtectRwxCache()
 {
 	bool any = false;
-	if (HMODULE hAz = GetModuleHandleA("azmp.dll"); hAz && hAz != g_vpHookedAzmp) {
+	if (HMODULE hAz = GetModuleHandleA("azmp.dll"); hAz && hAz != g_vpScannedAzmp) {
+		g_vpScannedAzmp = hAz;
 		if (HookIatVirtualProtect(hAz, &HkAzmpVirtualProtect, &g_origVpAzmp)) {
 			g_vpHookedAzmp = hAz;
 			any = true;
 			LogInfo("VirtualProtectRwxCache: active on azmp.dll IAT (0 .text bytes touched)");
 		}
 	}
-	if (HMODULE hSp = GetModuleHandleA("samp.dll"); hSp && hSp != g_vpHookedSamp) {
+	if (HMODULE hSp = GetModuleHandleA("samp.dll"); hSp && hSp != g_vpScannedSamp) {
+		g_vpScannedSamp = hSp;
 		if (HookIatVirtualProtect(hSp, &HkSampVirtualProtect, &g_origVpSamp)) {
 			g_vpHookedSamp = hSp;
 			any = true;
 			LogInfo("VirtualProtectRwxCache: active on samp.dll IAT (0 .text bytes touched)");
 		}
 	}
-	if (HMODULE hAgg = GetModuleHandleA("aggmain.asi"); hAgg && hAgg != g_vpHookedAgg) {
-		if (HookIatVirtualProtect(hAgg, &HkAggVirtualProtect, &g_origVpAgg)) {
-			g_vpHookedAgg = hAgg;
-			any = true;
-		}
-	}
-	if (HMODULE hFv = GetModuleHandleA("FramerateVigilante.SA.dll"); hFv && hFv != g_vpHookedFv) {
+	// Never scan aggmain.asi's IAT: it is packed (Themida/VMProtect) and does not import VirtualProtect via IAT;
+	// walking its repurposed import directory at runtime caused 8-46ms VirtualQuery stalls every 64 frames (#242).
+	if (HMODULE hFv = GetModuleHandleA("FramerateVigilante.SA.dll"); hFv && hFv != g_vpScannedFv) {
+		g_vpScannedFv = hFv;
 		if (HookIatVirtualProtect(hFv, &HkFvVirtualProtect, &g_origVpFv)) {
 			g_vpHookedFv = hFv;
 			any = true;
 		}
 	}
-	const bool active = any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr;
+	const bool active = any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr || g_vpHookedFv != nullptr;
 	if (active) SetPatchProtRestoreCallback(&InvalidateVirtualProtectRwxCache);
 	return active;
 }

@@ -696,9 +696,7 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 		const bool replayOff = (menuActive != 0u) || cursorOn || sampUi || (padDisabled != 0u && hz < 100u) ||
 		                       (g_cfg.cameraInterp && !camAllowed);
 		if (replayOff) {
-			const uint32_t monHz = GetDisplayRefreshHz();
-			const uint32_t targetUiHz = (monHz >= 100u) ? ((monHz <= 240u) ? monHz : 240u) : 100u;
-			const uint32_t uiHz = (capFps > 0u && capFps < targetUiHz) ? capFps : targetUiHz;
+			const uint32_t uiHz = ComputeUiBoostSimHz(GetDisplayRefreshHz(), capFps, SentinelEnv().hasAmazing);
 			if (uiHz > hz) hz = uiHz;
 		}
 	} else {

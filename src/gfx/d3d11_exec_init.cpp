@@ -4,6 +4,7 @@
 #include "../core/config.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
+#include "../core/pe_iat_bounds.h"
 #include <algorithm>
 #include <math.h>
 #include <vector>
@@ -20,10 +21,15 @@ bool IsD3d11UsingWineD3d()
 	const auto *dos  = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
 	if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
 	const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-	const DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
-	if (!rva) return false;
-	for (const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + rva); imp->Name; ++imp)
-		if (_stricmp(reinterpret_cast<const char *>(base + imp->Name), "wined3d.dll") == 0) return true;
+	const auto &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	const auto bounds = ComputePeImportDirBounds(nt->OptionalHeader.SizeOfImage, dir.VirtualAddress,
+	                                             dir.Size, sizeof(IMAGE_IMPORT_DESCRIPTOR));
+	if (!bounds.valid) return false;
+	const auto *imp = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + bounds.dirRva);
+	for (uint32_t di = 0u; di < bounds.maxDescriptors && imp[di].Name != 0u; ++di) {
+		if (!PeRvaRangeValid(bounds.imageSize, imp[di].Name, 1u)) continue;
+		if (_stricmp(reinterpret_cast<const char *>(base + imp[di].Name), "wined3d.dll") == 0) return true;
+	}
 	return false;
 }
 
