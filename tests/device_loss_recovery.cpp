@@ -92,12 +92,24 @@ void TestTextureLossResetAndWarpCrossDevice()
 	Check(dev2 && SUCCEEDED(dev2->CreateTexture2D(&td, &init, &tex2)), "Rebuilt texture on device #2 succeeds");
 }
 
+void TestTex2DPoolBudgetPolicy()
+{
+	using namespace mc::gfx;
+	Check(ComputeTex2DPoolMaxBytes(128u, 2000u) == (16ull << 20), "Intel UHD 128MB caps Tex2DPool at 16 MB");
+	Check(ComputeTex2DPoolMaxBytes(512u, 2000u) == (16ull << 20), "512MB iGPU caps Tex2DPool at 16 MB");
+	Check(ComputeTex2DPoolMaxBytes(8192u, 450u) == (16ull << 20), "Soft VA pressure (<600 MB) caps Tex2DPool at 16 MB");
+	Check(ComputeTex2DPoolMaxBytes(8192u, 200u) == 0ull, "Critical VA (<260 MB) disables Tex2DPool caching");
+	Check(ComputeTex2DPoolMaxBytes(8192u, 2000u) == (128ull << 20), "Healthy desktop GPU keeps 128 MB Tex2DPool");
+	Check(ComputeTex2DPoolMaxBytes(0u, 0u) == (128ull << 20), "Unknown VRAM/VA defaults to 128 MB Tex2DPool");
+}
+
 } // namespace
 
 int main()
 {
 	TestStateMachine();
 	TestTextureLossResetAndWarpCrossDevice();
+	TestTex2DPoolBudgetPolicy();
 	if (g_fails != 0) {
 		std::printf("device_loss_recovery: FAILED (%d)\n", g_fails);
 		return 1;

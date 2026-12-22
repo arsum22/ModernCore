@@ -85,4 +85,18 @@ struct DeviceLossRecoveryState {
 	}
 };
 
+// Dynamic retired-texture pool byte budget (Layer-1 policy, zero D3D11 dependency).
+// Prevents low-VRAM iGPUs (e.g. Intel UHD 128 MB) and low 32-bit VA sessions from caching 128 MB
+// of dead textures in Tex2DPool while approaching OOM / WDDM TDR.
+inline constexpr uint64_t ComputeTex2DPoolMaxBytes(uint32_t adapterVramMb, uint32_t freeVaMb,
+                                                   uint32_t critVaMb = 260u,
+                                                   uint32_t softVaMb = 600u) noexcept
+{
+	if (freeVaMb > 0u && freeVaMb < critVaMb)
+		return 0ull;
+	if ((adapterVramMb > 0u && adapterVramMb <= 512u) || (freeVaMb > 0u && freeVaMb < softVaMb))
+		return 16ull * 1024ull * 1024ull;
+	return 128ull * 1024ull * 1024ull;
+}
+
 } // namespace mc::gfx

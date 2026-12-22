@@ -51,6 +51,10 @@ int main()
 	std::memcpy(code + 13, &newCount, 4);
 	check(ReadVisibilityOperands(code, ops) && ops.array == newBase && ops.counter == newCount,
 	      "late relocation follows live operands");
+	uint8_t hookedCall[sizeof(code)]{};
+	std::memcpy(hookedCall, code, sizeof(code));
+	hookedCall[7] = 0xE8u;
+	check(!ReadVisibilityOperands(hookedCall, ops), "mod-hooked virtual call site must not be bypassed");
 	code[0] = 0xE9u;
 	check(!ReadVisibilityOperands(code, ops), "unknown instruction is not an array load");
 	if (errors == 0) std::puts("visibility_lists: PASS");

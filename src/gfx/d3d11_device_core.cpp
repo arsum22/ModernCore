@@ -121,6 +121,7 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 
 	if (!m_presenter.Init(m_hwnd, swapW, swapH))
 		return false;
+	UpdateTex2DPoolBudget(0u);
 	// The display topology is unknown before Init; a hybrid panel still needs its mode switched at startup.
 	if (g_cfg.exclusiveFullscreen && m_fullscreenEmulated && !m_presenter.FseOwnsDisplayMode() && (baseW != monW || baseH != monH)) {
 		ApplyWindowModeForPP(m_pp);
@@ -665,6 +666,12 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 	}
 	uint32_t okTex = 0, okBuf = 0, okShd = 0;
+	// Rebuild shaders and vertex/index buffers BEFORE textures so low-VRAM/low-VA iGPUs never
+	// exhaust VA/VRAM on thousands of textures and leave geometry buffers null (buf=133/1325).
+	for (auto *s : vss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
+	for (auto *s : pss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
+	for (auto *b : vbs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
+	for (auto *b : ibs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
 	// Execute ID3D11DeviceContext texture uploads/GenerateMips on RenderThread to avoid cross-thread context race.
 	struct TexRebuildCtx {
 		std::vector<D11Texture9 *> *texs;
@@ -684,10 +691,6 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 	}
 	okTex += texCtx.ok;
 	for (auto *c : cubes) if (c && c->RebuildForNewDevice(dev)) ++okTex;
-	for (auto *b : vbs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
-	for (auto *b : ibs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
-	for (auto *s : vss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
-	for (auto *s : pss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
 	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu)",
 	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size());
 
@@ -742,6 +745,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		}
 		if (!m_presenter.RecreateDeviceAfterLoss(swapW, swapH))
 			return D3DERR_DEVICELOST;
+		UpdateTex2DPoolBudget(0u);
 		m_deviceGen.fetch_add(1u, std::memory_order_acq_rel);
 		RebuildLiveResourcesAfterDeviceLoss();
 		RecordLifecycle(LifecycleEvent::TdrRecovered, 1, 0);
@@ -973,6 +977,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		uint32_t freeVa = 0;
 		const bool trim = SentinelTakeVaTrimRequest(freeVa);
 		const size_t staging = UpdateRawPoolPressure(freeVa);
+		UpdateTex2DPoolBudget(freeVa);
 		if (trim) {
 			RecordLifecycle(LifecycleEvent::VaTrim, freeVa, 0);
 			AcquireSRWLockShared(&m_texPoolLock);

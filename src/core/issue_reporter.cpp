@@ -382,7 +382,8 @@ ReportResult ReadReportReceipt(HINTERNET request, int &outId)
 	}
 }
 
-ReportResult PostMultipartReport(const std::vector<uint8_t> &body, const std::string &boundary, int &outId, DWORD &outStatus)
+ReportResult PostMultipartReport(const std::vector<uint8_t> &body, const std::string &boundary, int &outId, DWORD &outStatus,
+                                 bool manual = false)
 {
 	outId = 0;
 	outStatus = 0;
@@ -391,43 +392,55 @@ ReportResult PostMultipartReport(const std::vector<uint8_t> &body, const std::st
 		LogWarn("IssueReporter: WINHTTP.dll unavailable (Win32 %lu)", static_cast<unsigned long>(dlErr));
 		return ReportResult::Failed;
 	}
-	HINTERNET hSess = WinHttpOpen(L"ModernCore/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-	                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-	if (!hSess) {
-		LogWarn("IssueReporter: WinHttpOpen failed (Win32 %lu)", GetLastError());
-		return ReportResult::Failed;
-	}
-	WinHttpSetTimeouts(hSess, 5000, 5000, 15000, 15000);
-
-	HINTERNET hConn = WinHttpConnect(hSess, kReportHost, kReportPort, 0);
-	HINTERNET hReq  = hConn ? WinHttpOpenRequest(hConn, L"POST", kReportPath, nullptr,
-	                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : nullptr;
-	ReportResult result = ReportResult::Failed;
-	if (!hReq) {
-		LogWarn("IssueReporter: %s failed (Win32 %lu)", hConn ? "WinHttpOpenRequest" : "WinHttpConnect", GetLastError());
-	} else {
-		std::wstring ctype = L"Content-Type: multipart/form-data; boundary=";
-		for (char c : boundary) ctype.push_back(static_cast<wchar_t>(c));
-		const BOOL sent = WinHttpSendRequest(
-			hReq, ctype.c_str(), static_cast<DWORD>(ctype.size()),
-			const_cast<uint8_t *>(body.data()), static_cast<DWORD>(body.size()),
-			static_cast<DWORD>(body.size()), 0);
-		if (!sent || !WinHttpReceiveResponse(hReq, nullptr)) {
-			LogWarn("IssueReporter: %s failed (Win32 %lu)", sent ? "WinHttpReceiveResponse" : "WinHttpSendRequest", GetLastError());
-		} else {
-			DWORD statusSize = sizeof(outStatus);
-			if (!WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-			                         WINHTTP_HEADER_NAME_BY_INDEX, &outStatus, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
-				LogWarn("IssueReporter: WinHttpQueryHeaders failed (Win32 %lu)", GetLastError());
-			} else if (outStatus == 200u) {
-				result = ReadReportReceipt(hReq, outId);
-			}
+	const int maxAttempts = manual ? 2 : 1;
+	const int sendRecvMs  = manual ? 45000 : 15000;
+	for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+		HINTERNET hSess = WinHttpOpen(L"ModernCore/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+		                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+		if (!hSess) {
+			LogWarn("IssueReporter: WinHttpOpen failed (Win32 %lu)", GetLastError());
+			return ReportResult::Failed;
 		}
-		WinHttpCloseHandle(hReq);
+		WinHttpSetTimeouts(hSess, manual ? 8000 : 5000, manual ? 10000 : 5000, sendRecvMs, sendRecvMs);
+
+		HINTERNET hConn = WinHttpConnect(hSess, kReportHost, kReportPort, 0);
+		HINTERNET hReq  = hConn ? WinHttpOpenRequest(hConn, L"POST", kReportPath, nullptr,
+		                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : nullptr;
+		ReportResult result = ReportResult::Failed;
+		DWORD netErr = 0u;
+		if (!hReq) {
+			netErr = GetLastError();
+			LogWarn("IssueReporter: %s failed (Win32 %lu)", hConn ? "WinHttpOpenRequest" : "WinHttpConnect", netErr);
+		} else {
+			std::wstring ctype = L"Content-Type: multipart/form-data; boundary=";
+			for (char c : boundary) ctype.push_back(static_cast<wchar_t>(c));
+			const BOOL sent = WinHttpSendRequest(
+				hReq, ctype.c_str(), static_cast<DWORD>(ctype.size()),
+				const_cast<uint8_t *>(body.data()), static_cast<DWORD>(body.size()),
+				static_cast<DWORD>(body.size()), 0);
+			if (!sent || !WinHttpReceiveResponse(hReq, nullptr)) {
+				netErr = GetLastError();
+				LogWarn("IssueReporter: %s failed (Win32 %lu)", sent ? "WinHttpReceiveResponse" : "WinHttpSendRequest", netErr);
+			} else {
+				DWORD statusSize = sizeof(outStatus);
+				if (!WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+				                         WINHTTP_HEADER_NAME_BY_INDEX, &outStatus, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+					LogWarn("IssueReporter: WinHttpQueryHeaders failed (Win32 %lu)", GetLastError());
+				} else if (outStatus == 200u) {
+					result = ReadReportReceipt(hReq, outId);
+				}
+			}
+			WinHttpCloseHandle(hReq);
+		}
+		if (hConn) WinHttpCloseHandle(hConn);
+		WinHttpCloseHandle(hSess);
+		if (result != ReportResult::Failed) return result;
+		const bool retryable = (netErr == ERROR_WINHTTP_TIMEOUT || netErr == ERROR_WINHTTP_CANNOT_CONNECT ||
+		                        netErr == ERROR_WINHTTP_CONNECTION_ERROR);
+		if (!retryable || attempt + 1 >= maxAttempts) return result;
+		Sleep(500);
 	}
-	if (hConn) WinHttpCloseHandle(hConn);
-	WinHttpCloseHandle(hSess);
-	return result;
+	return ReportResult::Failed;
 }
 
 struct WorkerArgs {
@@ -498,7 +511,7 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 
 	int repId = 0;
 	DWORD status = 0;
-	const auto result = PostMultipartReport(body, boundary, repId, status);
+	const auto result = PostMultipartReport(body, boundary, repId, status, !silent);
 	if (result == ReportResult::Stored) {
 		LogInfo("IssueReporter: uploaded report #%d (%zu B, silent=%d)",
 		        repId, body.size(), silent ? 1 : 0);

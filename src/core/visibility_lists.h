@@ -14,8 +14,12 @@ struct VisibilityOperands {
 
 inline bool ReadVisibilityOperands(const uint8_t *load, VisibilityOperands &ops)
 {
-	// 1.0 US uses mov ecx,[esi*4+array], a virtual call and mov eax,[counter] in all four loops.
+	// 1.0 US uses mov ecx,[esi*4+array], a 5-byte virtual call ([eax+44h] or [edx+44h]) and mov eax,[counter].
+	// Reject if a third-party mod replaced the virtual call bytes (7..11) so FastPreRenderAll never bypasses it.
 	if (load[0] != 0x8B || load[1] != 0x0C || load[2] != 0xB5 || load[12] != 0xA1) return false;
+	const bool vcallEax = load[7] == 0x8B && load[8] == 0x01 && load[9] == 0xFF && load[10] == 0x50 && load[11] == 0x44;
+	const bool vcallEdx = load[7] == 0x8B && load[8] == 0x11 && load[9] == 0xFF && load[10] == 0x52 && load[11] == 0x44;
+	if (!vcallEax && !vcallEdx) return false;
 	uint32_t array, counter;
 	memcpy(&array, load + 3, 4);
 	memcpy(&counter, load + 13, 4);
