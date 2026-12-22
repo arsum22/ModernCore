@@ -726,15 +726,26 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	if (!m_savedMainCmd && owner) {
-		const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
-		owner->m_mainCmdWriteFrame = fid;
-		if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
-	}
 	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
 	                         !owner->IsMainBackBuffer() && ((owner->Desc().Usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)) == 0);
-	if (firstStatic && m_presenter.EnqueueStaticTexUpload(owner, tex, subres, x, y, w, h, data, rowPitch, bytes, isBC)) { mc::DebugSessionRecordTexUploadPath(0u); return true; }
-	if (!m_savedMainCmd && owner) { const uint64_t f = m_frameId.load(std::memory_order_relaxed); owner->m_mainCmdWriteFrame = f; if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = f; }
+	if (firstStatic && m_presenter.EnqueueStaticTexUpload(owner, tex, subres, x, y, w, h, data, rowPitch, bytes, isBC)) {
+		if (!m_savedMainCmd && owner) {
+			const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
+			owner->m_mainCmdWriteFrame = fid;
+			owner->m_cmdWriteSeq = 0u;
+			if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
+		}
+		mc::DebugSessionRecordTexUploadPath(0u);
+		return true;
+	}
+	auto markUploadWrite = [&](const FrameCmdBuffer &cmd) {
+		if (!m_savedMainCmd && owner) {
+			const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
+			owner->m_mainCmdWriteFrame = fid;
+			owner->m_cmdWriteSeq = cmd.FrameSeq();
+			if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
+		}
+	};
 	const auto *srcU8 = static_cast<const uint8_t *>(data);
 	// Retain the queue's private copy until execution. Only consult mutable surface storage on direct uploads.
 	RawByteBuf *backing = queued;
@@ -745,7 +756,7 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 	}
 	if (backing && bytes >= 65536u) {
 		if (auto *blk = backing->retainShare()) {
-			auto &cmd = Cmd(); cmd.Retain(owner);
+			auto &cmd = Cmd(); cmd.Retain(owner); markUploadWrite(cmd);
 			const uint32_t rIdx = cmd.RetainCustom(blk, [](void *p) { static_cast<RawByteBuf::SharedBlock *>(p)->Release(); });
 			const size_t before = cmd.CmdBytes();
 			cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, FrameCmdBuffer::kInvalidArenaOff, rowPitch, texFl, const_cast<uint8_t *>(srcU8), rIdx });
@@ -755,12 +766,13 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 	if (bytes >= 256u * 1024u && bytes <= 40u * 1024u * 1024u) {
 		if (uint8_t *extPtr = RawByteBufAlloc(bytes)) {
 			memcpy(extPtr, data, bytes);
-			if (!EmitPooledTex2D(Cmd(), owner, tex, subres, x, y, w, h, rowPitch, texFl, extPtr, bytes)) return false;
+			auto &cmd = Cmd(); markUploadWrite(cmd);
+			if (!EmitPooledTex2D(cmd, owner, tex, subres, x, y, w, h, rowPitch, texFl, extPtr, bytes)) return false;
 			mc::DebugSessionRecordTexUploadPath(1u);
 			return true;
 		}
 	}
-	FlushArenaIfNearFull(bytes); auto &cmd = Cmd();
+	FlushArenaIfNearFull(bytes); auto &cmd = Cmd(); markUploadWrite(cmd);
 	const uint32_t aOff = cmd.AllocArena(data, bytes);
 	if (aOff == FrameCmdBuffer::kInvalidArenaOff) return false;
 	const size_t before = cmd.CmdBytes();
@@ -790,18 +802,29 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	if (!m_savedMainCmd && owner) {
-		const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
-		owner->m_mainCmdWriteFrame = fid;
-		if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
-	}
 	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
 	                         !owner->IsMainBackBuffer() && ((owner->Desc().Usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)) == 0);
-	if (firstStatic && m_presenter.EnqueueStaticTexUploadConverted(owner, tex, subres, srcFmt, x, y, w, h, src, srcPitch)) return true;
-	if (bytes >= 256u * 1024u && bytes <= 40u * 1024u * 1024u) {
-		if (uint8_t *ext = RawByteBufAlloc(bytes)) { ConvertToBgra8(srcFmt, src, srcPitch, ext, static_cast<int>(rowPitch), w, h); return EmitPooledTex2D(Cmd(), owner, tex, subres, x, y, w, h, rowPitch, texFl, ext, bytes); }
+	if (firstStatic && m_presenter.EnqueueStaticTexUploadConverted(owner, tex, subres, srcFmt, x, y, w, h, src, srcPitch)) {
+		if (!m_savedMainCmd && owner) {
+			const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
+			owner->m_mainCmdWriteFrame = fid;
+			owner->m_cmdWriteSeq = 0u;
+			if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
+		}
+		return true;
 	}
-	FlushArenaIfNearFull(bytes); auto &cmd = Cmd();
+	auto markUploadWrite = [&](const FrameCmdBuffer &cmd) {
+		if (!m_savedMainCmd && owner) {
+			const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
+			owner->m_mainCmdWriteFrame = fid;
+			owner->m_cmdWriteSeq = cmd.FrameSeq();
+			if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
+		}
+	};
+	if (bytes >= 256u * 1024u && bytes <= 40u * 1024u * 1024u) {
+		if (uint8_t *ext = RawByteBufAlloc(bytes)) { ConvertToBgra8(srcFmt, src, srcPitch, ext, static_cast<int>(rowPitch), w, h); auto &cmd = Cmd(); markUploadWrite(cmd); return EmitPooledTex2D(cmd, owner, tex, subres, x, y, w, h, rowPitch, texFl, ext, bytes); }
+	}
+	FlushArenaIfNearFull(bytes); auto &cmd = Cmd(); markUploadWrite(cmd);
 	const uint32_t aOff = cmd.AllocArena(nullptr, bytes);
 	uint8_t *dst = (aOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(aOff) : nullptr;
 	if (!dst) return false;
@@ -832,15 +855,18 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	if (!m_savedMainCmd && owner) {
-		const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
-		owner->m_mainCmdWriteFrame = fid;
-		if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
-	}
+	auto markUploadWrite = [&](const FrameCmdBuffer &cmd) {
+		if (!m_savedMainCmd && owner) {
+			const uint64_t fid = m_frameId.load(std::memory_order_relaxed);
+			owner->m_mainCmdWriteFrame = fid;
+			owner->m_cmdWriteSeq = cmd.FrameSeq();
+			if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = fid;
+		}
+	};
 	if (bytes >= 256u * 1024u && bytes <= 40u * 1024u * 1024u) {
-		if (uint8_t *ext = RawByteBufAlloc(bytes)) { for (uint32_t row = 0; row < h; ++row) memcpy(ext + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes); return EmitPooledTex2D(Cmd(), owner, tex, subres, x, y, w, h, rowBytes, texFl, ext, bytes); }
+		if (uint8_t *ext = RawByteBufAlloc(bytes)) { for (uint32_t row = 0; row < h; ++row) memcpy(ext + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes); auto &cmd = Cmd(); markUploadWrite(cmd); return EmitPooledTex2D(cmd, owner, tex, subres, x, y, w, h, rowBytes, texFl, ext, bytes); }
 	}
-	FlushArenaIfNearFull(bytes); auto &cmd = Cmd();
+	FlushArenaIfNearFull(bytes); auto &cmd = Cmd(); markUploadWrite(cmd);
 	const uint32_t aOff = cmd.AllocArena(nullptr, bytes);
 	uint8_t *dst = (aOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(aOff) : nullptr;
 	if (!dst) return false;

@@ -807,6 +807,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	m_replayBlocks.current |= ReplayBlockTrace::ResetDevice;
 	m_mainColorDirtyThisFrame  = false;
 	m_emittedRetainedThisFrame = false;
+	m_lastSyncedCmdSeq         = 0u;
 	m_curPassthroughMotionId   = 0u;
 	m_presenter.SetGammaRamp(m_gamma);
 	InitDefaultState();

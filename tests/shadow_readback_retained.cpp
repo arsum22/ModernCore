@@ -87,10 +87,42 @@ static bool Burst(ProxyD3D11Device9 &d)
 	return true;
 }
 
+static bool UploadAfterSyncReadback(ProxyD3D11Device9 &d)
+{
+	// After a synchronous readback advances m_lastSyncedCmdSeq, a subsequent CPU upload (UpdateSurface)
+	// into the same RT must bump m_cmdWriteSeq so the next readback flushes the upload instead of reading stale pixels.
+	ComPtr<IDirect3DSurface9> rt, src, dst;
+	if (FAILED(d.CreateRenderTarget(16, 16, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) ||
+	    FAILED(d.CreateOffscreenPlainSurface(16, 16, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &src, nullptr)) ||
+	    FAILED(d.CreateOffscreenPlainSurface(16, 16, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &dst, nullptr))) return false;
+	if (FAILED(d.ColorFill(rt.Get(), nullptr, 0xFF112233u)) || FAILED(d.GetRenderTargetData(rt.Get(), dst.Get()))) return false;
+	D3DLOCKED_RECT lock{};
+	if (FAILED(dst->LockRect(&lock, nullptr, D3DLOCK_READONLY)) || !lock.pBits) return false;
+	const DWORD firstPx = *static_cast<const DWORD *>(lock.pBits);
+	if (FAILED(dst->UnlockRect()) || firstPx != 0xFF112233u) {
+		printf("initial synced readback pixel mismatch: %08lX\n", firstPx);
+		return false;
+	}
+	if (FAILED(src->LockRect(&lock, nullptr, 0)) || !lock.pBits) return false;
+	auto *srcPx = static_cast<DWORD *>(lock.pBits);
+	for (unsigned i = 0; i < 16u * 16u; ++i) srcPx[i] = 0xFF55AA77u;
+	if (FAILED(src->UnlockRect())) return false;
+	if (FAILED(d.UpdateSurface(src.Get(), nullptr, rt.Get(), nullptr))) return false;
+	if (!d.ReadbackSurfaceToCpu(static_cast<D11Surface9 *>(rt.Get()), "TestPostUpload")) return false;
+	auto *rtSurf = static_cast<D11Surface9 *>(rt.Get());
+	const DWORD updatedPx = *reinterpret_cast<const DWORD *>(rtSurf->CpuBuf().data());
+	if (updatedPx != 0xFF55AA77u) {
+		printf("post-UpdateSurface readback returned stale pixel: %08lX\n", updatedPx);
+		return false;
+	}
+	printf("post-sync UpdateSurface bumped m_cmdWriteSeq and flushed fresh pixels\n");
+	return true;
+}
+
 int main()
 {
 	ComPtr<ProxyD3D11Device9> dev;
 	dev.Attach(new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0));
 	if (!Start(Setup{}, *dev.Get())) return 2;
-	return Burst(*dev.Get()) ? 0 : 1;
+	return (Burst(*dev.Get()) && UploadAfterSyncReadback(*dev.Get())) ? 0 : 1;
 }
