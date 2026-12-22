@@ -192,7 +192,7 @@ private:
 	void ExecutePresent(const WorkItem &wi);
 	bool RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirectBb, bool endGpuQ);
 	bool ExecuteDecoupledReplay(bool sleepIfIdle = true, bool awaitingShader = false);
-	bool WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake, bool allowWait = true);
+	bool WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake, bool allowWait = true, int64_t leadQpc = 0);
 	void UpdateRenderFps(float frameExecMs, float presMs, int64_t nowQpc, bool fromReplay, HRESULT result);
 	void PollGpuTimer();
 	void PollReplayGpuTimer();

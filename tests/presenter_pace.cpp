@@ -396,6 +396,47 @@ static void TestReplayBlockTrace()
 	Check(trace.Previous(0u) == UINT32_MAX, "frame zero has no previous");
 }
 
+static void TestSimAndReplayLeadAlignment()
+{
+	// #242: Fast DXGI Present (~0.2 ms) must NEVER clamp a 2.89 ms SimExec lead down to 0.8 ms!
+	Check(ComputeSimLeadMs(2.89f, 180u, true) > 2.88f && ComputeSimLeadMs(2.89f, 180u, true) < 2.90f,
+	      "180 FPS cap preserves 2.89 ms SimExec lead");
+	Check(ComputeSimLeadMs(2.89f, 0u, false) > 2.88f && ComputeSimLeadMs(2.89f, 0u, false) < 2.90f,
+	      "uncapped mode preserves 2.89 ms SimExec lead");
+	Check(ComputeSimLeadMs(6.0f, 180u, true) < 4.75f && ComputeSimLeadMs(6.0f, 180u, true) > 4.70f,
+	      "180 FPS cap bounds SimExec lead to 85% of frame period");
+	Check(ComputeSimLeadMs(0.05f, 180u, true) == 0.25f, "minimum SimExec lead floor is 0.25 ms");
+
+	// Simulate alternating NEW_SIM (2.89 ms exec) and REP#1 (1.31 ms exec) at 180 FPS (period = 5556 us):
+	// both must land Present and evalQpc on the exact 5556 us grid (zero 3.9/7.2 ms 2:1 beat).
+	constexpr int64_t kPeriod = 5556LL;
+	constexpr int64_t kSimExec = 2890LL;
+	constexpr int64_t kRepExec = 1310LL;
+	PresentSchedule s{};
+	s.SetCap(180u);
+	int64_t now = 100000LL;
+	s.TryAdvance(now, kPeriod); // initial NEW_SIM presented at t = 100000 -> nextQpc = 105556
+	int64_t prevPres = now;
+	int64_t prevEval = now;
+	for (int i = 0; i < 6; ++i) {
+		const bool isRep = (i & 1) == 0;
+		const int64_t exec = isRep ? kRepExec : kSimExec;
+		const int64_t lead = ClampPresentLeadQpc(exec, kPeriod);
+		const int64_t wakeAt = s.nextQpc - lead;
+		if (now < wakeAt) now = wakeAt;
+		const int64_t evalQpc = (s.nextQpc > now + lead) ? s.nextQpc : (now + lead);
+		if (isRep) Check(s.TryAdvance(now + lead, kPeriod), "replay slot advances on lead-shifted wake");
+		now += exec; // execute Sim or Replay
+		if (!isRep) Check(s.TryAdvance(now, kPeriod), "sim slot advances right at target present");
+		const int64_t dPres = now - prevPres;
+		const int64_t dEval = evalQpc - prevEval;
+		Check(dPres == kPeriod && dEval == kPeriod && evalQpc == now,
+		      "alternating NEW_SIM and REP#1 keep exact 5.56 ms present and eval cadence");
+		prevPres = now;
+		prevEval = evalQpc;
+	}
+}
+
 int main()
 {
 	TestPresentWork();
@@ -409,6 +450,7 @@ int main()
 	TestHybridPace();
 	TestReplaySampling();
 	TestReplayBlockTrace();
+	TestSimAndReplayLeadAlignment();
 	if (!failures) std::puts("Presenter pace policy: PASS");
 	return failures ? 1 : 0;
 }

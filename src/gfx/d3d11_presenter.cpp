@@ -1116,8 +1116,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		WaitForGpuPaceSlot(wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u) : 2u, false);
 	if (IsDeviceRemoved()) return cancel();
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);
-	const float presCapMs = (m_localEmaPresMs > 0.1f) ? (m_localEmaPresMs + 0.5f) : 2.5f;
-	const float simLeadMs = (std::min)((std::max)(m_localEmaSimLeadMs, 0.25f), (std::max)(0.8f, presCapMs));
+	const float simLeadMs = ComputeSimLeadMs(m_localEmaSimLeadMs, cap, paceWithCap);
 	const int64_t simLeadQpc = static_cast<int64_t>(static_cast<double>(simLeadMs) * static_cast<double>(m_qpcFreq) / 1000.0);
 	// Sim frame takes simEmaMs (1-4 ms) to execute before Present, unlike Replay (0.02 ms):
 	// always lead Sim evalQpc by simLeadQpc so Sim Present lands smoothly in time with Replay #1 (zero 60 Hz sawtooth jump!).
@@ -1205,7 +1204,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	m_lastRenderMs = static_cast<float>(static_cast<double>(t1.QuadPart - t0.QuadPart) * m_qpcToMs);
 	const float prevS = m_emaSimExecMs.load(std::memory_order_relaxed);
 	m_emaSimExecMs.store((prevS <= 0.0f) ? m_lastRenderMs : (prevS * 0.9f + m_lastRenderMs * 0.1f), std::memory_order_relaxed);
-	const float leadSample = (std::clamp)(m_lastRenderMs, 0.2f, 3.5f);
+	const float leadSample = (std::clamp)(m_lastRenderMs, 0.2f, 5.0f);
 	m_localEmaSimLeadMs = (leadSample < m_localEmaSimLeadMs) ? (m_localEmaSimLeadMs * 0.75f + leadSample * 0.25f) : (m_localEmaSimLeadMs * 0.9f + leadSample * 0.1f);
 	if (wi.releaseQueue && wi.frameId >= 3u)
 		wi.releaseQueue->FlushUpTo(wi.frameId - 3u);

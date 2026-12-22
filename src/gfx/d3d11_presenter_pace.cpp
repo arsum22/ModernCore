@@ -183,13 +183,21 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 		DebugSessionRecordReplaySkip(7u);
 		return false;
 	}
+	const bool isFirstRep = (m_replayExecForSim == 0u);
+	const float steadyTotMs = (m_localEmaRepTotMs > 0.1f) ? m_localEmaRepTotMs : (m_localEmaRepMs + ((m_localEmaPresMs > 0.1f) ? m_localEmaPresMs : 0.80f));
+	const float repEmaMs = (isFirstRep && m_localEmaRep1Ms > steadyTotMs)
+		? (m_localEmaRepMs + (m_localEmaRep1Ms - steadyTotMs)) : m_localEmaRepMs;
+	const int64_t repLeadQpc = (repEmaMs > 0.02f)
+		? static_cast<int64_t>(static_cast<double>((std::min)(repEmaMs, 4.0f)) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
+
 	// A cancelled Replay must not consume the slot or advance the camera clock.
 	PresentSchedule replaySchedule = m_presentSchedule;
 	replaySchedule.SetCap(cap);
 	if (cap > 0u) {
 		m_presPaceDelayMs = 0.0f;
-		// Later queued frames cannot overtake a shader dependency at the head of the queue.
-		if (!WaitForPresentSlot(replaySchedule, !awaitingShader, sleepIfIdle)) {
+		// Wake repLeadQpc before nextPresentQpc so Replay finishes and Presents on the exact same
+		// phase grid as NEW_SIM (eliminating alternating 3.9/7.2 ms NEW_SIM vs REP#1 judder).
+		if (!WaitForPresentSlot(replaySchedule, !awaitingShader, sleepIfIdle, repLeadQpc)) {
 			DebugSessionRecordReplaySkip(1u);
 			return false;
 		}
@@ -233,13 +241,6 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 	}
 	LARGE_INTEGER now{};
 	QueryPerformanceCounter(&now);
-	const bool isFirstRep = (m_replayExecForSim == 0u);
-	const float steadyTotMs = (m_localEmaRepTotMs > 0.1f) ? m_localEmaRepTotMs : (m_localEmaRepMs + ((m_localEmaPresMs > 0.1f) ? m_localEmaPresMs : 0.80f));
-	const float repEmaMs = (isFirstRep && m_localEmaRep1Ms > steadyTotMs)
-		? (m_localEmaRepMs + (m_localEmaRep1Ms - steadyTotMs)) : m_localEmaRepMs;
-	const int64_t repLeadQpc = (repEmaMs > 0.02f)
-		? static_cast<int64_t>(static_cast<double>((std::min)(repEmaMs, 4.0f)) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
-
 	replaySchedule.lastEvalQpc = replaySchedule.ClampEvalQpc(now.QuadPart + repLeadQpc, m_qpcFreq);
 
 	D3DMATRIX liveView{};
@@ -627,19 +628,21 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 	}
 }
 
-bool D3D11Presenter::WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake, bool allowWait)
+bool D3D11Presenter::WaitForPresentSlot(PresentSchedule &schedule, bool yieldOnWake, bool allowWait, int64_t leadQpc)
 {
 	if (schedule.capFps == 0u) return true;
-	const int64_t minPeriod  = m_qpcFreq / static_cast<int64_t>(schedule.capFps);
-	const int64_t spinMargin = m_qpcFreq / 2000LL; // 0.5 ms spin tail for microsecond pacing
+	const int64_t minPeriod   = m_qpcFreq / static_cast<int64_t>(schedule.capFps);
+	const int64_t clampedLead = ClampPresentLeadQpc(leadQpc, minPeriod);
+	const int64_t spinMargin  = m_qpcFreq / 2000LL; // 0.5 ms spin tail for microsecond pacing
 
 	for (;;) {
 		LARGE_INTEGER now{};
 		QueryPerformanceCounter(&now);
-		if (schedule.TryAdvance(now.QuadPart, minPeriod)) return true;
+		const int64_t effNow = now.QuadPart + clampedLead;
+		if (schedule.TryAdvance(effNow, minPeriod)) return true;
 		// Work interleaved with texture uploads or a synchronous Map must never wait for a frame cap.
 		if (!allowWait) return false;
-		const int64_t rem = schedule.nextQpc - now.QuadPart;
+		const int64_t rem = schedule.nextQpc - effNow;
 		if (rem > spinMargin && m_paceTimer) {
 			const int64_t wait100ns = ((rem - spinMargin) * 10000000LL) / m_qpcFreq;
 			if (wait100ns > 1000LL) {
@@ -1348,6 +1351,7 @@ bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirec
 	m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX freshView{};
 	float freshAlpha = 1.0f, freshProj = 1.0f, freshRadar = 0.0f;
+	mc::retained::BeginRtLocalLivePoseFrame(evalQpc, m_cmdBufs[wi.slot].FrameSeq());
 	if (!liveFn(freshView, freshAlpha, freshProj, freshRadar, evalQpc, wi.frameId))
 		return false;
 	const bool repDirect = m_exec.Execute(m_cmdBufs[wi.slot], true, &freshView, wi.mainRtv,

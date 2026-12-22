@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "rw_math_opt.h"
 
+#include "../core/config.h"
 #include "../core/gta_addrs.h"
 #include "../core/job_system.h"
 #include "../core/log.h"
@@ -493,6 +494,10 @@ void InstallRwMathOpt()
 {
 	if (g_installed || !IsGta10US())
 		return;
+	if (!g_cfg.mathSse2) {
+		LogInfo("RwMathOpt: disabled in ModernCore.ini (MathSse2=0)");
+		return;
+	}
 	g_installed = true;
 
 	int hooked = 0;

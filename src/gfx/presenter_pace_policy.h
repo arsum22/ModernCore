@@ -74,6 +74,24 @@ struct PresentSchedule {
 	}
 };
 
+// Lead camera/pose evalQpc and pre-exec wake time by actual RenderThread execution time (never capped by
+// DXGI Present() call duration, which is ~0.2 ms under tearing and previously crushed 2.9 ms SimExec lead
+// down to 0.8 ms, creating a 2:1 NEW_SIM/REP#1 phase-beat judder on Amazing Online at MaxFps > SimHz).
+inline float ComputeSimLeadMs(float emaSimLeadMs, uint32_t capFps, bool paceWithCap) noexcept
+{
+	const float capBound = (paceWithCap && capFps > 0u)
+		? (std::min)(5.0f, 0.85f * (1000.0f / static_cast<float>(capFps)))
+		: 5.0f;
+	const float hi = (std::max)(0.8f, capBound);
+	return (std::clamp)(emaSimLeadMs, 0.25f, hi);
+}
+
+inline int64_t ClampPresentLeadQpc(int64_t leadQpc, int64_t minPeriod) noexcept
+{
+	if (leadQpc <= 0 || minPeriod <= 0) return 0LL;
+	return (std::min)(leadQpc, (minPeriod * 85LL) / 100LL);
+}
+
 struct GpuBoundNoReplayState {
 	uint32_t noReplaySimStreak   = 0u;
 	uint32_t gpuRecoverStreak    = 0u;
