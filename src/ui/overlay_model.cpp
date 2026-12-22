@@ -120,9 +120,9 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		nullptr, nullptr, nullptr,
 		"Клавиша меню", "Menu Hotkey", "菜单快捷键",
 		"Клавиша открытия меню", "Menu Hotkey", "菜单快捷键",
-		"Кликни по кнопке справа и нажми любую клавишу на клавиатуре (по умолчанию F12). ESC отменяет выбор.",
-		"Click the button on the right and press any keyboard key to rebind (F12 by default). ESC cancels.",
-		"点击右侧按钮后按下任意键盘按键即可绑定（默认 F12）。按 ESC 取消。",
+		"Кликни по кнопке справа и нажми от 1 до 3 клавиш (например F12, CTRL+M или CTRL+SHIFT+F12). ESC отменяет выбор.",
+		"Click the button on the right and press 1 to 3 keys (e.g. F12, CTRL+M, or CTRL+SHIFT+F12). ESC cancels.",
+		"点击右侧按钮并按下 1 至 3 个按键（如 F12、CTRL+M 或 CTRL+SHIFT+F12）。按 ESC 取消。",
 		0u, 0u, 0u
 	},
 	{
@@ -337,7 +337,7 @@ void ComputeDrawerLayout(uint32_t sw, uint32_t sh, DrawerLayout &out, const floa
 
 		if (d.kind == ControlKind::Toggle || d.kind == ControlKind::Keybind) {
 			rl.labelY = curY + Sc(11.0f, s);
-			const float togW = Sc(136.0f, s);
+			const float togW = Sc(d.kind == ControlKind::Keybind ? 194.0f : 136.0f, s);
 			const float togH = Sc(28.0f, s);
 			rl.toggleRect = {
 				innerX + innerW - togW,

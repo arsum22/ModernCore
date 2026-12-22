@@ -35,6 +35,8 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.arizonaCpuOpt       = def.arizonaCpuOpt;
 	dst.hudEnabled          = def.hudEnabled;
 	dst.hudToggleVk         = def.hudToggleVk;
+	dst.hudToggleVkCount    = def.hudToggleVkCount;
+	memcpy(dst.hudToggleVks, def.hudToggleVks, sizeof(dst.hudToggleVks));
 	dst.maxFps              = def.maxFps;
 	dst.simHz               = def.simHz;
 	dst.pedTickHz           = def.pedTickHz;

@@ -558,9 +558,9 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			PushFlatBorder(*this, kr.x, kr.y, kr.w, kr.h,
 			               ScaleAlpha(listening ? kColAccent : (rowHov ? kColControlEdgeHi : kColControlEdge), alpha));
 			const char *kTxt = listening
-				? PickLang(lang, "Нажми...", "Press key...", "请按键...")
+				? (st.bindPreview[0] ? st.bindPreview : PickLang(lang, "Нажми...", "Press key...", "请按键..."))
 				: st.hudToggleKeyName;
-			const int kFont = listening ? 1 : 0;
+			const int kFont = (listening || MeasureText(0, kTxt) > kr.w - 12.0f * scale) ? 1 : 0;
 			const float kw = MeasureText(kFont, kTxt);
 			PushText(kFont, floorf(kr.x + (kr.w - kw) * 0.5f), CenteredTextY(kFont, kr.y, kr.h),
 			         kTxt, ScaleAlpha(listening ? kColAccent : kColTextPrimary, alpha));

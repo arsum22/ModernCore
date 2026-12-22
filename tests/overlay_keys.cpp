@@ -50,6 +50,15 @@ int main()
 		check(WM_SYSKEYDOWN, toggle, alt, false);
 		check(WM_SYSKEYUP, toggle, alt, false);
 	}
+	// Multi-key combo: pressing only one key must not consume it when partner keys are not held.
+	{
+		const uint32_t combo[3] = { VK_CONTROL, VK_SHIFT, VK_F12 };
+		mc::SetHudToggleCombo(combo, 3u);
+		check(WM_KEYDOWN, VK_F12, repeat, false);
+		check(WM_KEYUP, VK_F12, 0, false);
+		check(WM_KEYDOWN, VK_CONTROL, repeat, false);
+		check(WM_KEYUP, VK_CONTROL, 0, false);
+	}
 	std::printf("Overlay key ownership: %d failures\n", failures);
 	return failures != 0;
 }

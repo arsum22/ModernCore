@@ -89,7 +89,8 @@ struct DrawerRenderState {
 	bool      editSelectAll       = false;
 	bool      bindingKey          = false;
 	char      editBuf[32]         = {};
-	char      hudToggleKeyName[16] = "F12";
+	char      hudToggleKeyName[48] = "F12";
+	char      bindPreview[48]     = {};
 	char      chatCommandName[32] = "mc";
 	SampCommandEditResult chatCommandResult = SampCommandEditResult::Applied;
 	int32_t   editLen             = 0;

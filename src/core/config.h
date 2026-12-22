@@ -30,9 +30,12 @@ struct Config {
 	bool     occlusionOff         = true;  // Disable 2004 PS2 CPU software occlusion (-5-19% CPU in dense city)
 	bool     mathSse2             = true;  // SSE2 GTA:SA collision, CMatrix & Slerp/HAnim math (-15-20% Sim CPU)
 	bool     arizonaCpuOpt        = true;  // Arizona RP ONLY: MinGW SJLJ TEB TLS fast-path + main-thread WinAPI caches
+	static constexpr uint8_t kMaxHudToggleKeys = 3u;
 	bool     hudEnabled           = true;  // M6 Telemetry HUD (HudToggleKey / /mc hud)
-	uint32_t hudToggleVk          = 0x7Bu; // VK_F12 default (configurable via HudToggleKey in ModernCore.ini)
-	char     hudToggleKeyName[16] = "F12";
+	uint32_t hudToggleVk          = 0x7Bu; // VK_F12 default (primary/last key of combo; 0 = disabled)
+	uint32_t hudToggleVks[kMaxHudToggleKeys] = { 0x7Bu, 0u, 0u };
+	uint8_t  hudToggleVkCount     = 1u;    // 0..3 keys required simultaneously
+	char     hudToggleKeyName[48] = "F12";
 	char     chatCommandName[32]  = "mc";
 	uint32_t maxFps               = 0;     // 0 = uncapped
 	uint32_t simHz                = 100;   // 100 Hz default (0 = uncapped 1:1 true FPS, or 20-1000 Hz)
@@ -69,6 +72,10 @@ uint32_t GetMaxFps();
 void SetMaxFps(uint32_t fps, bool persistToIni);
 uint32_t ParseKeyNameToVk(const char *str);
 void FormatVkName(uint32_t vk, char *out, size_t cap);
+uint32_t NormalizeComboVk(uint32_t vk);
+uint8_t ParseKeyComboToVks(const char *str, uint32_t outVks[Config::kMaxHudToggleKeys]);
+void FormatVkComboName(const uint32_t *vks, uint8_t count, char *out, size_t cap);
+void SetHudToggleCombo(const uint32_t *vks, uint8_t count);
 
 // True only when decoupled sub-tick interpolation / 3D reprojection is actually active
 // (CameraInterp enabled, SimHz > 0, and Render FPS cap is uncapped or above SimHz).

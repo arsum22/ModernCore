@@ -46,6 +46,9 @@ ULONGLONG              g_swallowEscUntilMs = 0;
 
 DrawerRenderState      g_st{};
 bool                   g_f12PollWasDown    = false;
+uint32_t               g_bindChord[Config::kMaxHudToggleKeys]{};
+uint8_t                g_bindChordCount    = 0u;
+uint32_t               g_swallowComboUpVk  = 0u;
 
 // Balanced, CEF/SA-MP-safe cursor & GTA mouse lock state (MainThread only).
 bool                   g_cursorLocked      = false;
@@ -383,13 +386,20 @@ void BeginEditRow(int32_t row)
 	g_st.editCaretTickMs = GetTickCount64();
 }
 
+bool IsModifierVk(uint32_t vk)
+{
+	return vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU;
+}
+
 bool IsBindableMenuVk(uint32_t vk)
 {
+	vk = NormalizeComboVk(vk);
 	if ((vk >= VK_F1 && vk <= VK_F24) ||
 	    (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') ||
 	    (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9))
 		return true;
 	switch (vk) {
+	case VK_CONTROL: case VK_SHIFT: case VK_MENU:
 	case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
 	case VK_PRIOR: case VK_NEXT: case VK_PAUSE: case VK_SCROLL:
 	case VK_OEM_3: case VK_OEM_MINUS: case VK_OEM_PLUS:
@@ -400,6 +410,64 @@ bool IsBindableMenuVk(uint32_t vk)
 	}
 }
 
+void CancelBindChord()
+{
+	g_st.bindingKey = false;
+	g_bindChordCount = 0u;
+	g_bindChord[0] = g_bindChord[1] = g_bindChord[2] = 0u;
+	g_st.bindPreview[0] = '\0';
+}
+
+void CommitBindChord(ULONGLONG now)
+{
+	if (g_bindChordCount == 0u) {
+		CancelBindChord();
+		return;
+	}
+	SetHudToggleCombo(g_bindChord, g_bindChordCount);
+	SaveConfig();
+	CancelBindChord();
+	g_f12PollWasDown = true;
+	g_lastToggleMs = now;
+	PublishState();
+	LogInfo("OverlayMenu: MenuHotkey=%s (keys=%u)", g_cfg.hudToggleKeyName, static_cast<unsigned>(g_cfg.hudToggleVkCount));
+}
+
+uint8_t ResolveActiveToggleCombo(uint32_t outVks[Config::kMaxHudToggleKeys])
+{
+	outVks[0] = outVks[1] = outVks[2] = 0u;
+	if (g_cfg.hudToggleVkCount >= 2u && g_cfg.hudToggleVkCount <= Config::kMaxHudToggleKeys &&
+	    g_cfg.hudToggleVk == g_cfg.hudToggleVks[g_cfg.hudToggleVkCount - 1u]) {
+		memcpy(outVks, g_cfg.hudToggleVks, sizeof(uint32_t) * g_cfg.hudToggleVkCount);
+		return g_cfg.hudToggleVkCount;
+	}
+	if (g_cfg.hudToggleVk == 0u) return 0u;
+	outVks[0] = NormalizeComboVk(g_cfg.hudToggleVk);
+	return 1u;
+}
+
+bool ComboContainsVk(const uint32_t *vks, uint8_t count, uint32_t vk)
+{
+	for (uint8_t i = 0u; i < count; ++i)
+		if (vks[i] == vk) return true;
+	return false;
+}
+
+bool IsComboActiveNow(const uint32_t *vks, uint8_t count, uint32_t justPressedVk, bool altFlagFromLp, bool useAltFlag)
+{
+	if (count == 0u) return false;
+	const bool usesAlt = ComboContainsVk(vks, count, VK_MENU);
+	if (!usesAlt) {
+		const bool altDown = useAltFlag ? altFlagFromLp : ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+		if (altDown) return false;
+	}
+	for (uint8_t i = 0u; i < count; ++i) {
+		if (vks[i] == justPressedVk) continue;
+		if ((GetAsyncKeyState(static_cast<int>(vks[i])) & 0x8000) == 0) return false;
+	}
+	return true;
+}
+
 void SetMenuOpen(bool open)
 {
 	const bool prev = UiIsMenuOpen();
@@ -408,7 +476,7 @@ void SetMenuOpen(bool open)
 	g_lastToggleMs = now;
 	if (!open) {
 		CommitActiveEdit(true);
-		g_st.bindingKey = false;
+		CancelBindChord();
 		if (g_st.dragRow >= 0) {
 			g_st.dragRow = -1;
 			SaveConfig();
@@ -531,7 +599,7 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		if (!lo.panelRect.Contains(mx, my)) {
 			if (g_st.bindingKey) {
-				g_st.bindingKey = false;
+				CancelBindChord();
 				PublishState();
 			} else if (g_st.editRow >= 0) {
 				CommitActiveEdit(true);
@@ -563,7 +631,7 @@ bool HandleMenuMouseMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (g_st.editRow >= 0)
 			CommitActiveEdit(true);
 		const bool wasBinding = g_st.bindingKey;
-		g_st.bindingKey = false;
+		CancelBindChord();
 
 		for (int32_t i = 0; i < kSettingCount; ++i) {
 			const RowLayout &rl = lo.rows[i];
@@ -654,28 +722,37 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 
 	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
 		if (open && g_st.bindingKey) {
-			const uint32_t vk = static_cast<uint32_t>(wp);
-			if (vk == VK_ESCAPE) {
-				g_st.bindingKey = false;
+			const uint32_t rawVk = static_cast<uint32_t>(wp);
+			if (rawVk == VK_ESCAPE && g_bindChordCount == 0u) {
+				CancelBindChord();
 				g_swallowEscUntilMs = now + 220u;
 				PublishState();
-			} else if (IsBindableMenuVk(vk)) {
-				g_cfg.hudToggleVk = vk;
-				FormatVkName(vk, g_cfg.hudToggleKeyName, sizeof(g_cfg.hudToggleKeyName));
-				SaveConfig();
-				g_st.bindingKey = false;
-				g_f12PollWasDown = true;
-				g_lastToggleMs = now;
-				PublishState();
-				LogInfo("OverlayMenu: MenuHotkey=%s (0x%02X)", g_cfg.hudToggleKeyName, vk);
+			} else {
+				const uint32_t vk = NormalizeComboVk(rawVk);
+				if (IsBindableMenuVk(vk) && !ComboContainsVk(g_bindChord, g_bindChordCount, vk) &&
+				    g_bindChordCount < Config::kMaxHudToggleKeys) {
+					g_bindChord[g_bindChordCount++] = vk;
+					if (g_bindChordCount >= Config::kMaxHudToggleKeys) {
+						CommitBindChord(now);
+					} else {
+						char tmp[40]{};
+						FormatVkComboName(g_bindChord, g_bindChordCount, tmp, sizeof(tmp));
+						_snprintf_s(g_st.bindPreview, sizeof(g_st.bindPreview), _TRUNCATE, "%s+...", tmp);
+						PublishState();
+					}
+				}
 			}
 			return true;
 		}
-		if (!editingAnyField && g_cfg.hudToggleVk != 0u &&
-		    wp == static_cast<WPARAM>(g_cfg.hudToggleVk) && !(lp & (1 << 29))) {
+		uint32_t comboVks[Config::kMaxHudToggleKeys]{};
+		const uint8_t comboCnt = ResolveActiveToggleCombo(comboVks);
+		const uint32_t normVk = NormalizeComboVk(static_cast<uint32_t>(wp));
+		if (!editingAnyField && comboCnt > 0u && ComboContainsVk(comboVks, comboCnt, normVk) &&
+		    IsComboActiveNow(comboVks, comboCnt, normVk, (lp & (1 << 29)) != 0, true)) {
 			if (!(lp & (1 << 30)) && (now - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!open);
 				g_f12PollWasDown = true;
+				g_swallowComboUpVk = IsModifierVk(normVk) ? 0u : normVk;
 			}
 			return true;
 		}
@@ -759,8 +836,20 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 	}
 
 	if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
-		if (g_cfg.hudToggleVk != 0u && wp == static_cast<WPARAM>(g_cfg.hudToggleVk) && !(lp & (1 << 29)))
+		if (open && g_st.bindingKey) {
+			if (g_bindChordCount > 0u)
+				CommitBindChord(now);
 			return true;
+		}
+		uint32_t comboVks[Config::kMaxHudToggleKeys]{};
+		const uint8_t comboCnt = ResolveActiveToggleCombo(comboVks);
+		const uint32_t normVk = NormalizeComboVk(static_cast<uint32_t>(wp));
+		if (comboCnt == 1u && normVk == comboVks[0] && (comboVks[0] == VK_MENU || !(lp & (1 << 29))))
+			return true;
+		if (comboCnt >= 2u && g_swallowComboUpVk != 0u && normVk == g_swallowComboUpVk) {
+			g_swallowComboUpVk = 0u;
+			return true;
+		}
 		// Always pass other key-ups through so held movement keys (WASD) never stick!
 		return false;
 	}
@@ -879,10 +968,10 @@ void TickOverlayController()
 	const DWORD nowKeyMs = GetTickCount();
 	if ((nowKeyMs - s_lastKeyPollMs) >= 16u) {
 		s_lastKeyPollMs = nowKeyMs;
-		const bool fgOk   = IsOwnForeground();
-		const bool altDn  = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-		const bool nowF12 = !altDn && (g_cfg.hudToggleVk != 0u) &&
-		                    ((GetAsyncKeyState(static_cast<int>(g_cfg.hudToggleVk)) & 0x8000) != 0);
+		const bool fgOk = IsOwnForeground();
+		uint32_t comboVks[Config::kMaxHudToggleKeys]{};
+		const uint8_t comboCnt = ResolveActiveToggleCombo(comboVks);
+		const bool nowF12 = IsComboActiveNow(comboVks, comboCnt, 0u, false, false);
 
 		if (nowF12 && !g_f12PollWasDown && fgOk && !g_st.bindingKey && g_st.editRow < 0) {
 			const ULONGLONG now64 = GetTickCount64();
@@ -939,7 +1028,7 @@ bool HandleOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 			SaveConfig();
 		}
 		if (g_st.editRow >= 0) CommitActiveEdit(true);
-		g_st.bindingKey = false;
+		CancelBindChord();
 		PublishState();
 		return false;
 	}

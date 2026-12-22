@@ -540,10 +540,11 @@ void LoadConfig()
 	g_cfg.arizonaCpuOpt     = getBool(L"ArizonaCpuOpt", "ArizonaCpuOpt", 1);
 	g_cfg.hudEnabled        = getBool(L"HudEnabled", "HudEnabled", 1);
 	{
-		char keyBuf[32]{};
+		char keyBuf[64]{};
 		readIniStr(L"HudToggleKey", "HudToggleKey", L"F12", "F12", keyBuf, sizeof(keyBuf));
-		g_cfg.hudToggleVk = ParseKeyNameToVk(keyBuf);
-		FormatVkName(g_cfg.hudToggleVk, g_cfg.hudToggleKeyName, sizeof(g_cfg.hudToggleKeyName));
+		uint32_t vks[Config::kMaxHudToggleKeys]{};
+		const uint8_t count = ParseKeyComboToVks(keyBuf, vks);
+		SetHudToggleCombo(vks, count);
 	}
 	char chatCommand[sizeof(g_cfg.chatCommandName) + 1u]{};
 	readIniStr(L"ChatCommand", "ChatCommand", L"mc", "mc", chatCommand, sizeof(chatCommand));
@@ -688,6 +689,9 @@ uint32_t ParseKeyNameToVk(const char *str)
 	if (len == 1 && ((buf[0] >= 'A' && buf[0] <= 'Z') || (buf[0] >= '0' && buf[0] <= '9')))
 		return static_cast<uint32_t>(static_cast<unsigned char>(buf[0]));
 	static constexpr struct { const char *name; uint32_t vk; } kMap[] = {
+		{ "CTRL", VK_CONTROL }, { "CONTROL", VK_CONTROL },
+		{ "SHIFT", VK_SHIFT },
+		{ "ALT", VK_MENU },
 		{ "INSERT", VK_INSERT }, { "INS", VK_INSERT },
 		{ "DELETE", VK_DELETE }, { "DEL", VK_DELETE },
 		{ "HOME", VK_HOME }, { "END", VK_END },
@@ -733,6 +737,9 @@ void FormatVkName(uint32_t vk, char *out, size_t cap)
 	}
 	const char *n = nullptr;
 	switch (vk) {
+	case VK_CONTROL:  n = "CTRL"; break;
+	case VK_SHIFT:    n = "SHIFT"; break;
+	case VK_MENU:     n = "ALT"; break;
 	case VK_INSERT:   n = "INS"; break;
 	case VK_DELETE:   n = "DEL"; break;
 	case VK_HOME:     n = "HOME"; break;
@@ -756,6 +763,136 @@ void FormatVkName(uint32_t vk, char *out, size_t cap)
 	}
 	if (n) _snprintf_s(out, cap, _TRUNCATE, "%s", n);
 	else   _snprintf_s(out, cap, _TRUNCATE, "0x%02X", static_cast<unsigned>(vk));
+}
+
+uint32_t NormalizeComboVk(uint32_t vk)
+{
+	switch (vk) {
+	case VK_LCONTROL: case VK_RCONTROL: return VK_CONTROL;
+	case VK_LSHIFT:   case VK_RSHIFT:   return VK_SHIFT;
+	case VK_LMENU:    case VK_RMENU:    return VK_MENU;
+	default:                            return vk;
+	}
+}
+
+namespace {
+
+int ComboKeyOrder(uint32_t vk)
+{
+	switch (vk) {
+	case VK_CONTROL: return 0;
+	case VK_SHIFT:   return 1;
+	case VK_MENU:    return 2;
+	default:         return 3;
+	}
+}
+
+uint8_t CanonicalizeComboVks(const uint32_t *src, uint8_t srcCount, uint32_t outVks[Config::kMaxHudToggleKeys])
+{
+	outVks[0] = outVks[1] = outVks[2] = 0u;
+	uint8_t count = 0u;
+	for (uint8_t i = 0u; i < srcCount && count < Config::kMaxHudToggleKeys; ++i) {
+		const uint32_t vk = NormalizeComboVk(src[i]);
+		if (vk == 0u || vk > 254u) continue;
+		bool dup = false;
+		for (uint8_t j = 0u; j < count; ++j)
+			if (outVks[j] == vk) { dup = true; break; }
+		if (!dup) outVks[count++] = vk;
+	}
+	// Stable insertion sort: modifiers (CTRL, SHIFT, ALT) precede non-modifier keys.
+	for (uint8_t i = 1u; i < count; ++i) {
+		const uint32_t cur = outVks[i];
+		const int ord = ComboKeyOrder(cur);
+		uint8_t j = i;
+		while (j > 0u && ComboKeyOrder(outVks[j - 1u]) > ord) {
+			outVks[j] = outVks[j - 1u];
+			--j;
+		}
+		outVks[j] = cur;
+	}
+	return count;
+}
+
+} // namespace
+
+uint8_t ParseKeyComboToVks(const char *str, uint32_t outVks[Config::kMaxHudToggleKeys])
+{
+	outVks[0] = outVks[1] = outVks[2] = 0u;
+	if (!str) { outVks[0] = VK_F12; return 1u; }
+	while (*str == ' ' || *str == '\t') ++str;
+	if (!*str) { outVks[0] = VK_F12; return 1u; }
+
+	// Single-token check for explicit disable ("NONE", "OFF", "0").
+	if (strchr(str, '+') == nullptr) {
+		const uint32_t single = ParseKeyNameToVk(str);
+		if (single == 0u) return 0u;
+		outVks[0] = single;
+		return 1u;
+	}
+
+	uint32_t raw[Config::kMaxHudToggleKeys]{};
+	uint8_t rawCount = 0u;
+	const char *p = str;
+	while (*p && rawCount < Config::kMaxHudToggleKeys) {
+		while (*p == ' ' || *p == '\t') ++p;
+		if (!*p || *p == '\r' || *p == '\n') break;
+		char tok[32]{};
+		size_t len = 0u;
+		while (*p && *p != '\r' && *p != '\n' && len + 1u < sizeof(tok)) {
+			if (*p == '+') {
+				// Keep trailing '+' inside "NUM+" token before the combo separator.
+				if (len == 3u && _strnicmp(tok, "NUM", 3) == 0) {
+					tok[len++] = *p++;
+					if (*p == '+') ++p;
+					break;
+				}
+				++p;
+				break;
+			}
+			tok[len++] = *p++;
+		}
+		while (len > 0u && (tok[len - 1u] == ' ' || tok[len - 1u] == '\t')) --len;
+		tok[len] = '\0';
+		if (len == 0u) continue;
+		const uint32_t vk = ParseKeyNameToVk(tok);
+		if (vk != 0u) raw[rawCount++] = vk;
+	}
+	const uint8_t count = CanonicalizeComboVks(raw, rawCount, outVks);
+	if (count == 0u) {
+		outVks[0] = VK_F12;
+		return 1u;
+	}
+	return count;
+}
+
+void FormatVkComboName(const uint32_t *vks, uint8_t count, char *out, size_t cap)
+{
+	if (!out || cap == 0u) return;
+	if (!vks || count == 0u) {
+		_snprintf_s(out, cap, _TRUNCATE, "NONE");
+		return;
+	}
+	if (count > Config::kMaxHudToggleKeys) count = Config::kMaxHudToggleKeys;
+	out[0] = '\0';
+	size_t pos = 0u;
+	for (uint8_t i = 0u; i < count; ++i) {
+		char part[16]{};
+		FormatVkName(vks[i], part, sizeof(part));
+		const int n = _snprintf_s(out + pos, cap - pos, _TRUNCATE, "%s%s", i ? "+" : "", part);
+		if (n <= 0) break;
+		pos += static_cast<size_t>(n);
+		if (pos + 1u >= cap) break;
+	}
+}
+
+void SetHudToggleCombo(const uint32_t *vks, uint8_t count)
+{
+	uint32_t clean[Config::kMaxHudToggleKeys]{};
+	const uint8_t n = CanonicalizeComboVks(vks, count, clean);
+	g_cfg.hudToggleVkCount = n;
+	memcpy(g_cfg.hudToggleVks, clean, sizeof(g_cfg.hudToggleVks));
+	g_cfg.hudToggleVk = (n > 0u) ? clean[n - 1u] : 0u;
+	FormatVkComboName(clean, n, g_cfg.hudToggleKeyName, sizeof(g_cfg.hudToggleKeyName));
 }
 
 } // namespace mc
