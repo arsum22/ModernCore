@@ -2,8 +2,10 @@
 #include "d3d11_shaders.h"
 #include "shader_cache.h"
 #include "../core/debug_diag.h"
+#include "../core/delay_load_guard.h"
 #include "../core/log.h"
 
+#include <atomic>
 #include <d3dcompiler.h>
 #include <stdio.h>
 #include <string.h>
@@ -803,6 +805,14 @@ bool CompileHlslWithOptions(const char *src, size_t len, const char *entry, cons
 #endif
 	if (useGenericCache && ShaderCacheLookup(src, len, entry, profile, outDxbc))
 		return true;
+	DWORD dlErr = 0u;
+	if (!EnsureDelayLoadDll(L"D3DCOMPILER_47.dll", &dlErr)) {
+		static std::atomic<bool> s_loggedMissingCompiler{ false };
+		if (!s_loggedMissingCompiler.exchange(true, std::memory_order_acq_rel))
+			LogError("HLSL compile unavailable: D3DCOMPILER_47.dll failed to load (Win32 %lu)", static_cast<unsigned long>(dlErr));
+		if (!silent) Diag().shaderFail.fetch_add(1u, std::memory_order_relaxed);
+		return false;
+	}
 	LARGE_INTEGER t0{}, t1{}, fq{};
 	QueryPerformanceCounter(&t0);
 	ID3DBlob *code = nullptr;

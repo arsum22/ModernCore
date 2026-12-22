@@ -72,9 +72,21 @@ def run_git(args):
     return proc.stdout.strip()
 
 
+def _tag_sort_key(tag):
+    m = re.match(r"^v?(\d+(?:\.\d+)*)(?:-(.+))?$", tag.strip())
+    if not m:
+        return ((), 0, tag)
+    nums = tuple(int(p) for p in m.group(1).split("."))
+    pre = m.group(2)
+    # Stable release (no prerelease suffix) sorts above prereleases of the same version (e.g. v1.4 > v1.4-beta).
+    return (nums, 1 if pre is None else 0, pre or "")
+
+
 def latest_tag():
-    tags = [t for t in run_git(["tag", "--sort=-v:refname"]).splitlines() if t.strip()]
-    return tags[0] if tags else "unknown"
+    tags = [t.strip() for t in run_git(["tag"]).splitlines() if t.strip()]
+    if not tags:
+        return "unknown"
+    return max(tags, key=_tag_sort_key)
 
 
 def count_lines(path):
@@ -119,7 +131,7 @@ def parse_descriptions(block_text):
 
 def render_tree(counts_by_dir, root_files_total, old_block_text, tests, lang):
     descriptions = parse_descriptions(old_block_text)
-    lines = ["src/"]
+    lines = ["```text", "src/"]
     for name, (files, ln) in sorted(counts_by_dir.items()):
         desc = descriptions.get(name, "")
         line = f"  {name}/"
@@ -131,6 +143,7 @@ def render_tree(counts_by_dir, root_files_total, old_block_text, tests, lang):
     lines_total = sum(l for _, l in counts_by_dir.values()) + root_files_total[1]
     lines.append(f"  {lang['total']}: {file_label(lang, files_total)}, {line_label(lang, lines_total)}")
     lines.append(f"  {lang['tests']}: {tests}")
+    lines.append("```")
     return "\n".join(lines) + "\n"
 
 

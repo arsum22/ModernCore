@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_formats.h"
 #include "presenter_pace_policy.h"
+#include "../core/delay_load_guard.h"
 #include "../core/job_system.h"
 #include "../core/log.h"
 
@@ -788,6 +789,7 @@ void ConvertFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int srcPitch,
 HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Device **outDev,
                                   ID3D11DeviceContext **outCtx, D3D_FEATURE_LEVEL *outFl)
 {
+	if (!EnsureDelayLoadDll(L"d3d11.dll")) return E_FAIL;
 	static constexpr D3D_FEATURE_LEVEL kLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
 	auto tryCreateOnAdapter = [&](IDXGIAdapter1 *ad) -> HRESULT {
 		HRESULT r = D3D11CreateDevice(ad, ad ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,

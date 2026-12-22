@@ -4,6 +4,7 @@
 #include "../core/debug_activity.h"
 #include "d3d11_formats.h"
 #include "../core/config.h"
+#include "../core/delay_load_guard.h"
 #include "../core/stall_progress.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_cpu_profiler.h"
@@ -38,6 +39,12 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	m_swapW        = (std::max)(width, 64u);
 	m_swapH        = (std::max)(height, 64u);
 
+	DWORD dlErr = 0u;
+	if (!EnsureDelayLoadDll(L"dxgi.dll", &dlErr)) {
+		m_failStage = BringupStage::kFactory;
+		LogError("D3D11Presenter: dxgi.dll unavailable (Win32 %lu)", static_cast<unsigned long>(dlErr));
+		return false;
+	}
 	const HRESULT facHr = CreateDXGIFactory1(IID_PPV_ARGS(&m_factory));
 	if (FAILED(facHr) || !m_factory) {
 		m_failStage = BringupStage::kFactory;

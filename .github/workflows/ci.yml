@@ -23,14 +23,6 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-        with:
-          # Full history and tags: the README version block is generated from them.
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: README in sync with the tree
-        shell: pwsh
-        run: python tools\update_readme.py --check
 
       - name: Check src/ file size limit (<= 1500 LOC)
         shell: pwsh

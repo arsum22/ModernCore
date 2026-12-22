@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "issue_reporter.h"
+#include "delay_load_guard.h"
 #include "frame_spikes.h"
 #ifdef MC_OFFLINE
 #include "samp_detect.h"
@@ -385,6 +386,11 @@ ReportResult PostMultipartReport(const std::vector<uint8_t> &body, const std::st
 {
 	outId = 0;
 	outStatus = 0;
+	DWORD dlErr = 0u;
+	if (!EnsureDelayLoadDll(L"WINHTTP.dll", &dlErr)) {
+		LogWarn("IssueReporter: WINHTTP.dll unavailable (Win32 %lu)", static_cast<unsigned long>(dlErr));
+		return ReportResult::Failed;
+	}
 	HINTERNET hSess = WinHttpOpen(L"ModernCore/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 	                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	if (!hSess) {
@@ -575,7 +581,7 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 		t.level, g_cfg.simHz, GetMaxFps(),
 		t.renderFps, t.fps1PctLow, t.simHz, t.simMs, t.renderMs, t.gpuMs, t.freeVaMB);
 
-	if (n > 0) {
+	if (n > 0 && EnsureDelayLoadDll(L"WINHTTP.dll")) {
 		HINTERNET hSess = WinHttpOpen(L"ModernCore-Telem/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 		if (hSess) {

@@ -3,6 +3,7 @@
 #include "d3d11_formats.h"
 #include "swapchain_transition.h"
 #include "../core/config.h"
+#include "../core/delay_load_guard.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/debug_session_cam_deep.h"
@@ -926,7 +927,7 @@ bool D3D11Presenter::RecreateSwapChainMain()
 	}
 	m_isExclusiveFs.store(false, std::memory_order_release);
 	IDXGIFactory1 *newFac = nullptr;
-	if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&newFac))) && newFac) { if (m_factory) m_factory->Release(); m_factory = newFac; }
+	if (EnsureDelayLoadDll(L"dxgi.dll") && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&newFac))) && newFac) { if (m_factory) m_factory->Release(); m_factory = newFac; }
 	const UINT rw = m_recreateW ? m_recreateW : (std::max)(m_swapW, 64u);
 	const UINT rh = m_recreateH ? m_recreateH : (std::max)(m_swapH, 64u);
 	HRESULT scHr = S_OK;
