@@ -455,7 +455,7 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 	};
 
 	if (target[0] == 0xE9) {
-		const uint8_t cur5[5]{};
+		uint8_t cur5[5]{};
 		memcpy(cur5, target, 5);
 		int32_t oldRel = 0;
 		memcpy(&oldRel, cur5 + 1, 4);
@@ -507,7 +507,7 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 	}
 
 	if (copyLen >= 6 && target[0] == 0x68 && target[5] == 0xC3) {
-		const uint8_t cur6[6]{};
+		uint8_t cur6[6]{};
 		memcpy(cur6, target, 6);
 		uintptr_t oldTgt = 0;
 		memcpy(&oldTgt, cur6 + 1, 4);
@@ -528,7 +528,7 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 	}
 
 	if (copyLen >= 6 && target[0] == 0xFF && target[1] == 0x25) {
-		const uint8_t cur6[6]{};
+		uint8_t cur6[6]{};
 		memcpy(cur6, target, 6);
 		uintptr_t slotAddr = 0, oldTgt = 0;
 		memcpy(&slotAddr, cur6 + 2, 4);

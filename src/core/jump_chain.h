@@ -53,10 +53,11 @@ Result ValidateJumpChainExecutable(uintptr_t entry, IsExec isExec, IsReadable is
 			next = static_cast<uintptr_t>(static_cast<intptr_t>(cur + 2) + rel);
 			jumped = true;
 		} else if (b0 == 0xE9) {
-			const int32_t rel = static_cast<int32_t>(readByte(cur + 1)) |
-				(static_cast<int32_t>(readByte(cur + 2)) << 8) |
-				(static_cast<int32_t>(readByte(cur + 3)) << 16) |
-				(static_cast<int32_t>(readByte(cur + 4)) << 24);
+			const uint32_t rawRel = static_cast<uint32_t>(readByte(cur + 1)) |
+				(static_cast<uint32_t>(readByte(cur + 2)) << 8) |
+				(static_cast<uint32_t>(readByte(cur + 3)) << 16) |
+				(static_cast<uint32_t>(readByte(cur + 4)) << 24);
+			const int32_t rel = static_cast<int32_t>(rawRel);
 			next = static_cast<uintptr_t>(static_cast<intptr_t>(cur + 5) + rel);
 			jumped = true;
 		} else if (b0 == 0xFF && readByte(cur + 1) == 0x25) {

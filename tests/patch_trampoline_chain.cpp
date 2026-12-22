@@ -2,6 +2,19 @@
 // Drives PatchTrampoline against synthetic detours and checks the chain decision:
 // refused chains must leave the foreign detour bytes exactly as they were.
 #pragma comment(lib, "build/obj/moderncore_test.lib")
+#pragma comment(lib, "delayimp.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxguid.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "winhttp.lib")
 #include "core/patch.h"
 #include <windows.h>
 #include <cstdint>
@@ -276,7 +289,7 @@ int main()
 	{
 		Page fn(true);
 		const uint32_t addr = fn.Base();
-		WriteIndirect(fn, 0, 0xDE000F00ull); // sentinel address, unmapped
+		WriteIndirect(fn, 0, static_cast<uintptr_t>(0xDE000F00u)); // sentinel address, unmapped
 		uint8_t cur[6]{};
 		memcpy(cur, fn.At(0), 6);
 		void *orig = nullptr;
