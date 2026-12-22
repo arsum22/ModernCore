@@ -633,6 +633,52 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 	return m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
 }
 
+void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
+{
+	// Called while RenderThread is stopped, BEFORE creating the replacement D3D11Device,
+	// so the dead device's refcount drops to zero and releases 32-bit VA/driver memory first.
+	std::vector<D11Texture9 *>      texs;
+	std::vector<D11CubeTexture9 *>  cubes;
+	std::vector<D11VertexBuffer9 *> vbs;
+	std::vector<D11IndexBuffer9 *>  ibs;
+	std::vector<D11VertexShader9 *> vss;
+	std::vector<D11PixelShader9 *>  pss;
+	std::vector<D11Surface9 *>      shadowSurfs;
+	AcquireSRWLockExclusive(&m_liveResLock);
+	texs.assign(m_liveTextures.begin(), m_liveTextures.end());
+	for (auto *t : texs) if (t) t->AddRefPrivate();
+	cubes.assign(m_liveCubes.begin(), m_liveCubes.end());
+	for (auto *c : cubes) if (c) c->AddRefPrivate();
+	vbs.assign(m_liveVbs.begin(), m_liveVbs.end());
+	for (auto *b : vbs) if (b) b->AddRefPrivate();
+	ibs.assign(m_liveIbs.begin(), m_liveIbs.end());
+	for (auto *b : ibs) if (b) b->AddRefPrivate();
+	vss.assign(m_liveVs.begin(), m_liveVs.end());
+	for (auto *s : vss) if (s) s->AddRefPrivate();
+	pss.assign(m_livePs.begin(), m_livePs.end());
+	for (auto *s : pss) if (s) s->AddRefPrivate();
+	shadowSurfs.assign(m_liveShadowSurfs.begin(), m_liveShadowSurfs.end());
+	for (auto *s : shadowSurfs) if (s) s->AddRefPrivate();
+	m_liveShadowSurfs.clear();
+	ReleaseSRWLockExclusive(&m_liveResLock);
+
+	for (auto *s : shadowSurfs) if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	for (auto *t : texs)        if (t) t->RebuildForNewDevice(nullptr, nullptr);
+	for (auto *c : cubes)       if (c) c->RebuildForNewDevice(nullptr);
+	for (auto *b : vbs)         if (b) b->RebuildForNewDevice(nullptr);
+	for (auto *b : ibs)         if (b) b->RebuildForNewDevice(nullptr);
+	for (auto *s : vss)         if (s) s->RebuildForNewDevice(nullptr);
+	for (auto *s : pss)         if (s) s->RebuildForNewDevice(nullptr);
+
+	for (auto *t : texs)        if (t) t->ReleasePrivate();
+	for (auto *c : cubes)       if (c) c->ReleasePrivate();
+	for (auto *b : vbs)         if (b) b->ReleasePrivate();
+	for (auto *b : ibs)         if (b) b->ReleasePrivate();
+	for (auto *s : vss)         if (s) s->ReleasePrivate();
+	for (auto *s : pss)         if (s) s->ReleasePrivate();
+	for (auto *s : shadowSurfs) if (s) s->ReleasePrivate();
+}
+
 void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 {
 	ID3D11Device *dev = m_presenter.Device();
@@ -743,7 +789,10 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 			swapW = static_cast<UINT>(cr.right);
 			swapH = static_cast<UINT>(cr.bottom);
 		}
-		if (!m_presenter.RecreateDeviceAfterLoss(swapW, swapH))
+		if (!m_presenter.RecreateDeviceAfterLoss(
+		        swapW, swapH,
+		        [](void *u) { static_cast<ProxyD3D11Device9 *>(u)->ReleaseLiveGpuResourcesForDeviceLoss(); },
+		        this))
 			return D3DERR_DEVICELOST;
 		UpdateTex2DPoolBudget(0u);
 		m_deviceGen.fetch_add(1u, std::memory_order_acq_rel);

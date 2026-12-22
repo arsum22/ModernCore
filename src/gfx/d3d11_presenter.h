@@ -70,7 +70,8 @@ public:
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
 	HRESULT       EvaluateCooperativeLevel();
 	bool          CanRecoverFromDeviceLoss();
-	bool          RecreateDeviceAfterLoss(UINT width, UINT height);
+	bool          RecreateDeviceAfterLoss(UINT width, UINT height,
+	                                      void (*beforeInit)(void *) = nullptr, void *beforeInitUser = nullptr);
 	ID3D11DeviceContext *ImmediateContext() const { return m_ctx; }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 

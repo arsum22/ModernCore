@@ -825,6 +825,7 @@ private:
 	void                        UpdateTex2DPoolBudget(uint32_t freeVaMb);
 	void                        TrimRetiredTextures();
 	void                        ClearTex2DPool();
+	void                        ReleaseLiveGpuResourcesForDeviceLoss();
 	void                        RebuildLiveResourcesAfterDeviceLoss();
 	SRWLOCK                     m_liveResLock = SRWLOCK_INIT;
 	std::unordered_set<D11Texture9 *>      m_liveTextures;

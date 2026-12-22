@@ -795,7 +795,7 @@ void D3D11Presenter::HandleDeviceLoss(const char *source, HRESULT hr, HRESULT re
 	m_gpuPaceCompletedSeq = m_gpuPaceIssuedSeq;
 	bool canRecover = false;
 	AcquireSRWLockExclusive(&m_lossLock);
-	canRecover = m_lossState.OnDeviceLost(GetTickCount64());
+	canRecover = m_lossState.RecordDeviceLossOnce(GetTickCount64());
 	ReleaseSRWLockExclusive(&m_lossLock);
 	if (FAILED(hr))
 		LogError("D3D11Presenter: %s device lost (hr=0x%08X, reason=0x%08X, recovery=%d)",
@@ -832,13 +832,15 @@ bool D3D11Presenter::CanRecoverFromDeviceLoss()
 	return ok;
 }
 
-bool D3D11Presenter::RecreateDeviceAfterLoss(UINT width, UINT height)
+bool D3D11Presenter::RecreateDeviceAfterLoss(UINT width, UINT height,
+                                             void (*beforeInit)(void *), void *beforeInitUser)
 {
 	HWND hwnd = m_hwnd;
 	const UINT w = (width >= 64u) ? width : ((m_swapW >= 64u) ? m_swapW : 640u);
 	const UINT h = (height >= 64u) ? height : ((m_swapH >= 64u) ? m_swapH : 480u);
 	LogWarn("D3D11Presenter: recreating D3D11 device & swapchain after TDR (%ux%u)", w, h);
 	Shutdown();
+	if (beforeInit) beforeInit(beforeInitUser);
 	m_textureLoss.Reset();
 	m_deviceRemoved.store(false, std::memory_order_release);
 	m_needSwapRecreate.store(false, std::memory_order_release);

@@ -1096,7 +1096,8 @@ HRESULT STDMETHODCALLTYPE D11Texture9::UnlockRect(UINT Level)
 
 bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
-	const bool hadSrvMip0 = (m_srvMip0 != nullptr);
+	if (m_srvMip0) m_wantSrvMip0 = true;
+	const bool hadSrvMip0 = m_wantSrvMip0;
 	DropWorldMips(/*immediate=*/true);
 	for (D11Surface9 *s : m_surfs)
 		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);

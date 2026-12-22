@@ -45,6 +45,16 @@ struct DeviceLossRecoveryState {
 		return true;
 	}
 
+	// Idempotent single-episode loss recording: prevents SimThread's EvaluateCooperativeLevel()
+	// and RenderThread's HandleDeviceLoss("CreateTexture") from double-counting the same TDR
+	// into kPermanentFail (recovery=0) when m_textureLoss flips before RenderThread drains.
+	bool RecordDeviceLossOnce(uint64_t nowMs) noexcept
+	{
+		if (phase == DeviceLossPhase::kHealthy)
+			return OnDeviceLost(nowMs);
+		return phase != DeviceLossPhase::kPermanentFail;
+	}
+
 	HRESULT EvaluateCooperativeLevel(uint64_t nowMs) noexcept
 	{
 		switch (phase) {

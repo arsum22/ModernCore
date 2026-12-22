@@ -46,7 +46,11 @@ void TestStateMachine()
 	Check(st.EvaluateCooperativeLevel(1300ull) == D3D_OK && st.recoveryGen == 1u, "Reset success must restore Healthy");
 
 	// Confirmed TDR #2 within 60s window -> still allowed (max 2 recoveries in 60s).
-	Check(st.OnDeviceLost(5000ull), "Second TDR within 60s must still allow recovery");
+	// Also verify CreateTexture race: SimThread EvaluateCooperativeLevel records TDR #2 first,
+	// then RenderThread HandleDeviceLoss calls RecordDeviceLossOnce 15ms later without double-counting to PermanentFail.
+	Check(st.RecordDeviceLossOnce(5000ull), "Second TDR within 60s must still allow recovery");
+	Check(st.RecordDeviceLossOnce(5015ull), "Duplicate HandleDeviceLoss for same TDR #2 must not double-count into PermanentFail");
+	Check(st.lossesInWindow == 2u, "lossesInWindow must remain 2 after idempotent RecordDeviceLossOnce");
 	Check(st.EvaluateCooperativeLevel(5300ull) == D3DERR_DEVICENOTRESET, "Second TDR transitions to DEVICENOTRESET");
 	st.OnResetSucceeded();
 	Check(st.EvaluateCooperativeLevel(5400ull) == D3D_OK && st.recoveryGen == 2u, "Second recovery restores Healthy");

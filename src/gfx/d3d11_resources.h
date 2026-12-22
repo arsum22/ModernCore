@@ -587,6 +587,7 @@ private:
 	bool                      m_canGenMips      = false;
 	bool                      m_isDepth         = false;
 	bool                      m_poolable        = false;
+	bool                      m_wantSrvMip0     = false;
 	DXGI_FORMAT               m_dxgiTexFmt      = DXGI_FORMAT_UNKNOWN;
 	DXGI_FORMAT               m_dxgiSrvFmt      = DXGI_FORMAT_UNKNOWN;
 	UINT                      m_bindFlags       = 0;
