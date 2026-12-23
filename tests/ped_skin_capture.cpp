@@ -110,6 +110,16 @@ int main()
 		CHECK(!AreBoundShadersRwLeftovers(&vs, &ps, 0xFFFFFFFFu, 0xFFFFFFFFu));      // cache invalidated
 	}
 
+	// 7. The second SkyGFX ped pass (ALPHAFUNC LESS, ZWrite off) is captured with the inverted alpha test.
+	CHECK(IsSkinSoftPass(true, false));
+	CHECK(!IsSkinSoftPass(true, true));
+	CHECK(!IsSkinSoftPass(false, false));
+	CHECK(SkinAlphaTestFlags(true, true, false) == 8u);
+	CHECK(SkinAlphaTestFlags(true, true, true) == 524288u);
+	CHECK(SkinAlphaTestFlags(false, true, true) == 0u);
+	CHECK(SkinAlphaTestFlags(false, true, false) == 0u);
+	CHECK(SkinAlphaTestFlags(true, false, false) == 0u);
+
 	if (g_fails == 0) printf("[PASS] ped_skin_capture\n");
 	return g_fails ? 1 : 0;
 }

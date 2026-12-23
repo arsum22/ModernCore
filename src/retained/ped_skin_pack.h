@@ -92,4 +92,19 @@ inline bool AreBoundShadersRwLeftovers(const void *boundVs, const void *boundPs,
 	       (!boundPs || reinterpret_cast<uintptr_t>(boundPs) == rwLastPs);
 }
 
+// SkyGFX dualPassPed renders a ped twice: alpha >= ref with ZWrite, then alpha < ref without it.
+// Both passes must take the same path, otherwise the second one is a rigid copy beside the first.
+inline bool IsSkinSoftPass(bool alphaFuncLess, bool zWrite) noexcept
+{
+	return alphaFuncLess && !zWrite;
+}
+
+// RenderWare tests alpha only on translucent meshes: opaque ones are redrawn whole in the soft pass.
+// Bit 3 keeps alpha > ref, bit 19 keeps alpha < ref (retained pixel shaders).
+inline uint32_t SkinAlphaTestFlags(bool isTranslucent, bool alphaFuncActive, bool softPass) noexcept
+{
+	if (!isTranslucent || !alphaFuncActive) return 0u;
+	return softPass ? 524288u : 8u;
+}
+
 } // namespace mc::retained
