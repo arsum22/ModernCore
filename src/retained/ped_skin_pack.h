@@ -82,4 +82,14 @@ inline bool AreSkinPipelineCallbacksStock(const uintptr_t *privData) noexcept
 	return true;
 }
 
+// The stock skin node binds its own VS and clears PS through RenderWare's shader cache. Shaders the cache
+// knows about are leftovers of the previous RW draw (skygfx buildings) and never reach the ped. A shader
+// bound past the cache does reach it, so such a ped must stay native.
+inline bool AreBoundShadersRwLeftovers(const void *boundVs, const void *boundPs,
+                                       uintptr_t rwLastVs, uintptr_t rwLastPs) noexcept
+{
+	return (!boundVs || reinterpret_cast<uintptr_t>(boundVs) == rwLastVs) &&
+	       (!boundPs || reinterpret_cast<uintptr_t>(boundPs) == rwLastPs);
+}
+
 } // namespace mc::retained
