@@ -869,6 +869,9 @@ private:
 	uint8_t                   m_texIsDepth[kSamplerCount]   = {};
 	// Stage-0 mips for world draws outside the retained path.
 	D11Texture9              *m_mipOwner = nullptr;
+	ID3D11ShaderResourceView *m_tex0Bare = nullptr;        // what the game set on stage 0; m_tex[0] may be its mipped copy
+	ID3D11Buffer             *m_cbTexLight[2] = {};        // PS b4: t0 as is / t0 is an sRGB copy
+	uint8_t                   m_wantTexLight = 0u, m_boundTexLight = 0xFFu;
 	uint32_t                  m_mipRev = 0u, m_mipBuildTick = 0u, m_mipBuilds = 0u;
 	uint8_t                   m_mipFlags = 0u, m_mipSmpMode = 0u; // sampler: 0 as set by the game, 1 full chain, 2 cutout (first levels)
 	void                      BuildWorldMips();

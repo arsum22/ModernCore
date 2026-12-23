@@ -616,7 +616,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			}
 			ID3D11ShaderResourceView *effSrv = (isReplay && mtInfo.smallOffReuseOk && c.res) ? LookupSmallOffSrv(c.res, c.srv, smallOffMap, smallOffMapCnt) : c.srv;
 			if (c.stage == 0u) {
-				m_mipOwner = c.mipOwner; m_mipRev = c.mipRev; m_mipFlags = c.mipFlags;
+				m_mipOwner = c.mipOwner; m_mipRev = c.mipRev; m_mipFlags = c.mipFlags; m_tex0Bare = effSrv;
 				if (c.mipOwner && c.mipOwner->m_worldMips.srv && c.mipOwner->m_worldMips.rev == c.mipRev && g_cfg.worldMips) {
 					effSrv = c.mipOwner->m_worldMips.srv; m_mipFlags |= CmdSetTexture::kFullMips;
 				}

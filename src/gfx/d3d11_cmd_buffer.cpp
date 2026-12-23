@@ -807,6 +807,8 @@ void D3D11Executor::InvalidateBindCache()
 	m_mipRev          = 0u;
 	m_mipFlags        = 0u;
 	m_mipSmpMode      = 0u;
+	m_wantTexLight    = 0u;
+	m_boundTexLight   = 0xFFu;
 	m_boundFfpVsCbs   = false;
 	m_boundFfpPsCb    = false;
 	m_boundPsIsFfp    = false;
@@ -998,7 +1000,7 @@ void D3D11Executor::ResetDefaultState()
 	memset(&m_material, 0, sizeof(m_material));
 	memset(m_lights, 0, sizeof(m_lights));
 	memset(m_lightEn, 0, sizeof(m_lightEn));
-	memset(m_tex, 0, sizeof(m_tex));
+	memset(m_tex, 0, sizeof(m_tex)); m_tex0Bare = nullptr;
 	memset(m_texRes, 0, sizeof(m_texRes)); memset(m_texIsDepth, 0, sizeof(m_texIsDepth));
 	memset(m_streams, 0, sizeof(m_streams));
 	memset(m_streamOff, 0, sizeof(m_streamOff));

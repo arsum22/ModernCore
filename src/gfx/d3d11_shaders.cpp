@@ -375,6 +375,14 @@ SamplerState g_smp1 : register(s1);
 SamplerState g_smp2 : register(s2);
 SamplerState g_smp3 : register(s3);
 
+cbuffer PsTexLightCB : register(b4) { float4 psTexLight; }; // x: t0 is an sRGB copy, filtered by light
+float4 Tex0(float2 uv)
+{
+	float4 t = g_tex0.Sample(g_smp0, uv);
+	if (psTexLight.x > 0.5f) t.rgb = t.rgb <= 0.0031308f ? t.rgb * 12.92f : 1.055f * pow(abs(t.rgb), 1.0f / 2.4f) - 0.055f;
+	return t;
+}
+
 float4 UnpackD3dColor(uint c)
 {
 	return float4((c >> 16u) & 255u, (c >> 8u) & 255u, c & 255u, (c >> 24u) & 255u) * (1.0f / 255.0f);
@@ -508,7 +516,7 @@ float4 PsFfp(VsToPs inp) : SV_TARGET
 		uint pMode = (psFlags.z >> (s * 4u)) & 0xFu;
 		float4 tex = float4(1, 1, 1, 1);
 		if (hasTex) {
-			if (s == 0u)      tex = g_tex0.Sample(g_smp0, ApplyProjUv(inp.tex0, pMode));
+			if (s == 0u)      tex = Tex0(ApplyProjUv(inp.tex0, pMode));
 			else if (s == 1u) tex = g_tex1.Sample(g_smp1, ApplyProjUv(inp.tex1, pMode));
 			else if (s == 2u) tex = g_tex2.Sample(g_smp2, ApplyProjUv(inp.tex2, pMode));
 			else              tex = g_tex3.Sample(g_smp3, ApplyProjUv(inp.tex3, pMode));
@@ -572,7 +580,7 @@ float4 PsFfp(VsToPs inp) : SV_TARGET
 [earlydepthstencil]
 float4 PsFfpTexModNoAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	if (psFlags.x & (1u << 6u))
 		cur.rgb = saturate(cur.rgb + saturate(inp.col1).rgb);
 	if (psFlags.x & (1u << 5u))
@@ -584,7 +592,7 @@ float4 PsFfpTexModNoAT(VsToPs inp) : SV_TARGET
 
 float4 PsFfpTexModAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	if (psFlags.x & (1u << 6u))
 		cur.rgb = saturate(cur.rgb + saturate(inp.col1).rgb);
 	if (!PassFfpAlphaTest(cur.a)) discard;
@@ -608,7 +616,7 @@ float4 PsFfpATMsaa(VsToPs inp, uint sid : SV_SampleIndex) : SV_TARGET
 [earlydepthstencil]
 float4 PsFfpTexOnlyNoAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy);
+	float4 cur = Tex0(inp.tex0.xy);
 	if (psFlags.x & (1u << 6u))
 		cur.rgb = saturate(cur.rgb + saturate(inp.col1).rgb);
 	if (psFlags.x & (1u << 5u))
@@ -657,7 +665,7 @@ float4 PsFfpTfacNoAT(VsToPs inp) : SV_TARGET
 
 float4 PsFfpTfacTexAlphaAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = float4(psTexFactor.rgb, g_tex0.Sample(g_smp0, inp.tex0.xy).a * psTexFactor.a);
+	float4 cur = float4(psTexFactor.rgb, Tex0(inp.tex0.xy).a * psTexFactor.a);
 	if ((psFlags.x & 1u) && !PassFfpAlphaTest(cur.a)) discard;
 	if (psFlags.x & (1u << 5u))
 		cur.rgb = lerp(psFogColor.rgb, cur.rgb, EvalFfpFog(inp));
@@ -670,7 +678,7 @@ float4 PsFfpTfacTexAlphaAT(VsToPs inp) : SV_TARGET
 float4 PsFfpConstTexAlpha(VsToPs inp) : SV_TARGET
 {
 	float4 d = saturate(inp.col0), st = UnpackD3dColor(stageConst[0]);
-	float4 cur = float4(st.rgb * d.rgb, g_tex0.Sample(g_smp0, inp.tex0.xy).a * d.a);
+	float4 cur = float4(st.rgb * d.rgb, Tex0(inp.tex0.xy).a * d.a);
 	if (psFlags.x & (1u << 5u))
 		cur.rgb = lerp(psFogColor.rgb, cur.rgb, EvalFfpFog(inp));
 	cur.rgb = saturate(cur.rgb) * psCfMul.rgb;
@@ -681,7 +689,7 @@ float4 PsFfpConstTexAlpha(VsToPs inp) : SV_TARGET
 [earlydepthstencil]
 float4 PsFfpCarEnvNoAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	float3 env = g_tex1.Sample(g_smp1, inp.tex1.xy).rgb;
 	cur.rgb = saturate(cur.rgb + env * psTexFactor.rgb);
 	if (psFlags.x & (1u << 6u))
@@ -695,7 +703,7 @@ float4 PsFfpCarEnvNoAT(VsToPs inp) : SV_TARGET
 
 float4 PsFfpCarEnvAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	float3 env = g_tex1.Sample(g_smp1, inp.tex1.xy).rgb;
 	cur.rgb = saturate(cur.rgb + env * psTexFactor.rgb);
 	if (psFlags.x & (1u << 6u))
