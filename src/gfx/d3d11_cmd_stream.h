@@ -593,7 +593,11 @@ public:
 	void SetAnisoTier(uint8_t tier);
 	void UpdateAdaptiveAniso(float gpuMs);
 	void UpdateGammaLut(const D3DGAMMARAMP &ramp);
-	void BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH, ID3D11ShaderResourceView *srcSrv, bool applyGamma = false, bool pointSample = false);
+	bool EnsureMsaaEdges(ID3D11ShaderResourceView *srcSrv);
+	void ReleaseMsaaEdges();
+	void BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH, ID3D11ShaderResourceView *srcSrv, bool applyGamma = false, bool pointSample = false, bool resolveMsaa = false);
+	// Resolves a multisampled colour target by light; falls back to the fixed-function resolve without shader access.
+	void ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Texture2D *dst, UINT dstSubres, ID3D11RenderTargetView *dstRtv);
 	void BlitCursorOverlay(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
 	                       ID3D11ShaderResourceView *cursorSrv, int dstX, int dstY, UINT curW, UINT curH);
 	void GetGpuBreakdownMs(float outMs[5]) const;
@@ -812,8 +816,10 @@ private:
 	DXGI_FORMAT               m_simSnapFmt     = DXGI_FORMAT_UNKNOWN;
 	bool                      m_hasSimSnaps = false, m_replayedSinceSim = false;
 	ID3D11Texture2D          *m_msaaStretchTex = nullptr, *m_gammaLutTex = nullptr, *m_msaa2dTex = nullptr;
-	ID3D11RenderTargetView   *m_msaa2dRtv = nullptr;
-	ID3D11ShaderResourceView *m_msaaStretchSrv = nullptr, *m_gammaLutSrv = nullptr, *m_msaa2dSrv = nullptr, *m_lastResolvedMainSrv = nullptr, *m_unboundTexSrv = nullptr;
+	ID3D11RenderTargetView   *m_msaa2dRtv = nullptr, *m_msaaStretchRtv = nullptr;
+	ID3D11ShaderResourceView *m_msaaStretchSrv = nullptr, *m_gammaLutSrv = nullptr, *m_msaa2dSrv = nullptr, *m_resolveSrcSrv = nullptr, *m_msaaEdgesSrv = nullptr, *m_lastResolvedMainSrv = nullptr, *m_unboundTexSrv = nullptr;
+	ID3D11Texture2D        *m_msaaEdgesTex = nullptr; ID3D11RenderTargetView *m_msaaEdgesRtv = nullptr; ID3D11BlendState *m_msaaEdgesBlend = nullptr;
+	UINT                    m_msaaEdgesW = 0u, m_msaaEdgesH = 0u;
 	uint32_t                  m_msaaStretchW = 0, m_msaaStretchH = 0, m_msaa2dW = 0, m_msaa2dH = 0; DXGI_FORMAT m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
 	ID3D11ShaderResourceView *ResolveMsaaStretch(ID3D11Texture2D *srcTex, uint32_t srcSubres, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
 	bool EnsureMsaa2dTarget(ID3D11Resource *mainColorRes); bool EnsureSimColorSnapshots(ID3D11Resource *mainColorRes);
